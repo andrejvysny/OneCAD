@@ -271,6 +271,15 @@ fn modeling_contracts_negative_controls() {
         },
         "contract operation Bevel is missing from coverage manifest",
     );
+    contract_failure(
+        |m| {
+            m["rows"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|r| r["operation"] != "Hole");
+        },
+        "coverage operation Hole has no contract row",
+    );
     for (op, tier, expected) in [
         (
             "Fillet",

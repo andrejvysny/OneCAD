@@ -725,6 +725,27 @@
       "notes": "C++ implementation strong; Rust execution and browser commit/re-edit tests are P4."
     },
     {
+      "operation": "Gear",
+      "mode": "involuteExternal (face/frame placement)",
+      "supportStatus": "supported",
+      "inputTopLevelShapes": "none for frame placement; for face placement one planar face of an existing valid host body, named by placement.face (primary.bodyId) and resolved through the §10 ladder. Exactly one of placement.face or placement.frame",
+      "requiresExactlyOneSolid": true,
+      "emptyResultSemantics": "refuse before publication: a failed or out-of-range build is OP_FAILED (bounds refusals add reasonCode GEAR_PARAM_OUT_OF_RANGE naming param/value/min/max)",
+      "multiSolidResultSemantics": "refuse; single_solid_policy at publication",
+      "bodyLifecycle": "create one NewBody; the face-placement host body is read, never modified",
+      "bodyIdPolicy": "worker-minted deterministic body_<opId>, adopted by Rust (decision D1)",
+      "authoritativeHistory": "none: one created body event and an EMPTY element-map delta; no created_body_history is emitted. Tooth faces are never minted, and AcquireElementIds refuses promoting a non-referenceable gear face (only caps and sub-root cylinders parallel to the axis are referenceable)",
+      "historyAbsenceBehavior": "not applicable to the gear's own faces; an unresolvable placement.face yields NeedsRepair and the gear is not built that regen (never a wrong bind)",
+      "validationTier": "Tier B commit; Tier A interactive preview through shared result_validation_tier. Held by code read only: test_gear_op.cpp records that no test distinguishes Tier B from Tier A",
+      "toleranceEvidence": "face placement re-projects the frozen point and refuses beyond 1e-3 mm off the seat plane or outside the face boundary; frame placement requires origin == point within 1e-9 and a non-parallel xDir; integral teeth/sampleCount (20.9 refused, not truncated); determinism and refusal matrix in test_gear_op.cpp; no global tolerance changes",
+      "cancellationPolicy": "poll after placement, inside the GearTool profile build loop, and after build and publication; publication_decision receives the cancel token. No Gear-specific cancellation test (deferred; owner dependency: Gear Generator lifecycle tests)",
+      "previewFidelity": "partially verified: real_modeling_creation.rs (onecad-interaction, real worker) drives a frame-placed Gear tool to ready before confirm; an ignored Metal-only control in onecad-ui plate_delivery_tests/placement.rs waits for PreviewStatus::Ready. No test compares preview and commit geometry (deferred; owner dependency: Gear Generator preview tests)",
+      "persistenceBehavior": "typed GearParams; onecad-core record.rs unit tests round-trip face and frame placement through the wire shape. Real worker: real_modeling_creation.rs commits a frame Gear (volume > 0) and undoes it; the face-placement input0 rebind is covered in onecad-app document_runtime tests. Save/reopen with a Gear present and re-edit are not tested (deferred; owner dependency: Gear Generator lifecycle tests)",
+      "userRecoveryBehavior": "recipe other than involuteExternal is UNSUPPORTED; helical (helixAngleDeg != 0) and herringbone (doubleHelix) are refused by name in the session and the worker, never flattened to spur; malformed placement, bore and parameter values are refused with a message naming the field; an unresolvable placement face is NeedsRepair",
+      "uiExposure": "hidden",
+      "notes": "Gear Generator G1, SCHEMA §7.3. Row derived from worker/src/ops/GearOp.cpp, GearOp.h, test_gear_op.cpp, crates/onecad-app/tests/gear_ops.rs and crates/onecad-interaction/tests/real_modeling_creation.rs. No corpus oracle exists (OneCAD-CPP has no gear). Native authoring uses a world frame and spur geometry only. Deferred, with owner dependency on the Gear Generator lifecycle and preview tests: preview-vs-commit fidelity, save/reopen with a Gear present, re-edit, cancellation, and a test that distinguishes Tier B from Tier A."
+    },
+    {
       "operation": "FeaturePattern",
       "mode": "V1 restricted same-host Hole→Chamfer",
       "supportStatus": "deferred",

@@ -110,8 +110,16 @@ are service/interaction checks, not substitutes for physical host acceptance.
 
 Remaining distinctions to preserve during qualification:
 
-- Sweep has no worker executor. FeaturePattern preview refuses because
-  authoritative source expansion is missing. Their commands remain disabled.
+- Sweep has a bounded worker executor (`worker/src/ops/SweepOp.cpp`, SCHEMA
+  §7.3 Sweep): NewBody only, one closed circular section region swept along a
+  path sketch holding exactly one non-construction Circle or Ellipse — the whole
+  closed curve, or an open interval of it selected by `pathRange`. Other Boolean
+  modes, chains, splines, body-edge paths, semantic `inputs` and twist/scale or
+  orientation options are refused by name, not approximated. The native command
+  authors only this subset from an explicit circular region and an explicit
+  finalized path choice.
+- FeaturePattern preview refuses because authoritative source expansion is
+  missing. Its command remains disabled.
 - Basic Loft accepts closed regions without holes on parallel, distinct planes
   in forward or reverse offset order. Open curves, point or face sections,
   guide rails, end conditions and Boolean result modes are explicitly refused.
