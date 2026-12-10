@@ -213,8 +213,8 @@ results (see [§7.2](#72-regen--executeplan)).
 ```
 
 **Serialization fallback (kernel-hardening WP-H, 2026-09-05).** A producer MUST
-NOT hand the encoder a value §4 forbids (`NaN`/`±Infinity` — sanitise at the
-producer). When an envelope nevertheless fails to serialize, the frame KIND is
+NOT hand the encoder a value §4 forbids (`NaN`/`±Infinity`) or a string that is
+not valid UTF-8 (§1) — sanitise at the producer. When an envelope nevertheless fails to serialize, the frame KIND is
 preserved: a terminal `resp` becomes an error `resp` (`OP_FAILED`, "response
 serialization failed") carrying the original stamp and **no binary tail**
 (`binLen` 0, no `bin` table — the previous fallback shipped the unserialisable
@@ -4635,7 +4635,8 @@ without binding anything.
 Every resolution carries the exact `snapshotId`, document `revision`, `refId`, and
 the `bodyId` used to enumerate candidates when one exists. An echoed `bodyId` MUST
 equal that ref's primary body. Body omission is allowed only for a non-promotable
-`needsRepair` missing-body result with no candidates. A client MUST cache a
+`needsRepair` result with no candidates (a missing body, or a §9 `Sketch` host
+item echoed locally with none). A client MUST cache a
 candidate set by `{revision, snapshotId, refId}` and MUST promote its TopoKeys only
 against that echoed snapshot; a mismatch requires a fresh resolve, never ordinal reuse.
 
@@ -6301,7 +6302,10 @@ STATE (see [§8](#8-error-taxonomy)).
   dry-run answers `autoBind` for a host the step refused as `ambiguous` or
   `sketchSeatOffFace` (measured; `crates/onecad-app/tests/sketch_on_face.rs`).
   The candidates are ordinals of the host body at `m−1`, which is the snapshot
-  the halt published. Otherwise the (hydrated) ref is forwarded as before: an
+  the halt published. Rust files the echo under the requested snapshot only
+  after its stale-pick gate has matched it to that head; unlike a
+  `legacyReferenceFace` item, whose seed edge died with the scratch step, the
+  host face is a ref into that published predecessor. Otherwise the (hydrated) ref is forwarded as before: an
   echo of a seeded gate would offer no candidates, and an echo for a changed ref
   would pair one body's candidate ordinals with another body's `bodyId`.
   **Readers MUST tolerate an unknown `reason` token** rather than failing the
