@@ -8582,7 +8582,9 @@ mod body_wire_tests {
     }
 
     /// Every [`KnownOperation`] variant, by tag. The match is exhaustive, so a
-    /// new variant fails to COMPILE here until it gets a fixture below.
+    /// new variant fails to COMPILE here; adding its arm means bumping
+    /// `ALL_VARIANT_TAGS` beside it, which then fails the test until the new
+    /// variant also gets a fixture.
     fn variant_tag(k: &KnownOperation) -> &'static str {
         match k {
             KnownOperation::Sketch(_) => "Sketch",
@@ -8733,10 +8735,12 @@ mod body_wire_tests {
     ///
     /// Every variant has a fixture in its MOST ref-bearing form, with a DISTINCT
     /// element id per slot so a swapped order fails, not just a wrong count.
-    /// `InputPath` (the `EditOperationInput` writer) is not checked here: it needs
-    /// a temporally valid document, and Gear/Sketch rebind through
+    /// `InputPath` (the `EditOperationInput` writer) is checked against the same
+    /// hydration by `document_runtime::tests`
+    /// `every_input_path_rebinds_the_slot_its_refid_hydrates`, because it needs an
+    /// edit session; Gear/Sketch rebind through
     /// `UpdateOperationParams`/`UpdateSketchAttachment` instead (see
-    /// `document_runtime::tests` `*_hydrates_and_rebinds_at_input0`).
+    /// `*_hydrates_and_rebinds_at_input0`).
     #[test]
     fn every_known_operation_agrees_on_its_ref_slot_table() {
         let b = "00000000-0000-0000-0000-0000000000b0";
@@ -8895,8 +8899,14 @@ mod body_wire_tests {
             (
                 "offsetFace Total: faces, then the opposite face LAST",
                 "OffsetFace",
-                json!({ "targetBodyId": b, "faceIds": ["f_1", "f_2"], "faces": [er("f_1", "face"), er("f_2", "face")], "distance": 12.0, "distanceType": "Total", "chainTangentFaces": false, "oppositeFaceId": "f_opp", "oppositeFace": er("f_opp", "face") }),
-                vec![Wire("f_1"), Wire("f_2"), Wire("f_opp")],
+                json!({ "targetBodyId": b, "faceIds": ["f_1"], "faces": [er("f_1", "face")], "distance": 12.0, "distanceType": "Total", "chainTangentFaces": false, "oppositeFaceId": "f_opp", "oppositeFace": er("f_opp", "face") }),
+                vec![Wire("f_1"), Wire("f_opp")],
+            ),
+            (
+                "offsetFace: operative faces in stored order",
+                "OffsetFace",
+                json!({ "targetBodyId": b, "faceIds": ["f_1", "f_2"], "faces": [er("f_1", "face"), er("f_2", "face")], "distance": 2.5, "chainTangentFaces": true }),
+                vec![Wire("f_1"), Wire("f_2")],
             ),
             (
                 "placeComponent with mate: target is slot 0, off-wire (P3 WP-3.1)",

@@ -4255,6 +4255,182 @@ async fn sketch_host_face_hydrates_and_rebinds_at_input0() {
     );
 }
 
+/// The fourth mirror of the slot table: the `InputPath` an `EditOperationInput`
+/// rebind writes must land in the SAME slot `element_ref_input` hydrates for the
+/// repair item's `<opId>.input<k>` — else the panel re-picks one input and the
+/// command silently overwrites another (H9). One fixture per op that HAS an
+/// `InputPath`, each slot rebound to a fresh id and every other slot checked
+/// unchanged. Named exceptions with no `InputPath`: Gear (rebinds through
+/// `UpdateOperationParams`), Sketch (`UpdateSketchAttachment`) and PlaceComponent
+/// (`RepairMateAxis` / whole-params) — see `*_hydrates_and_rebinds_at_input0`.
+#[test]
+fn every_input_path_rebinds_the_slot_its_refid_hydrates() {
+    use onecad_core::edit::{InputPath, InputRef};
+    let b = "00000000-0000-0000-0000-0000000000b0";
+    let body = BodyId(Uuid::from_u128(0xB0));
+    let er = |el: &str, kind: &str| {
+        serde_json::json!({
+            "primary": { "bodyId": b, "elementId": el, "kind": kind },
+            "anchor": { "worldPoint": [1.0, 2.0, 3.0] }
+        })
+    };
+    let face = |el: &str| er(el, "face");
+    let edge = |el: &str| er(el, "edge");
+    type Case = (
+        &'static str,
+        serde_json::Value,
+        Vec<(usize, InputPath, ElementKind)>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "Extrude",
+            serde_json::json!({ "distance": 5.0, "draftAngleDeg": 0.0, "distance2": 0.0, "extrudeMode": "ToFace", "targetFace": face("f_t1"), "twoDirections": true, "extrudeMode2": "ToFace", "targetFace2": face("f_t2"), "booleanMode": "NewBody" }),
+            vec![
+                (
+                    0,
+                    InputPath::ExtrudeTargetFace { second: false },
+                    ElementKind::Face,
+                ),
+                (
+                    1,
+                    InputPath::ExtrudeTargetFace { second: true },
+                    ElementKind::Face,
+                ),
+            ],
+        ),
+        (
+            // Direction 1 is Blind, so `targetFace2` COLLAPSES to slot 0.
+            "Extrude",
+            serde_json::json!({ "distance": 5.0, "draftAngleDeg": 0.0, "distance2": 0.0, "extrudeMode": "Blind", "targetFace": face("f_t1"), "twoDirections": true, "extrudeMode2": "ToFace", "targetFace2": face("f_t2"), "booleanMode": "NewBody" }),
+            vec![(
+                0,
+                InputPath::ExtrudeTargetFace { second: true },
+                ElementKind::Face,
+            )],
+        ),
+        (
+            "Revolve",
+            serde_json::json!({ "angleDeg": 90.0, "booleanMode": "NewBody", "axis": { "kind": "edge", "bodyId": b, "edgeId": "e_axis", "edgeRef": edge("e_axis") } }),
+            vec![(0, InputPath::RevolveAxis, ElementKind::Edge)],
+        ),
+        (
+            "Fillet",
+            serde_json::json!({ "radius": 2.0, "edgeIds": ["e_1", "e_2"], "edges": [edge("e_1"), edge("e_2")] }),
+            vec![
+                (0, InputPath::FilletEdges { index: 0 }, ElementKind::Edge),
+                (1, InputPath::FilletEdges { index: 1 }, ElementKind::Edge),
+            ],
+        ),
+        (
+            "Chamfer",
+            serde_json::json!({ "radius": 1.0, "distance2": 2.0, "edgeIds": ["e_1", "e_2"], "edges": [edge("e_1"), edge("e_2")],
+                                "referenceFaces": [{ "edgeId": "e_2", "faceId": "f_r1" }], "referenceFaceRefs": [face("f_r1")] }),
+            vec![
+                (0, InputPath::FilletEdges { index: 0 }, ElementKind::Edge),
+                // No slot-1 rebind: `e_2` keys the reference-face pair, and
+                // replacing a keyed edge is refused by design (SCHEMA §7.3).
+                (
+                    2,
+                    InputPath::ChamferReferenceFace {
+                        index: 0,
+                        edge_id: Some(ElementId::new("e_2")),
+                    },
+                    ElementKind::Face,
+                ),
+            ],
+        ),
+        (
+            "Shell",
+            serde_json::json!({ "thickness": 1.5, "openFaces": ["f_o1", "f_o2"], "faces": [face("f_o1"), face("f_o2")], "targetBodyId": b }),
+            vec![
+                (0, InputPath::ShellOpenFaces { index: 0 }, ElementKind::Face),
+                (1, InputPath::ShellOpenFaces { index: 1 }, ElementKind::Face),
+            ],
+        ),
+        (
+            "Hole",
+            serde_json::json!({ "targetBodyId": b, "face": face("f_seat"), "point": [0,0,0], "axis": [0,0,-1], "depth": null, "holeType": "simple", "diameter": 5.0 }),
+            vec![(1, InputPath::HoleFace, ElementKind::Face)],
+        ),
+        (
+            "OffsetFace",
+            serde_json::json!({ "targetBodyId": b, "faceIds": ["f_1", "f_2"], "faces": [face("f_1"), face("f_2")], "distance": 2.5, "chainTangentFaces": true }),
+            vec![
+                (0, InputPath::OffsetFaceFace { index: 0 }, ElementKind::Face),
+                (1, InputPath::OffsetFaceFace { index: 1 }, ElementKind::Face),
+            ],
+        ),
+        (
+            // `Total` operates on exactly one face; the opposite face is LAST.
+            "OffsetFace",
+            serde_json::json!({ "targetBodyId": b, "faceIds": ["f_1"], "faces": [face("f_1")], "distance": 12.0, "distanceType": "Total", "chainTangentFaces": false, "oppositeFaceId": "f_opp", "oppositeFace": face("f_opp") }),
+            vec![
+                (0, InputPath::OffsetFaceFace { index: 0 }, ElementKind::Face),
+                (1, InputPath::OffsetFaceOpposite, ElementKind::Face),
+            ],
+        ),
+    ];
+
+    let slot_ids = |op: &Operation| -> Vec<Option<String>> {
+        (0..4)
+            .map(|k| {
+                element_ref_input(op, k)
+                    .and_then(|r| r.primary.as_ref())
+                    .map(|p| p.element.as_str().to_string())
+            })
+            .collect()
+    };
+    for (seed, (op_type, params, paths)) in (0xE00_u128..).zip(cases) {
+        for (slot, path, kind) in paths {
+            let mut rt = runtime_with(Arc::new(FakeBackend::new()));
+            let rec = RecordId(Uuid::from_u128(seed));
+            let op: Operation =
+                serde_json::from_value(serde_json::json!({ "opType": op_type, "params": params }))
+                    .unwrap_or_else(|e| panic!("{op_type} fixture deserializes: {e}"));
+            rt.apply(EditCommand::AddOperation {
+                record: OperationRecord::new(rec, 0, op_type, op),
+                at_cursor: true,
+            })
+            .unwrap_or_else(|e| panic!("{op_type}: add: {e}"));
+            let before = slot_ids(&rt.operation_record(rec).expect("record").op);
+
+            let fresh = format!("rebound_{slot}");
+            let reference = ElementRef {
+                import_source_identity: None,
+                primary: Some(PrimaryRef {
+                    body,
+                    element: ElementId::new(&fresh),
+                    kind,
+                    extra: Default::default(),
+                }),
+                intent: None,
+                anchor: Some(AnchorIntent {
+                    world_point: Vec3::new_unchecked(4.0, 5.0, 6.0),
+                    surface_uv: None,
+                    local_frame: None,
+                    adjacency_hint: None,
+                    extra: Default::default(),
+                }),
+                extra: Default::default(),
+            };
+            rt.apply(EditCommand::EditOperationInput {
+                record: rec,
+                path: path.clone(),
+                reference: InputRef::Element(reference),
+            })
+            .unwrap_or_else(|e| panic!("{op_type} {path:?}: rebind: {e}"));
+
+            let mut want = before;
+            want[slot] = Some(fresh);
+            assert_eq!(
+                slot_ids(&rt.operation_record(rec).expect("record").op),
+                want,
+                "{op_type} {path:?} must rewrite exactly <opId>.input{slot}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn resolve_refs_hydrates_a_refid_only_request_from_the_stored_ref() {
     let mut rt = runtime_with(Arc::new(FakeBackend::new()));
