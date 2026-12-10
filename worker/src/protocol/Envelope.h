@@ -111,7 +111,8 @@ struct Envelope {
                           nlohmann::json payload);
 };
 
-// Serialize to a compact JSON string. Throws EnvelopeError on any NaN/Inf float.
+// Serialize to a compact JSON string. Throws EnvelopeError on any NaN/Inf float
+// or a string that is not valid UTF-8.
 std::string serialize(const Envelope& env);
 
 // PRODUCER-side sanitiser for §4's "no NaN/±Infinity on the wire" rule

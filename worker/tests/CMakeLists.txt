@@ -675,6 +675,16 @@ add_executable(test_dispatcher_lanes test_dispatcher_lanes.cpp)
 target_link_libraries(test_dispatcher_lanes PRIVATE worker_core)
 add_test(NAME dispatcher_lanes COMMAND test_dispatcher_lanes)
 
+# --- WP15: a handler exception on any lane (OCCT, std or foreign), an
+#     unserializable terminal, and a throw inside a real ExecutePlan step each end
+#     as OP_FAILED for that request while the worker keeps serving. One case per
+#     process so a std::terminate in one cannot hide the others. ---
+add_executable(test_dispatch_containment test_dispatch_containment.cpp)
+target_link_libraries(test_dispatch_containment PRIVATE worker_core)
+foreach(_c lanes_known lanes_foreign unserializable plan_step_known plan_step_foreign)
+    add_test(NAME dispatch_containment_${_c} COMMAND test_dispatch_containment ${_c})
+endforeach()
+
 # --- WP-A W4.5: XCAF fidelity end to end — a colored, named multi-solid STEP
 #     (authored via STEPCAFControl_Writer, see step_fixture_util.h) through the
 #     probe, the xbf conversion, the `sourceCodec:"xbf"` replay op and out into the
