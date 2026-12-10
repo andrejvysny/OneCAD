@@ -2898,26 +2898,43 @@ names from OneCAD-CPP `ShellParams`. Added M6a (see the [Changelog](#14-changelo
   operation failed` and carries the diagnostic `SHELL_CONSTRUCTION_FAILED`
   (`stage:"construction"`, evidence `{shell:{offsetError}}` naming the
   `BRepOffset_Error`). A kernel result that BUILDS but is not a valid solid is the
-  ordinary `GEOMETRY_INVALID` publication refusal. Known limitation of the pinned
-  kernel (kernel audit 2026-11-11): a body with a through hole crossing the
-  opening (e.g. box 40×20×25, Ø12 bore, open bottom) is refused — as
-  `GEOMETRY_INVALID`, or `SHELL_CONSTRUCTION_FAILED` when the body is also
-  filleted — under every `MakeThickSolidByJoin` join/intersection configuration;
-  the predecessor stays intact.
+  ordinary `GEOMETRY_INVALID` publication refusal. Known limitation on the dev
+  kernel (kernel audit 2026-11-11; conda-forge OCCT 8.0.1): a through hole
+  crossing the opening is refused above a body-dependent thickness. The
+  40×20×25 box with a Ø12 bore shells at t = 0.25 to 1.5 from either end face
+  and is `GEOMETRY_INVALID` at t = 2; a fillet-free 50×20×15 block with a Ø6.6
+  hole fails construction (`SHELL_CONSTRUCTION_FAILED`) from t = 3.5; with an
+  r = 2 fillet tangent to the opening as well, construction fails at every
+  thickness measured. The predecessor stays intact.
 - An inward shell always REMOVES material; a kernel result whose volume is not
   measurably below the input's (`minimumVolume`) is refused as unchanged
   (ONECAD-243). Face count is not the criterion: five openings on a box leave one
   thickened wall with the input's six faces, a valid result that publishes.
-- Known unsupported openings are NAMED in the refusal message (same `code`, same
-  diagnostics), measured on the opening after the build fails, no-ops or is
-  invalid, never used to skip the build: an inner boundary of an open face whose adjacent wall
-  lies on the material side (a hole crossing the opening), and a kept face meeting
-  the opening tangent-continuously (normals within `semantic_angular()` at an
-  edge midpoint — e.g. a fillet; the kernel then returns the body unchanged at
-  every thickness measured). The message then states these facts and that Shell
-  does not support this opening, and does not suggest another thickness. The
-  facts are not a diagnosis: on the dev kernel a Ø6.6 through hole alone shells
-  exactly. Shell never opens the fillet face itself.
+- Known opening facts are NAMED in the message of the `SHELL_CONSTRUCTION_FAILED`
+  refusal, the unchanged-body refusal and the `GEOMETRY_INVALID` publication
+  refusal (same top-level `code`; the `SHELL_CONSTRUCTION_FAILED` and
+  `GEOMETRY_INVALID` diagnostics keep their `code`, `stage`, `reasonCode` and
+  `evidence`, and their `message` mirrors the extended message; the
+  unchanged-body refusal has no op diagnostic, so its §7.2 `stage:"build"`
+  placeholder carries the extended message; `SHELL_DISCONNECTED_RETAINED_SKIN`
+  and a construction that throws are unchanged). The facts are measured on the
+  opening only after the build fails, no-ops or is invalid, never used to skip
+  the build, and a failure to measure them leaves the refusal exactly as it
+  would be without them. Two facts exist: an inner boundary of an open face
+  whose adjacent wall lies on the material side ("crossed by a hole"), and a
+  kept face meeting the opening tangent-continuously (normals within
+  `semantic_angular()` at an edge midpoint; "tangent-continuous to a kept
+  face"). Only a planar open face meeting a non-planar kept face
+  tangent-continuously (the face beside a fillet) is stated as unsupported
+  ("Shell does not support this opening"): with the top face beside an r = 2
+  fillet opened, the dev kernel returns the body unchanged at every thickness
+  measured (t = 0.1 to 3). Every other fact keeps the advice to try a smaller
+  thickness or a different opening, because it is thickness-dependent there: a
+  Ø6.6 through hole in a fillet-free 50×20×15 block shells exactly up to
+  t = 3.25 and fails from t = 3.5, where the tube kept around the hole (outer
+  radius 3.3 + t) meets the inner face of the side walls (10 − t from the hole
+  axis); opening the fillet face itself shells at t = 0.25 and 0.5 and is
+  refused as unchanged from t = 0.75.
 
 **OffsetFace** (`op.offsetFace`) — Shapr3D-style direct-modeling face offset:
 selected face(s) move along their surface normals, adjacent faces extend/trim
@@ -3124,9 +3141,9 @@ twice under two taxonomies.
   NeedsRepair on every downstream record that named the retired aggregate. No V2
   child is selected automatically. A direct raw worker plan that bypasses document
   loading still reads absence as V1 for protocol compatibility. A V1 fused result
-  publishes only after the same Tier B publication decision as the V2 fused result
-  (Tier A in interactive preview): closed manifold, no sliver face, no
-  self-interference. Unlike V2 it may still hold any number of solids (the legacy
+  publishes only after the same publication decision as the V2 fused result —
+  Tier B on commit (closed manifold, no sliver face, no self-interference), Tier A
+  in interactive preview. Unlike V2 it may still hold any number of solids (the legacy
   aggregate); a refusal is `GEOMETRY_INVALID` with the publication `reasonCode`.
 - **`resultPolicyVersion:2`:** source is instance zero. With `fuseResult:false`, it
   emits exactly `count−1` created children `body_<opId>:<k>`, where child `k` is
@@ -6632,9 +6649,9 @@ and back Invariant 5 and checkpoint drift detection.
   stored `hostFace`; a Rust-seeded gate at that slot (§7.3 `TransformBody` edit
   safety, VF-B5b, VF-B6), a step dirtied by an edit since the publishing regen,
   or a different requested ref is forwarded instead. A healthy host (no standing
-  item) still dry-runs through the hydrated ladder. No new `reason`, `code` or field; `protocolVersion`,
-  capabilities and the OCCT fingerprint are unchanged. Cross-track review
-  pending.
+  item) still dry-runs through the hydrated ladder. No new `reason`, `code` or
+  field; `protocolVersion`, capabilities and the OCCT fingerprint are
+  unchanged. Cross-track review pending.
 
 - **2026-12-10 — §7.3 Patterns/MirrorBody: fused-result publication completed**
   (**text-only, no wire change, no fixture bump**). An auxiliary fuse result
@@ -6647,25 +6664,61 @@ and back Invariant 5 and checkpoint drift detection.
   now passes the same Tier B decision as the V2 fused result before it
   publishes, keeping V1's any-solid-count aggregate; a result V2 refuses (e.g.
   `PUBLICATION_SLIVER_FACE` on 1e-6 mm overlap strips) now refuses identically
-  under V1 instead of publishing. No new `code`, `reasonCode` or diagnostic
-  field. Dev-OCCT evidence (conda-forge 8.0.1 novtk, non-pinned, Linux x86-64):
-  `worker/tests/test_pattern_mirror_publication.cpp`.
+  under V1 instead of publishing. Writable opens already migrate V1 records to
+  V2 (§7.3), so this reaches only raw-worker plans and records of a newer-schema
+  document opened read-only without transform. The
+  rejected fuse result is audited at Tier A whatever the caller's tier (it is
+  already BRep-invalid, so the self-interference pass would only add cost), so
+  its `reasonCode` is `PUBLICATION_BREP_INVALID` (the audit's first failing
+  check on such a shape). A disconnected V2 fused
+  pattern now refuses as §7.2 already specified and MirrorBody already did:
+  top-level `OP_FAILED` with the diagnostic `PATTERN_DISJOINT_RESULT`
+  (`stage:"publication"`, the publication `reasonCode` —
+  `PUBLICATION_TOO_MANY_SOLIDS` for a valid multi-solid result — and shape
+  evidence). The worker had put `PATTERN_DISJOINT_RESULT` in the top-level
+  `code`, outside the closed §8 set, with a `stage:"build"` placeholder
+  diagnostic and no reason or evidence; commit and preview both conform now. No
+  new `code`, `reasonCode` or diagnostic field. Dev-OCCT evidence (conda-forge
+  8.0.1 novtk, non-pinned, Linux x86-64):
+  `worker/tests/test_pattern_mirror_publication.cpp`,
+  `crates/onecad-app/tests/lifecycle_mirror_pattern.rs`.
   Cross-track review pending.
 
-- **2026-12-10 — §7.3 Shell: unsupported openings named in the refusal message**
-  (**text-only, no wire change, no fixture bump**). ONECAD-243/244. The
-  construction-failure message (`OP_FAILED` + `SHELL_CONSTRUCTION_FAILED`), the
-  unchanged-body refusal (`OP_FAILED`) and the `GEOMETRY_INVALID` publication
-  refusal of Shell now append the measured facts when the opening is crossed by a
-  hole or is tangent-continuous to a kept face (fillet), stating that Shell does
-  not support this opening; the construction message keeps its `Shell operation
-  failed` prefix.
-  No new `code`, `reasonCode` or diagnostic field; the facts never decide whether
-  the build is attempted. Dev-OCCT evidence (conda-forge 8.0.1 novtk, non-pinned,
-  Linux x86-64): the fillet-tangent top opening of the 20×50×15 block with an
-  r = 2 fillet no-ops at t = 1, 1.5, 2 and 3 with no Hole ever present (residual
-  MC-R16); with the Ø6.6 through hole active the kernel builds nothing, while the
-  same hole without the fillet shells exactly (MC-R12).
+- **2026-12-10 — §7.3 Shell: measured opening facts named in the refusal
+  message** (**text-only, no wire change, no fixture bump**). ONECAD-243/244.
+  The construction-failure message (`OP_FAILED` + `SHELL_CONSTRUCTION_FAILED`),
+  the unchanged-body refusal (`OP_FAILED`) and the `GEOMETRY_INVALID`
+  publication refusal of Shell now append the measured facts when the opening
+  is crossed by a hole or is tangent-continuous to a kept face (e.g. a fillet).
+  Only a planar opening beside a tangent-continuous rounded face is stated as
+  unsupported; every other fact keeps thickness advice. The construction message keeps its `Shell operation failed` prefix;
+  `SHELL_DISCONNECTED_RETAINED_SKIN` and a throwing construction are unchanged.
+  No new `code`, `reasonCode` or diagnostic field; the facts never decide
+  whether the build is attempted, and a failure to measure them changes
+  nothing. Dev-OCCT evidence (conda-forge 8.0.1 novtk, non-pinned, Linux
+  x86-64): the fillet-tangent top opening of the 20×50×15 block with an r = 2
+  fillet no-ops at t = 1, 1.5, 2 and 3 with no Hole ever present (residual
+  MC-R16); with the Ø6.6 through hole active as well the kernel builds nothing,
+  while the same hole without the fillet shells exactly up to t = 3.25 and
+  fails from t = 3.5 (MC-R12), and opening the fillet face itself shells at
+  t ≤ 0.5 and no-ops from t = 0.75. `worker/tests/test_shell_named_refusals.cpp`,
+  `crates/onecad-app/tests/shell_suppressed_upstream.rs`.
+  Cross-track review pending.
+
+- **2026-12-10 — §3.4/§8 worker dispatch containment** (**text-only, no wire
+  change, no fixture bump**). A handler that throws something that is neither
+  `Standard_Failure` nor `std::exception` now ends that request with a terminal
+  `OP_FAILED` (`"unknown exception"`, `retriable:false`, session intact)
+  instead of unwinding a lane thread into `std::terminate` (formerly an
+  abnormal exit under §8). An envelope that cannot be serialized because a
+  string is not valid UTF-8 (an exception message, a result name) now takes the
+  existing §3.4 serialization fallback (`OP_FAILED` "response serialization
+  failed" with no binary tail, or the `EVENT_SERIALIZATION_FAILED` substitute
+  `planStep`) instead of terminating the worker. No new `code`, diagnostic or
+  exit status; malformed INPUT frames remain fatal (exit 2, no resync).
+  Evidence: CTest `dispatch_containment_*`
+  (`worker/tests/test_dispatch_containment.cpp`), dev OCCT (conda-forge 8.0.1
+  novtk, non-pinned, Linux x86-64).
   Cross-track review pending.
 
 - **2026-12-10 — §6 Hello `capabilities` example synced to the worker; Batch A

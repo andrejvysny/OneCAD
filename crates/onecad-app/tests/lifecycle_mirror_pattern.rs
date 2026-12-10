@@ -602,16 +602,17 @@ fn assert_refused(report: &RegenReport, code: &str, message: &str) {
             "publication evidence: {diag:?}"
         );
     } else {
-        // Validation refusals: the step fails before any build, so nothing may
-        // claim a publication verdict.
+        // Validation refusals fail before any build: the only diagnostic is the
+        // §7.2 build-stage placeholder, with no publication reason or evidence.
         assert_eq!(code, "OP_FAILED", "unexpected refusal code under test");
-        assert!(
-            failed
-                .diagnostics
-                .iter()
-                .all(|d| d.stage.as_deref() != Some("publication")),
-            "validation refusal carries no publication diagnostic: {failed:?}"
-        );
+        match failed.diagnostics.as_slice() {
+            [d] => {
+                assert_eq!(d.code, "OP_FAILED", "{d:?}");
+                assert_eq!(d.stage.as_deref(), Some("build"), "{d:?}");
+                assert!(d.reason_code.is_none() && d.evidence.is_none(), "{d:?}");
+            }
+            other => panic!("one build-stage diagnostic expected: {other:?}"),
+        }
     }
     assert!(
         failed.message.contains(message),

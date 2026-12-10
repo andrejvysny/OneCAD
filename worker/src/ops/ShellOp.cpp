@@ -17,6 +17,7 @@
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffset_Mode.hxx>
 #include <GeomAbs_JoinType.hxx>
+#include <GeomAbs_SurfaceType.hxx>
 #include <Standard_Failure.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopExp.hxx>
@@ -110,7 +111,15 @@ bool normal_at_edge(const TopoDS_Face& face, const TopoDS_Edge& edge, gp_Dir& no
 struct OpeningLimits {
     bool hole = false;     // an inner boundary of the opening walls DOWN into the body
     bool tangent = false;  // a kept face meets the opening tangent-continuously
+    // The measured unsupported case: a PLANAR opening meeting a rounded kept face
+    // tangent-continuously (the face beside a fillet). Opening the rounded face
+    // itself is thickness-dependent (an r = 2 fillet face shells at t <= 0.5).
+    bool planar_beside_round = false;
 };
+
+bool is_plane(const TopoDS_Face& face) {
+    return BRepAdaptor_Surface(face, false).GetType() == GeomAbs_Plane;
+}
 
 bool on_inner_wire(const TopoDS_Face& face, const TopoDS_Edge& edge) {
     const TopoDS_Wire outer = BRepTools::OuterWire(face);
@@ -141,6 +150,7 @@ void classify_boundary_edge(const TopoDS_Face& open_face, const TopoDS_Edge& edg
         gp_Dir n_kept;
         if (normal_at_edge(kept, edge, n_kept) && n_open.Angle(n_kept) < angular) {
             limits.tangent = true;
+            if (is_plane(open_face) && !is_plane(kept)) limits.planar_beside_round = true;
         }
         if (!inner) continue;
         GProp_GProps props;
@@ -173,23 +183,23 @@ OpeningLimits opening_limits(const TopoDS_Shape& body, const TopTools_ListOfShap
 }
 
 // The measured facts, for a build that already failed or no-opped, else "". The
-// text states what holds, not a cause. Only the tangent fact is measured
-// thickness-independent (a tangent-continuous opening no-ops at every thickness
-// tried), so only it may say Shell does not support the opening. A hole alone is
-// thickness-dependent: a fillet-free 50x20x15 block with a 6.6 mm through hole
-// shells at t = 1..3 and fails from t = 3.5, once the hole's kept wall tube
-// reaches the outer walls, so the hole fact keeps the thickness advice.
+// text states what holds, not a cause. Only a planar opening beside a rounded
+// tangent kept face is measured thickness-independent (it no-ops at every
+// thickness tried, t = 0.1..3), so only it may say Shell does not support the
+// opening. The other facts are thickness-dependent and keep the advice: a
+// fillet-free 50x20x15 block with a 6.6 mm through hole shells up to t = 3.25
+// and fails from t = 3.5, once the tube kept around the hole (radius 3.3 + t)
+// meets the inner face of the side walls (10 - t from the axis); opening the
+// r = 2 fillet face itself shells at t <= 0.5 and no-ops from t = 0.75.
 std::string limits_clause(const OpeningLimits& limits) {
-    if (limits.tangent) {
-        return std::string("the selected opening ") + (limits.hole ? "is crossed by a hole and " : "") +
-               "is tangent-continuous to a kept face (for example a fillet); Shell does not "
-               "support this opening. Choose a different opening.";
+    if (!limits.tangent && !limits.hole) return "";
+    std::string facts = "the selected opening ";
+    if (limits.hole) facts += limits.tangent ? "is crossed by a hole and " : "is crossed by a hole";
+    if (limits.tangent) facts += "is tangent-continuous to a kept face (for example a fillet)";
+    if (limits.planar_beside_round) {
+        return facts + "; Shell does not support this opening. Choose a different opening.";
     }
-    if (limits.hole) {
-        return "the selected opening is crossed by a hole. Try a smaller thickness or a "
-               "different opening.";
-    }
-    return "";
+    return facts + ". Try a smaller thickness or a different opening.";
 }
 
 OpOutcome construction_refusal(BRepOffset_Error error, const std::string& clause) {
@@ -374,8 +384,8 @@ OpOutcome execute_shell(OpContext& ctx, const json& op, const std::string& op_id
         BRepGProp::VolumeProperties(result, out_props);
         const double removed = in_props.Mass() - out_props.Mass();
         if (!(removed > kernel::validation::precision_of(target_shape).minimum_volume())) {
-            // Measured: a fillet-tangent opening no-ops at every thickness tried
-            // (1 to 3 mm), so only the tangent clause drops the thickness advice.
+            // Measured: a planar opening beside a fillet no-ops at every thickness
+            // tried (0.1 to 3 mm), so only that clause drops the thickness advice.
             const std::string clause = limits_clause(opening_limits(target_shape, open_patch));
             return OpOutcome::fail(
                 "OP_FAILED",

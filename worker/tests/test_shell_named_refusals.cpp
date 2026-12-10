@@ -176,7 +176,27 @@ void test_tangent_fillet_opening() {
         if (r.outcome.status == ops::OpOutcome::Status::Ok) continue;  // another kernel
         const std::string& m = r.outcome.error_message;
         check(has(m, "tangent") && has(m, "fillet"), tag + ": names the cause (" + m + ")");
-        check(!has(m, "different thickness"), tag + ": no thickness advice (" + m + ")");
+        check(!has(m, "different thickness") && !has(m, "smaller thickness"),
+              tag + ": no thickness advice (" + m + ")");
+        check(has(m, "not support"), tag + ": planar opening beside a fillet (" + m + ")");
+    }
+}
+
+// Opening the fillet face itself is thickness-dependent on the dev kernel (it shells
+// at t <= 0.5 and no-ops from t = 0.75), so its tangent fact keeps the thickness
+// advice and never claims the opening is unsupported.
+void test_fillet_face_opening() {
+    const TopoDS_Shape body = filleted_block();
+    const gp_Pnt on_fillet(25, 18.0 + std::sqrt(2.0), 13.0 + std::sqrt(2.0));
+    for (const double t : {0.25, 0.5, 1.0, 2.0}) {
+        const std::string tag = "fillet face t=" + std::to_string(t);
+        const Result r = shell(body, on_fillet, t);
+        check_honest(tag, r);
+        if (r.outcome.status == ops::OpOutcome::Status::Ok) continue;
+        const std::string& m = r.outcome.error_message;
+        check(has(m, "tangent") && !has(m, "not support"),
+              tag + ": tangent fact, no unsupported claim (" + m + ")");
+        check(has(m, "smaller thickness"), tag + ": thickness advice (" + m + ")");
     }
 }
 
@@ -304,6 +324,7 @@ int main() {
     try {
         test_compound_targets();
         test_tangent_fillet_opening();
+        test_fillet_face_opening();
         test_through_hole_opening();
         test_hole_without_fillet();
         test_hole_refusal_keeps_thickness_advice();
