@@ -6651,7 +6651,14 @@ and back Invariant 5 and checkpoint drift detection.
   or a different requested ref is forwarded instead. A healthy host (no standing
   item) still dry-runs through the hydrated ladder. No new `reason`, `code` or
   field; `protocolVersion`, capabilities and the OCCT fingerprint are
-  unchanged. Cross-track review pending.
+  unchanged. Cross-track review recorded 2026-12-10 — protocol-auditor:
+  schema-vs-code review (read-only) of `2ec11c20..ef2ae5f5`, no wire change,
+  filed doc changes applied; full gate re-run by the orchestrator at `979b48a8`
+  on a dev OCCT 8.0.1 build (conda-forge, non-pinned, Linux x86-64), not the
+  pinned qualification kernel: worker CTest 260/264 (only the four QUAL-01
+  failures), `onecad-app` 1575 passed and `onecad-interaction` 397 passed with
+  `ONECAD_REQUIRE_WORKER=1`. Owner sign-off and pinned macOS qualification
+  pending.
 
 - **2026-12-10 — §7.3 Patterns/MirrorBody: fused-result publication completed**
   (**text-only, no wire change, no fixture bump**). An auxiliary fuse result
@@ -6682,7 +6689,14 @@ and back Invariant 5 and checkpoint drift detection.
   8.0.1 novtk, non-pinned, Linux x86-64):
   `worker/tests/test_pattern_mirror_publication.cpp`,
   `crates/onecad-app/tests/lifecycle_mirror_pattern.rs`.
-  Cross-track review pending.
+  Cross-track review recorded 2026-12-10 — protocol-auditor: schema-vs-code
+  review (read-only) of `2ec11c20..75529863` and the review fixes to `979b48a8`,
+  no wire change, filed doc changes applied; full gate re-run by the
+  orchestrator at `979b48a8` on a dev OCCT 8.0.1 build (conda-forge, non-pinned,
+  Linux x86-64), not the pinned qualification kernel: worker CTest 260/264 (only
+  the four QUAL-01 failures), `onecad-app` 1575 passed and `onecad-interaction`
+  397 passed with `ONECAD_REQUIRE_WORKER=1`. Owner sign-off and pinned macOS
+  qualification pending.
 
 - **2026-12-10 — §7.3 Shell: measured opening facts named in the refusal
   message** (**text-only, no wire change, no fixture bump**). ONECAD-243/244.
@@ -6703,7 +6717,14 @@ and back Invariant 5 and checkpoint drift detection.
   fails from t = 3.5 (MC-R12), and opening the fillet face itself shells at
   t ≤ 0.5 and no-ops from t = 0.75. `worker/tests/test_shell_named_refusals.cpp`,
   `crates/onecad-app/tests/shell_suppressed_upstream.rs`.
-  Cross-track review pending.
+  Cross-track review recorded 2026-12-10 — protocol-auditor: schema-vs-code
+  review (read-only) of `90f06aac..0165dcd3` and the review fixes to `979b48a8`,
+  no wire change, filed doc changes applied; full gate re-run by the
+  orchestrator at `979b48a8` on a dev OCCT 8.0.1 build (conda-forge, non-pinned,
+  Linux x86-64), not the pinned qualification kernel: worker CTest 260/264 (only
+  the four QUAL-01 failures), `onecad-app` 1575 passed and `onecad-interaction`
+  397 passed with `ONECAD_REQUIRE_WORKER=1`. Owner sign-off and pinned macOS
+  qualification pending.
 
 - **2026-12-10 — §3.4/§8 worker dispatch containment** (**text-only, no wire
   change, no fixture bump**). A handler that throws something that is neither
@@ -6719,7 +6740,14 @@ and back Invariant 5 and checkpoint drift detection.
   Evidence: CTest `dispatch_containment_*`
   (`worker/tests/test_dispatch_containment.cpp`), dev OCCT (conda-forge 8.0.1
   novtk, non-pinned, Linux x86-64).
-  Cross-track review pending.
+  Cross-track review recorded 2026-12-10 — protocol-auditor: schema-vs-code
+  review (read-only) of `2ec11c20..0165dcd3`, no wire change, filed doc changes
+  applied; full gate re-run by the orchestrator at `979b48a8` on a dev OCCT
+  8.0.1 build (conda-forge, non-pinned, Linux x86-64), not the pinned
+  qualification kernel: worker CTest 260/264 (only the four QUAL-01 failures),
+  `onecad-app` 1575 passed and `onecad-interaction` 397 passed with
+  `ONECAD_REQUIRE_WORKER=1`. Owner sign-off and pinned macOS qualification
+  pending.
 
 - **2026-12-10 — §6 Hello `capabilities` example synced to the worker; Batch A
   worker refusals documented** (**text-only, no wire change, no fixture bump**).
