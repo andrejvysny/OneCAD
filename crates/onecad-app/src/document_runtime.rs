@@ -5928,6 +5928,10 @@ impl DocumentRuntime {
                 local.push((i, answer));
                 continue;
             }
+            if let Some(answer) = self.resolve_sketch_host_repair(snapshot, &r.ref_id) {
+                local.push((i, answer));
+                continue;
+            }
             if element_ref_is_empty(&r.element) {
                 if let Some(stored) = self.stored_input_ref(&r.ref_id) {
                     r.element = stored;
@@ -6437,6 +6441,58 @@ impl DocumentRuntime {
             // The mate's TARGET body — the one the candidate TopoKeys are scoped
             // to — which is `PlaceComponent`'s only declared input body.
             body_id: self.operated_body(record),
+        })
+    }
+
+    /// Answers a STANDING SCHEMA §9 item at a `Sketch` record's host slot
+    /// (`<opId>.input0`) from the LAST regen's own published item, with no worker
+    /// traffic — every reason, the five op-built `sketch*` ones and the ladder
+    /// tokens alike.
+    ///
+    /// Forwarding is WRONG here, for the mate reason and one more. The generic
+    /// §7.5 ladder does not apply the `Sketch` step's stricter host gate (`score ≥
+    /// 0.85` AND `margin ≥ 0.10`, anchor-decided binds refused), so a host the step
+    /// refused as `ambiguous` can dry-run as `autoBind`; and for the op-built
+    /// reasons the ladder resolving cleanly is the item's own premise, so the
+    /// worker answers `autoBind` with no candidates — "nothing to choose from"
+    /// over a host that genuinely cannot seat the sketch. Both measured in
+    /// `tests/sketch_on_face.rs`. The item IS the step's verdict under the step's
+    /// own gates. Its candidates are ordinals of the host body at `m−1`, i.e. of
+    /// the head the halt left standing, and no sketch reason has a repair command
+    /// that promotes them anyway: the fix is a re-pick of the host face.
+    ///
+    /// `None` when no item stands at `ref_id` or its record is not a `Sketch`, so a
+    /// HEALTHY host still dry-runs through the hydrated ladder.
+    fn resolve_sketch_host_repair(
+        &self,
+        snapshot: SnapshotId,
+        ref_id: &str,
+    ) -> Option<RefResolution> {
+        let item = self
+            .regen
+            .repair
+            .items()
+            .iter()
+            .find(|item| item.ref_id == ref_id)?;
+        let record = self.record_for_ref_id(ref_id)?;
+        let Operation::Known(KnownOperation::Sketch(params)) = &record.op else {
+            return None;
+        };
+        Some(RefResolution {
+            ref_id: ref_id.to_string(),
+            outcome: ResolveOutcome::NeedsRepair(item.clone()),
+            snapshot_id: snapshot,
+            revision: self.projection().revision,
+            // The stored host face's body — the pool the step enumerated its
+            // candidates from (a Sketch record declares no input body). An item
+            // with no candidates had no body to enumerate (§7.5: omit the echo),
+            // e.g. the host's producer was suppressed.
+            body_id: params
+                .host_face
+                .as_ref()
+                .and_then(|face| face.primary.as_ref())
+                .map(|primary| primary.body)
+                .filter(|_| !item.candidates.is_empty()),
         })
     }
 

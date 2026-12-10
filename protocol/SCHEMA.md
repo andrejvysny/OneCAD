@@ -6275,6 +6275,17 @@ STATE (see [§8](#8-error-taxonomy)).
   looked for it and could not pick it out confidently (see §7.3 `hostFace`). There
   is no repair COMMAND for any of the five reasons above, nor for those: the fix is
   to re-pick the host face (or move the sketch), and `uiLabel` says so.
+  Rust answers a refId-only `ResolveRefs` dry-run for a `Sketch` record's
+  `<opId>.input0` while such an item STANDS from the last regen locally, by echoing
+  that item (`needsRepair`, its own `reason` and `candidates[]`, `bodyId` the
+  stored host face's body, omitted when the item has no candidates) — never by
+  forwarding the hydrated ref to the worker. The generic §10 ladder applies
+  neither the host gate above nor the post-resolution checks, so a forwarded
+  dry-run answers `autoBind` for a host the step refused as `ambiguous` or
+  `sketchSeatOffFace` (measured; `crates/onecad-app/tests/sketch_on_face.rs`).
+  The candidates are ordinals of the host body at `m−1`, which is the snapshot
+  the halt published. With no standing item the hydrated ref is forwarded as
+  before.
   **Readers MUST tolerate an unknown `reason` token** rather than failing the
   payload; a Rust reader degrades an unrecognized token to an opaque `unknown` so an
   older release can still open a document written by a newer one.
@@ -6581,6 +6592,23 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-10 — §9 Sketch-step items: the `ResolveRefs` dry-run answers the
+  step's own verdict** (**text-only, no wire change, no fixture bump**). Rust now
+  answers a refId-only dry-run for a `Sketch` record's `<opId>.input0` locally
+  while a §9 item stands there, echoing that item instead of forwarding the
+  hydrated `hostFace` to the worker (the `PlaceComponent` mate-item precedent).
+  Before, the generic ladder answered `autoBind` where the step had refused the
+  host under its stricter gate (`score ≥ 0.85` AND `margin ≥ 0.10`, refusing
+  anchor-decided binds) as `ambiguous`, and `autoBind` with no candidates for the
+  op-built `sketch*` reasons ("nothing to choose from"). Both measured
+  against a real worker on dev OCCT (conda-forge 8.0.1 novtk, non-pinned), Linux
+  x86-64: a groove splitting the host cap into congruent twins
+  (`ambiguous`), and an upstream slide that moves the cap off the frozen anchor
+  (`sketchSeatOffFace`). A healthy host (no standing item) still dry-runs through
+  the hydrated ladder. No new `reason`, `code` or field; `protocolVersion`,
+  capabilities and the OCCT fingerprint are unchanged. Cross-track review
+  pending.
 
 - **2026-12-10 — §6 Hello `capabilities` example synced to the worker; Batch A
   worker refusals documented** (**text-only, no wire change, no fixture bump**).

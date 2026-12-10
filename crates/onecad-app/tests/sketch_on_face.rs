@@ -2492,3 +2492,375 @@ async fn a_host_resolved_below_the_gate_halts_the_plan_with_a_ladder_item() {
     );
     wm.shutdown().await;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Repair dry-run (SCHEMA §7.5 `ResolveRefs`) through the PUBLIC
+// `DocumentRuntime::resolve_refs` path. The repair panel sends `refId` only; the
+// runtime must hydrate the STORED ref at that slot before the worker sees it
+// (Gear `placement.face`, Sketch `hostFace`, both `<opId>.input0`), and a STANDING
+// Sketch-step item must dry-run as that step's own verdict.
+// ─────────────────────────────────────────────────────────────────────────────
+
+use onecad_core::document::record::{
+    GearParams, GearPlacement, GearRecipe, InvoluteExternalParams,
+};
+use onecad_core::document::refs::ElementRef;
+use onecad_core::regen::{RefResolution, ResolveOutcome, ResolveRef, ResolveRequest};
+
+/// What the repair panel sends: a `refId` and nothing else.
+fn lean_ref() -> ElementRef {
+    ElementRef {
+        import_source_identity: None,
+        primary: None,
+        intent: None,
+        anchor: None,
+        extra: Default::default(),
+    }
+}
+
+/// One dry-run through the public `resolve_refs`, against the current head.
+async fn dry_run(
+    state: &AppState,
+    ref_id: &str,
+    element: ElementRef,
+) -> (SnapshotId, RefResolution) {
+    let guard = state.runtime.lock().await;
+    let rt = guard.as_ref().expect("runtime");
+    let snapshot = rt.head_snapshot_id().expect("a published head");
+    let mut out = rt
+        .resolve_refs(ResolveRequest {
+            snapshot_id: snapshot,
+            refs: vec![ResolveRef {
+                ref_id: ref_id.to_string(),
+                element,
+            }],
+        })
+        .await
+        .expect("ResolveRefs dry run");
+    assert_eq!(out.len(), 1, "one resolution per requested ref");
+    (snapshot, out.remove(0))
+}
+
+/// Asserts a lean dry-run reached the worker HYDRATED: it binds the stored face
+/// on `host` with full confidence — only possible when the stored descriptor and
+/// anchor rode along (an evidence-free ref has no body to enumerate at all) — and
+/// answers exactly what the same request carrying the full stored ref answers.
+async fn assert_hydrated_dry_run(state: &AppState, ref_id: &str, stored: ElementRef, host: BodyId) {
+    let (snapshot, lean) = dry_run(state, ref_id, lean_ref()).await;
+    assert_eq!(lean.ref_id, ref_id);
+    assert_eq!(
+        lean.snapshot_id, snapshot,
+        "the echo names the requested head"
+    );
+    assert_eq!(
+        lean.body_id,
+        Some(host),
+        "candidates enumerated on the stored host body"
+    );
+    match &lean.outcome {
+        ResolveOutcome::AutoBind {
+            score,
+            margin,
+            topo_key,
+            ..
+        } => {
+            assert!(
+                *score >= 0.85 && *margin >= 0.10 && topo_key.is_some(),
+                "a confident descriptor+anchor bind, got score {score} margin {margin}"
+            );
+        }
+        ResolveOutcome::Unchanged { .. } => {}
+        other => panic!("the hydrated host resolves, got {other:?}"),
+    }
+    let (_, full) = dry_run(state, ref_id, stored).await;
+    assert_eq!(
+        lean, full,
+        "hydration is exactly the stored ref, no more, no less"
+    );
+
+    // Negative control: a slot with no stored ref reaches the worker EMPTY and
+    // cannot even name a body.
+    let orphan = format!("{}.input0", Uuid::from_u128(0xDEAD));
+    let (_, empty) = dry_run(state, &orphan, lean_ref()).await;
+    assert!(
+        matches!(&empty.outcome, ResolveOutcome::NeedsRepair(item) if item.candidates.is_empty()),
+        "an unhydrated ref has nothing to resolve against, got {:?}",
+        empty.outcome
+    );
+    assert_eq!(empty.body_id, None);
+}
+
+/// The finished on-face sketch's stamped `hostFace` and its record.
+async fn stamped_host(state: &AppState, sid: SketchId) -> (RecordId, ElementRef) {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = saved_document(state, &dir.path().join("Host.onecad")).await;
+    let (record, params) = sketch_record_of(&doc, sid);
+    (
+        record,
+        params
+            .host_face
+            .expect("the minted record stamps its host face"),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lean_host_dry_run_reaches_the_worker_hydrated() {
+    if real_worker().is_none() {
+        eprintln!("skip: no worker binary (set ONECAD_WORKER_PATH)");
+        return;
+    }
+    let (wm, app_state, sid, host, _snap) = box_with_projected_top().await;
+    let state = &app_state;
+    state_enter(state, sid).await;
+    state_finish(state, sid).await;
+    published(&state_regen(state).await, "healthy face-hosted sketch");
+    let (record, stored) = stamped_host(state, sid).await;
+
+    assert_hydrated_dry_run(state, &format!("{record}.input0"), stored, host).await;
+    wm.shutdown().await;
+}
+
+/// A face-placed involute gear (teeth 20, module 2 ⇒ tip Ø 44) seated on the box
+/// cap through the SAME typed face ref `add_sketch_on_face` stamped — a real
+/// producer's descriptor and on-face anchor, not a hand-rolled one.
+fn gear_on(rec: u128, face: ElementRef) -> OperationRecord {
+    let point = face.anchor.as_ref().expect("an on-face anchor").world_point;
+    OperationRecord::new(
+        RecordId(Uuid::from_u128(rec)),
+        0,
+        "Gear",
+        Operation::Known(KnownOperation::Gear(GearParams {
+            recipe: GearRecipe::InvoluteExternal,
+            placement: GearPlacement {
+                face: Some(face),
+                frame: None,
+                point,
+            },
+            involute_external: Some(InvoluteExternalParams {
+                teeth: 20,
+                module: Scalar::new(2.0),
+                height: Scalar::new(5.0),
+                pressure_angle_deg: Scalar::new(20.0),
+                shift: 0.0,
+                helix_angle_deg: 0.0,
+                double_helix: false,
+                properties_from_tool: false,
+                undercut: false,
+                backlash: 0.0,
+                clearance: 0.25,
+                head: 0.0,
+                sample_count: 20,
+                axle_hole: false,
+                axle_hole_diameter: None,
+                offset_hole: false,
+                offset_hole_diameter: None,
+                offset_hole_offset: None,
+            }),
+            extra: Default::default(),
+        })),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lean_gear_face_dry_run_reaches_the_worker_hydrated() {
+    if real_worker().is_none() {
+        eprintln!("skip: no worker binary (set ONECAD_WORKER_PATH)");
+        return;
+    }
+    let (wm, app_state, sid, host, _snap) = box_with_projected_top().await;
+    let state = &app_state;
+    state_enter(state, sid).await;
+    state_finish(state, sid).await;
+    let (_, face) = stamped_host(state, sid).await;
+    const GEAR: u128 = 0xF0E;
+    state_add_op(state, gear_on(GEAR, face.clone())).await;
+    let report = state_regen(state).await;
+    published(&report, "face-placed gear");
+    assert!(
+        report.needs_repair.is_empty(),
+        "the gear seats cleanly, got {:?}",
+        report
+            .needs_repair
+            .iter()
+            .map(|i| (&i.ref_id, &i.reason))
+            .collect::<Vec<_>>()
+    );
+
+    let ref_id = format!("{}.input0", RecordId(Uuid::from_u128(GEAR)));
+    assert_hydrated_dry_run(state, &ref_id, face, host).await;
+    wm.shutdown().await;
+}
+
+/// The Sketch step's §9 item at `ref_id` (panics with the report otherwise).
+fn step_item<'a>(report: &'a RegenReport, ref_id: &str) -> &'a onecad_app::dto::NeedsRepairItemDto {
+    report
+        .needs_repair
+        .iter()
+        .find(|i| i.ref_id == ref_id)
+        .unwrap_or_else(|| {
+            panic!(
+                "the Sketch step halts at {ref_id}, got {:?}",
+                report
+                    .needs_repair
+                    .iter()
+                    .map(|i| (&i.ref_id, &i.reason))
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+/// Asserts the lean dry-run of a HALTED host answers the step's own verdict:
+/// `NeedsRepair` with the step's reason and its non-empty candidates, scoped to
+/// the host body and echoed on the head — never an `autoBind` the step refused.
+async fn assert_dry_run_is_the_step_item(
+    state: &AppState,
+    ref_id: &str,
+    reason: &str,
+    host: BodyId,
+) {
+    let (snapshot, lean) = dry_run(state, ref_id, lean_ref()).await;
+    let ResolveOutcome::NeedsRepair(item) = &lean.outcome else {
+        panic!(
+            "the Sketch step reported `{reason}`; the dry run must not contradict it, got {:?}",
+            lean.outcome
+        )
+    };
+    assert_eq!(
+        serde_json::to_value(item.reason).expect("reason token"),
+        serde_json::json!(reason),
+        "the dry run carries the step's own reason"
+    );
+    assert!(
+        !item.candidates.is_empty(),
+        "never 'nothing to choose from'"
+    );
+    assert_eq!(lean.body_id, Some(host));
+    assert_eq!(lean.snapshot_id, snapshot);
+
+    // The candidates are ordinals of the host AT THE HALT, i.e. of the head the
+    // halt left standing — each one must address a real face on that head.
+    let mut guard = state.runtime.lock().await;
+    let rt = guard.as_mut().expect("runtime");
+    for candidate in &item.candidates {
+        rt.promote_selection(snapshot, host, vec![(candidate.topo_key.clone(), None)])
+            .await
+            .unwrap_or_else(|e| {
+                panic!(
+                    "candidate {:?} is not on the head: {e:?}",
+                    candidate.topo_key
+                )
+            });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_moved_off_its_seat_dry_runs_as_the_steps_own_item() {
+    if real_worker().is_none() {
+        eprintln!("skip: no worker binary (set ONECAD_WORKER_PATH)");
+        return;
+    }
+    let (wm, app_state, sid, host, _snap) = box_with_projected_top().await;
+    let state = &app_state;
+    state_enter(state, sid).await;
+    state_finish(state, sid).await;
+    published(&state_regen(state).await, "healthy face-hosted sketch");
+    let (record, _) = stamped_host(state, sid).await;
+
+    // UPSTREAM edit: the base rectangle slides 41 mm along its local u axis, so
+    // the cap keeps its size, normal and plane but no longer covers the frozen
+    // on-face anchor (it sat at u = 40). The ladder still finds the cap with full
+    // confidence; the step then classifies the witness OUT.
+    {
+        let mut guard = state.runtime.lock().await;
+        guard
+            .as_mut()
+            .expect("runtime")
+            .apply(EditCommand::UpdateOperationParams {
+                record: RecordId(Uuid::from_u128(SKETCH_A)),
+                op: sketch_record(
+                    SKETCH_A,
+                    &rect_sketch(
+                        SketchId(Uuid::from_u128(0xF)),
+                        0x2000,
+                        41.0,
+                        0.0,
+                        BOX_W,
+                        BOX_D,
+                    ),
+                )
+                .op,
+            })
+            .expect("slide the base rectangle");
+    }
+    let report = state_regen(state).await;
+    let ref_id = format!("{record}.input0");
+    assert_eq!(step_item(&report, &ref_id).reason, "sketchSeatOffFace");
+
+    assert_dry_run_is_the_step_item(state, &ref_id, "sketchSeatOffFace", host).await;
+    wm.shutdown().await;
+}
+
+/// A 4 mm groove cut UP from z = 0 across the whole box, splitting the bottom cap
+/// into two congruent 38 × 60 halves.
+fn groove_records(depth: f64) -> [OperationRecord; 2] {
+    let groove = SketchId(Uuid::from_u128(0x1E));
+    [
+        sketch_record(0xF10, &rect_sketch(groove, 0x5000, 38.0, -5.0, 4.0, 70.0)),
+        cut_record(0xF11, groove, body_of(EXTRUDE_A), depth),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_with_a_congruent_twin_dry_runs_ambiguous_like_the_step() {
+    if real_worker().is_none() {
+        eprintln!("skip: no worker binary (set ONECAD_WORKER_PATH)");
+        return;
+    }
+    let bottom_cap = |view: &MeshHeaderView, blob: &[u8]| {
+        face_probes(view, blob)
+            .into_iter()
+            .filter(|p| p.planarity < MESH_PLANE_EPS)
+            .min_by(|a, b| a.avg_z.total_cmp(&b.avg_z))
+            .expect("a planar bottom half")
+            .topo_key
+    };
+    let (wm, app_state, sid, host, _snap) = projected_fixture(bottom_cap, |rt| {
+        Box::pin(async move {
+            for record in box_records(SketchId(Uuid::from_u128(0xF)), 0.0) {
+                add_op(rt, record);
+            }
+            for record in groove_records(10.0) {
+                add_op(rt, record);
+            }
+            let report = regen_all(rt).await;
+            published(&report, "grooved box");
+            (SnapshotId(report.snapshot_id), body_of(EXTRUDE_A))
+        })
+    })
+    .await;
+    let state = &app_state;
+    state_enter(state, sid).await;
+    state_finish(state, sid).await;
+    let (record, _) = stamped_host(state, sid).await;
+
+    // UPSTREAM edit: the groove deepens 10 → 12 mm. Both halves survive unchanged,
+    // so the host is one of two descriptor-identical faces and only the anchor
+    // separates them — exactly the bind the Sketch step's stricter gate refuses.
+    {
+        let mut guard = state.runtime.lock().await;
+        guard
+            .as_mut()
+            .expect("runtime")
+            .apply(EditCommand::UpdateOperationParams {
+                record: RecordId(Uuid::from_u128(0xF11)),
+                op: groove_records(12.0)[1].op.clone(),
+            })
+            .expect("deepen the groove");
+    }
+    let report = state_regen(state).await;
+    let ref_id = format!("{record}.input0");
+    assert_eq!(step_item(&report, &ref_id).reason, "ambiguous");
+
+    assert_dry_run_is_the_step_item(state, &ref_id, "ambiguous", host).await;
+    wm.shutdown().await;
+}
