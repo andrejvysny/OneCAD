@@ -308,13 +308,25 @@ std::optional<OpOutcome> build_chamfer(const TopoDS_Shape& target_shape,
     TopExp::MapShapesAndAncestors(target_shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
     // Both asymmetric forms measure `radius` on the same PERSISTED reference face.
     const bool needs_reference_face = two_distance || distance_angle;
+    if (edges.empty()) return OpOutcome::fail("OP_FAILED", "No valid edges for chamfer");
     auto chamfer = std::make_shared<BRepFilletAPI_MakeChamfer>(target_shape);
-    std::size_t added = 0;
+    // Every seed is either handed to OCCT AND accepted, or the op refuses: a
+    // skipped seed used to let a chamfer of a SUBSET of the requested edges
+    // publish as if the whole request had been honoured (A3).
     for (std::size_t seed = 0; seed < edges.size(); ++seed) {
         const TopoDS_Edge& edge = edges[seed];
         const int index = edge_faces.FindIndex(edge);
-        if (index == 0 || edge_faces(index).IsEmpty()) continue;
+        // Unreachable through `execute_chamfer`: every seed was bound on this very
+        // shape by the ladder, and a solid's edge always bounds a face.
+        if (index == 0 || edge_faces(index).IsEmpty()) {
+            return OpOutcome::fail("OP_FAILED", "Chamfer edge " + std::to_string(seed) +
+                                                    " is not a face-bounded edge of the target "
+                                                    "(internal defect)");
+        }
         const TopTools_ListOfShape& faces = edge_faces(index);
+        // Already on an earlier seed's tangent contour: OCCT propagated it, so
+        // the request is honoured without a second `Add` (as in `FilletBuilder`).
+        if (chamfer->Contour(edge) != 0) continue;
         if (needs_reference_face) {
             // No ordinal fallback exists any more: reaching the kernel without a
             // resolved pair would mean something other than the persisted ref chose
@@ -334,9 +346,16 @@ std::optional<OpOutcome> build_chamfer(const TopoDS_Shape& target_shape,
         } else {
             chamfer->Add(radius, radius, edge, TopoDS::Face(faces.First()));
         }
-        ++added;
+        // OCCT's `Add` declines a seam or tangent (G1) edge WITHOUT an error and
+        // just leaves it out of every contour, so acceptance is asked explicitly —
+        // the same check `FilletBuilder` makes after its own `Add`.
+        if (chamfer->Contour(edge) == 0) {
+            return OpOutcome::fail("OP_FAILED",
+                                   "OCCT did not accept requested chamfer edge " +
+                                       std::to_string(seed) +
+                                       " (a seam or tangent edge cannot be chamfered)");
+        }
     }
-    if (added == 0) return OpOutcome::fail("OP_FAILED", "No valid edges for chamfer");
     chamfer->Build();
     if (!chamfer->IsDone()) return OpOutcome::fail("OP_FAILED", "Chamfer operation failed");
     if (std::optional<OpOutcome> partial = chamfer_partial_result(*chamfer)) return partial;
@@ -594,10 +613,13 @@ std::optional<OpOutcome> group_by_contour(const TopoDS_Shape& body, Mode mode,
                 seeded = true;
             }
         }
-        // Unreachable while the closure comparison above holds; kept because the
-        // pre-WP-F code likewise SKIPPED a contour it could not seed rather than
-        // binding a wrong edge to it.
-        if (!seeded) continue;
+        // Unreachable while the closure comparison above holds. Skipping the
+        // contour (the pre-A3 behaviour) would execute a SUBSET of the requested
+        // edges and publish it, so it refuses as the internal defect it is.
+        if (!seeded) {
+            return OpOutcome::fail("OP_FAILED",
+                                   "Tangent contour has no resolved seed edge (internal defect)");
+        }
         groups.push_back(std::move(group));
     }
     return std::nullopt;

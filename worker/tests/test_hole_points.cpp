@@ -10,6 +10,7 @@
 // No framework: exit code == failure count.
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -204,6 +205,15 @@ void test_points_refusals() {
     op = hole_v3(box, 25, ok, 6);
     op["params"]["points"][1] = json::array({30.0, 10.0, 25.0});
     expect_refusal(op, "HOLE_POINTS_MALFORMED", "pointIndex", 1, "bare triple entry");
+    // A3: a non-finite coordinate is not a placement. `points[0]` stays finite so
+    // the `point` mirror compare cannot be what refuses.
+    for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                             std::numeric_limits<double>::infinity()}) {
+        op = hole_v3(box, 25, ok, 6);
+        op["params"]["points"][1]["at"] = {30.0, bad, 25.0};
+        expect_refusal(op, "HOLE_POINTS_MALFORMED", "pointIndex", 1,
+                       std::isnan(bad) ? "NaN coordinate" : "Inf coordinate");
+    }
     op = hole_v3(box, 25, ok, 6);
     op["params"].erase("points");
     expect_refusal(op, "HOLE_POINTS_MALFORMED", nullptr, 0, "V3 without points");

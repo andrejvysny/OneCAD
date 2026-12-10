@@ -18,6 +18,7 @@
 // No framework: exit code == failure count.
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -325,6 +326,72 @@ void test_conditional_invariants() {
     }
 }
 
+// ── A3: every hole scalar is read strictly ───────────────────────────────────
+// A malformed or non-finite dimension is a NAMED refusal, never coerced: before
+// A3 a string `depth` read as absent and drilled THROUGH-ALL, and a NaN/Inf
+// value slipped past every `< floor` comparison into the tool builder.
+void test_strict_scalars() {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const json cb = {{"holeType", "counterbore"}, {"depth", 10.0}, {"cbDiameter", 9.0},
+                     {"cbDepth", 3.0}};
+    const json cs = {{"holeType", "countersink"}, {"depth", 10.0}, {"csDiameter", 12.0},
+                     {"csAngleDeg", 90.0}};
+    const auto with = [](json base, const char* key, json value) {
+        base[key] = std::move(value);
+        return base;
+    };
+    struct Case {
+        json extra;
+        const char* needle;
+        const char* what;
+    };
+    const std::vector<Case> cases = {
+        {json{{"diameter", nan}}, "diameter must be a finite scalar", "NaN diameter"},
+        {json{{"diameter", inf}}, "diameter must be a finite scalar", "Inf diameter"},
+        {json{{"diameter", "6"}}, "diameter must be a finite scalar", "string diameter"},
+        {json{{"diameter", -6.0}}, "diameter too small", "negative diameter"},
+        {json{{"depth", "10"}}, "depth must be a finite scalar", "string depth"},
+        {json{{"depth", {{"value", "x"}}}}, "depth must be a finite scalar", "{value:str} depth"},
+        {json{{"depth", nan}}, "depth must be a finite scalar", "NaN depth"},
+        {json{{"depth", inf}}, "depth must be a finite scalar", "Inf depth"},
+        {json{{"depth", -5.0}}, "depth too small", "negative depth"},
+        {with(cb, "cbDiameter", inf), "cbDiameter must be a finite scalar", "Inf cbDiameter"},
+        {with(cb, "cbDepth", nan), "cbDepth must be a finite scalar", "NaN cbDepth"},
+        {with(cb, "cbDepth", true), "cbDepth must be a finite scalar", "bool cbDepth"},
+        {with(cs, "csDiameter", inf), "csDiameter must be a finite scalar", "Inf csDiameter"},
+        {with(cs, "csAngleDeg", nan), "csAngleDeg must be a finite scalar", "NaN csAngleDeg"},
+        {json{{"point", {10.0, nan, 25.0}}, {"depth", 10.0}}, "point must be finite",
+         "NaN legacy point"},
+        {json{{"point", {inf, 10.0, 25.0}}, {"depth", 10.0}}, "point must be finite",
+         "Inf legacy point"},
+    };
+    for (const Case& c : cases) {
+        BodyStore bodies;
+        em::ElementMapPartition part;
+        const ops::OpOutcome oc = run_hole(bodies, part, c.extra);
+        check(oc.status == ops::OpOutcome::Status::Failed && oc.error_code == "OP_FAILED",
+              std::string("strict (") + c.what + "): recoverable OP_FAILED");
+        check(oc.error_message.find(c.needle) != std::string::npos,
+              std::string("strict (") + c.what + "): names the reason (got: " +
+                  oc.error_message + ")");
+        check_rel(vol(bodies.get("body_1")->geom), kBoxVol, 1e-12,
+                  std::string("strict (") + c.what + "): host untouched");
+    }
+    // `null` stays ABSENT (SCHEMA §7.3: `depth: null` is through-all, and fresh
+    // authoring carries the other type's fields as null) — strictness must not
+    // turn the documented shape into a refusal.
+    BodyStore bodies;
+    em::ElementMapPartition part;
+    const ops::OpOutcome oc =
+        run_hole(bodies, part,
+                 json{{"depth", nullptr}, {"cbDiameter", nullptr}, {"cbDepth", nullptr},
+                      {"csDiameter", nullptr}, {"csAngleDeg", nullptr}});
+    check(oc.status == ops::OpOutcome::Status::Ok, "strict: null fields stay absent (Ok)");
+    check_rel(vol(bodies.get("body_1")->geom), kBoxVol - kPi * 9.0 * 25.0, 1e-9,
+              "strict: null depth is still through-all");
+}
+
 // ── The authoring-resolution boundary ─────────────────────────────────────────
 // Hole's dimension floor is `GeometryPrecisionContext::authoring_resolution()`. The
 // `zero depth` invariant above is refused by ANY plausible threshold, so it cannot
@@ -529,6 +596,7 @@ int main() {
     test_point_fences();
     test_non_planar_face();
     test_conditional_invariants();
+    test_strict_scalars();
     test_authoring_resolution_boundary();
     test_result_policy_versions();
     test_quarantined_host_is_not_modelable();

@@ -77,6 +77,11 @@ std::optional<OpOutcome> read_legacy_point(const json& params,
     }
     for (const json& c : params["point"]) {
         if (!c.is_number()) return OpOutcome::fail("OP_FAILED", "Hole point must be numeric");
+        // A3: NaN/Inf used to reach the projector and surface as "could not be
+        // projected", hiding that the record itself is malformed.
+        if (!std::isfinite(c.get<double>())) {
+            return OpOutcome::fail("OP_FAILED", "Hole point must be finite");
+        }
     }
     points.push_back({"", gp_Pnt(params["point"][0].get<double>(),
                                  params["point"][1].get<double>(),
@@ -203,14 +208,19 @@ std::string target_body_of(const json& op, const json& params) {
     return "";
 }
 
-// Whether `params` carries a readable scalar under `key` — a bare number OR a
-// `{value}` object (SCHEMA §4). `read_scalar`'s default cannot tell an absent
-// field from one legitimately set to that default, and `depth` is `null` for
-// THROUGH-ALL, so presence is asked separately.
-bool has_scalar(const json& params, const char* key) {
-    if (!params.is_object() || !params.contains(key)) return false;
-    const json& v = params[key];
-    return v.is_number() || (v.is_object() && v.contains("value") && v["value"].is_number());
+// One hole dimension, read STRICTLY (A3). Absent or json `null` is "not given"
+// (SCHEMA §7.3: `depth: null` is through-all, and fresh authoring carries the
+// other hole type's fields as null), reported through `present`. Anything else
+// must be a finite number or `{value}` object: a malformed value once read as
+// absent — a string `depth` drilled THROUGH-ALL — and a NaN/Inf one slipped past
+// every `< floor` comparison into the tool builder. Returns the refusal reason.
+std::string read_dim(const json& params, const char* key, bool& present, double& value) {
+    present = params.contains(key) && !params[key].is_null();
+    value = 0.0;
+    if (!present) return "";
+    std::string error;
+    if (!read_scalar_strict(params, key, 0.0, value, error)) return "Hole " + error;
+    return "";
 }
 
 // The op's host-FACE semantic ref: the `inputs[]` entry of kind `face`, else the
@@ -262,6 +272,43 @@ TopoDS_Face resolve_host_face(OpContext& ctx, const TopoDS_Shape& target_shape,
     return {};
 }
 
+// `cb*` are REQUIRED iff counterbore; a malformed value is refused before the
+// missing-field check so it is never reported as "absent".
+std::string read_counterbore(const json& params, double min_value, HoleDims& dims) {
+    bool has_diameter = false;
+    bool has_depth = false;
+    if (std::string e = read_dim(params, "cbDiameter", has_diameter, dims.cb_diameter);
+        !e.empty()) {
+        return e;
+    }
+    if (std::string e = read_dim(params, "cbDepth", has_depth, dims.cb_depth); !e.empty()) {
+        return e;
+    }
+    if (!has_diameter || !has_depth) return "Hole counterbore requires cbDiameter and cbDepth";
+    if (dims.cb_depth < min_value) return "Hole cbDepth too small";
+    if (dims.cb_diameter <= dims.diameter) return "Hole cbDiameter must exceed diameter";
+    return "";
+}
+
+std::string read_countersink(const json& params, HoleDims& dims) {
+    bool has_diameter = false;
+    bool has_angle = false;
+    if (std::string e = read_dim(params, "csDiameter", has_diameter, dims.cs_diameter);
+        !e.empty()) {
+        return e;
+    }
+    if (std::string e = read_dim(params, "csAngleDeg", has_angle, dims.cs_angle_deg);
+        !e.empty()) {
+        return e;
+    }
+    if (!has_diameter || !has_angle) return "Hole countersink requires csDiameter and csAngleDeg";
+    if (dims.cs_diameter <= dims.diameter) return "Hole csDiameter must exceed diameter";
+    for (const double a : kCsAngles) {
+        if (std::abs(dims.cs_angle_deg - a) < 1e-9) return "";
+    }
+    return "Hole csAngleDeg must be one of 82, 90, 100, 120";
+}
+
 // Read + range-check every dimensional param for `hole_type`. Returns the reason
 // on violation (SCHEMA §7.3 conditional blocks); `dims.depth` is left 0 for
 // THROUGH-ALL so the caller can substitute the ray extent.
@@ -271,45 +318,16 @@ std::string read_dims(const json& params, const std::string& hole_type, HoleDims
     // the floor-only context answers exactly what a measured one would.
     const double min_value =
         kernel::validation::GeometryPrecisionContext{}.authoring_resolution();
-    dims.diameter = read_scalar(params, "diameter", 0.0);
+    bool present = false;
+    if (std::string e = read_dim(params, "diameter", present, dims.diameter); !e.empty()) return e;
     if (dims.diameter < min_value) return "Hole diameter too small";
 
     // `depth` absent OR json null ⇒ through-all (SCHEMA §7.3).
-    if (has_scalar(params, "depth")) {
-        dims.depth = read_scalar(params, "depth", 0.0);
-        if (dims.depth < min_value) return "Hole depth too small";
-    }
+    if (std::string e = read_dim(params, "depth", present, dims.depth); !e.empty()) return e;
+    if (present && dims.depth < min_value) return "Hole depth too small";
 
-    if (hole_type == "counterbore") {
-        if (!has_scalar(params, "cbDiameter") || !has_scalar(params, "cbDepth")) {
-            return "Hole counterbore requires cbDiameter and cbDepth";
-        }
-        dims.cb_diameter = read_scalar(params, "cbDiameter", 0.0);
-        dims.cb_depth = read_scalar(params, "cbDepth", 0.0);
-        if (dims.cb_depth < min_value) return "Hole cbDepth too small";
-        if (dims.cb_diameter <= dims.diameter) {
-            return "Hole cbDiameter must exceed diameter";
-        }
-        return "";
-    }
-
-    if (hole_type == "countersink") {
-        if (!has_scalar(params, "csDiameter") || !has_scalar(params, "csAngleDeg")) {
-            return "Hole countersink requires csDiameter and csAngleDeg";
-        }
-        dims.cs_diameter = read_scalar(params, "csDiameter", 0.0);
-        dims.cs_angle_deg = read_scalar(params, "csAngleDeg", 0.0);
-        if (dims.cs_diameter <= dims.diameter) {
-            return "Hole csDiameter must exceed diameter";
-        }
-        bool standard = false;
-        for (const double a : kCsAngles) {
-            if (std::abs(dims.cs_angle_deg - a) < 1e-9) standard = true;
-        }
-        if (!standard) return "Hole csAngleDeg must be one of 82, 90, 100, 120";
-        return "";
-    }
-
+    if (hole_type == "counterbore") return read_counterbore(params, min_value, dims);
+    if (hole_type == "countersink") return read_countersink(params, dims);
     if (hole_type != "simple") {
         return "Hole holeType must be simple, counterbore or countersink";
     }
