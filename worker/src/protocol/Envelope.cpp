@@ -198,7 +198,14 @@ std::string serialize(const Envelope& env) {
 
     // Reject NaN/Inf anywhere in the assembled object before dumping.
     reject_non_finite(j);
-    return j.dump();
+    try {
+        return j.dump();
+    } catch (const json::exception& ex) {
+        // Invalid UTF-8 in a string (an exception message, a STEP name) cannot be
+        // dumped. As EnvelopeError it takes the §3.4 serialization fallback instead
+        // of escaping the lane thread.
+        throw EnvelopeError(std::string("envelope serialization error: ") + ex.what());
+    }
 }
 
 Envelope parse(const std::string& json_text) {

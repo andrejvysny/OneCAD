@@ -63,6 +63,24 @@ bool read_result_policy(const json& params, PatternResultPolicy& policy, std::st
     return true;
 }
 
+// Publication policy of a FUSED pattern result. Both result policies fuse new
+// boolean geometry, so both commit at Tier B (preview Tier A). V2 publishes one
+// connected solid; legacy keeps its documented aggregate contract (any solid
+// count, as PlanExecutor's `legacy_aggregate` invariant) but now shares the
+// closed-manifold, sliver-face and self-interference checks (audit item 18).
+kernel::validation::PublicationPolicy fused_result_policy(const OpContext& ctx,
+                                                          const char* op_name,
+                                                          PatternResultPolicy result_policy) {
+    kernel::validation::PublicationPolicy policy = kernel::validation::single_solid_policy(
+        std::string(op_name) + " fused result",
+        result_validation_tier(ctx, kernel::validation::PublicationTier::TierB));
+    if (result_policy == PatternResultPolicy::Legacy) {
+        policy.allowed_top_level_shapes = kernel::validation::TopLevelShapePolicy::SolidSet;
+        policy.max_solid_count = -1;
+    }
+    return policy;
+}
+
 // The shared pattern replay: source ⊕ (count−1) transformed instances, fused into one
 // solid or gathered into a compound. `xform(i)` is the gp_Trsf for instance i∈[1,count).
 OpOutcome build_pattern(OpContext& ctx, const json& op, const std::string& op_id,
@@ -123,6 +141,8 @@ OpOutcome build_pattern(OpContext& ctx, const json& op, const std::string& op_id
         return out;
     }
 
+    const kernel::validation::PublicationPolicy fused_policy =
+        fused_result_policy(ctx, op_name, result_policy);
     TopoDS_Shape result;
     try {
         result = source;  // legacy: the result INCLUDES the source geometry
@@ -150,9 +170,11 @@ OpOutcome build_pattern(OpContext& ctx, const json& op, const std::string& op_id
                                     /*parallel=*/false, json::object(), ctx.cancel, fuse);
                 if (fused.error_code == "CANCELLED") return OpOutcome::cancelled();
                 if (!fused.error_code.empty()) {
-                    return OpOutcome::fail(fused.error_code,
-                                           std::string(op_name) + " fuse failed at instance " +
-                                               std::to_string(i) + ": " + fused.error_message);
+                    // Refused before the gate below; audit the rejected shape under
+                    // the gate's policy so the evidence still rides.
+                    return aux_fuse_refusal(fused, fused_policy, ctx.cancel,
+                                            std::string(op_name) + " fuse failed at instance " +
+                                                std::to_string(i) + ": " + fused.error_message);
                 }
                 result = fused.shape;
                 if (result_policy == PatternResultPolicy::V2) {
@@ -175,16 +197,12 @@ OpOutcome build_pattern(OpContext& ctx, const json& op, const std::string& op_id
     if (result.IsNull()) {
         return OpOutcome::fail("GEOMETRY_INVALID", std::string(op_name) + " produced null shape");
     }
-    if (fuse_result && result_policy == PatternResultPolicy::V2) {
-        const kernel::validation::PublicationDecision decision = publication_decision(
-            result,
-            kernel::validation::single_solid_policy(
-                std::string(op_name) + " fused result",
-                result_validation_tier(ctx, kernel::validation::PublicationTier::TierB)),
-            ctx.cancel);
+    if (fuse_result) {
+        const kernel::validation::PublicationDecision decision =
+            publication_decision(result, fused_policy, ctx.cancel);
         if (ctx.cancel && ctx.cancel->cancelled()) return OpOutcome::cancelled();
         if (!decision.publishable()) {
-            if (ordered_solids(result).size() > 1) {
+            if (result_policy == PatternResultPolicy::V2 && ordered_solids(result).size() > 1) {
                 return OpOutcome::fail("PATTERN_DISJOINT_RESULT",
                                        std::string(op_name) + " fused result is disconnected");
             }

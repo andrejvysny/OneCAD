@@ -180,6 +180,10 @@ struct BooleanResult {
     TopoDS_Shape shape;           // null ⇒ failed / cancelled
     std::string error_code;       // "" on success; OP_FAILED / GEOMETRY_INVALID / CANCELLED
     std::string error_message;
+    // Set ONLY when BRepCheck rejected the built result (`shape` stays null, code
+    // GEOMETRY_INVALID): the rejected geometry, so a caller can attach the same
+    // shape-audit evidence its publication gate would have (`aux_fuse_refusal`).
+    TopoDS_Shape rejected_shape;
 };
 
 // Fuse/Cut/Common of target ⊕ tool, honoring determinism (SetRunParallel) +
@@ -200,6 +204,17 @@ BooleanResult checked_boolean(const TopoDS_Shape& target, const std::vector<Topo
                               app::BooleanMode mode, bool parallel,
                               const nlohmann::json& occt_options, const onecad::CancelToken* cancel,
                               std::shared_ptr<BRepBuilderAPI_MakeShape>& builder_out);
+
+// Failure outcome of an auxiliary fuse (Mirror `fuseWithOriginal`, fused
+// Pattern). `checked_boolean` rejects a BRepCheck-invalid result BEFORE the op
+// reaches its publication gate, so that refusal would otherwise lose the gate's
+// `reasonCode` + shape-audit evidence (SCHEMA §7.2). When `fused` carries the
+// rejected shape it is audited under `policy` and refused through
+// `publication_refusal`; the top-level code stays the boolean's and `message`
+// keeps the fuse-stage text. Without a rejected shape: a bare failure, as before.
+OpOutcome aux_fuse_refusal(const BooleanResult& fused,
+                           const kernel::validation::PublicationPolicy& policy,
+                           const onecad::CancelToken* cancel, const std::string& message);
 
 // One solid of an N-body result, paired with the quantized geometric key its
 // ordinal was assigned by (VF-B6 identity-tripwire evidence).

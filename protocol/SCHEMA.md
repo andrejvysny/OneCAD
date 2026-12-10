@@ -2894,8 +2894,8 @@ names from OneCAD-CPP `ShellParams`. Added M6a (see the [Changelog](#14-changelo
   plate skin. The message asks for an opening that keeps the remaining walls
   connected; changing thickness does not resolve this topology. Shell never
   silently opens another face, deletes the boss, or invents connecting material.
-- Any other kernel construction failure keeps the message `Shell operation
-  failed` and carries the diagnostic `SHELL_CONSTRUCTION_FAILED`
+- Any other kernel construction failure keeps a message starting `Shell
+  operation failed` and carries the diagnostic `SHELL_CONSTRUCTION_FAILED`
   (`stage:"construction"`, evidence `{shell:{offsetError}}` naming the
   `BRepOffset_Error`). A kernel result that BUILDS but is not a valid solid is the
   ordinary `GEOMETRY_INVALID` publication refusal. Known limitation of the pinned
@@ -2908,6 +2908,16 @@ names from OneCAD-CPP `ShellParams`. Added M6a (see the [Changelog](#14-changelo
   measurably below the input's (`minimumVolume`) is refused as unchanged
   (ONECAD-243). Face count is not the criterion: five openings on a box leave one
   thickened wall with the input's six faces, a valid result that publishes.
+- Known unsupported openings are NAMED in the refusal message (same `code`, same
+  diagnostics), measured on the opening after the build fails, no-ops or is
+  invalid, never used to skip the build: an inner boundary of an open face whose adjacent wall
+  lies on the material side (a hole crossing the opening), and a kept face meeting
+  the opening tangent-continuously (normals within `semantic_angular()` at an
+  edge midpoint — e.g. a fillet; the kernel then returns the body unchanged at
+  every thickness measured). The message then states these facts and that Shell
+  does not support this opening, and does not suggest another thickness. The
+  facts are not a diagnosis: on the dev kernel a Ø6.6 through hole alone shells
+  exactly. Shell never opens the fillet face itself.
 
 **OffsetFace** (`op.offsetFace`) — Shapr3D-style direct-modeling face offset:
 selected face(s) move along their surface normals, adjacent faces extend/trim
@@ -3113,7 +3123,11 @@ twice under two taxonomies.
   clears the stale aggregate outputs/body/element cache, and seeds persisted
   NeedsRepair on every downstream record that named the retired aggregate. No V2
   child is selected automatically. A direct raw worker plan that bypasses document
-  loading still reads absence as V1 for protocol compatibility.
+  loading still reads absence as V1 for protocol compatibility. A V1 fused result
+  publishes only after the same Tier B publication decision as the V2 fused result
+  (Tier A in interactive preview): closed manifold, no sliver face, no
+  self-interference. Unlike V2 it may still hold any number of solids (the legacy
+  aggregate); a refusal is `GEOMETRY_INVALID` with the publication `reasonCode`.
 - **`resultPolicyVersion:2`:** source is instance zero. With `fuseResult:false`, it
   emits exactly `count−1` created children `body_<opId>:<k>`, where child `k` is
   transformed instance `k+1`; source emits no lifecycle event and stays unchanged.
@@ -6617,6 +6631,38 @@ and back Invariant 5 and checkpoint drift detection.
   item) still dry-runs through the hydrated ladder. No new `reason`, `code` or field; `protocolVersion`,
   capabilities and the OCCT fingerprint are unchanged. Cross-track review
   pending.
+
+- **2026-12-10 — §7.3 Patterns/MirrorBody: fused-result publication completed**
+  (**text-only, no wire change, no fixture bump**). An auxiliary fuse result
+  that the checked boolean rejects as BRep-invalid (MirrorBody
+  `fuseWithOriginal`, Linear/Circular pattern `fuseResult`) still refuses
+  `GEOMETRY_INVALID` with the same message, and now again carries the §7.2
+  diagnostic its publication gate attaches (`stage:"publication"`, the
+  publication `reasonCode`, shape-audit `evidence` of the rejected shape)
+  instead of none. The V1 (absent `resultPolicyVersion`) fused pattern result
+  now passes the same Tier B decision as the V2 fused result before it
+  publishes, keeping V1's any-solid-count aggregate; a result V2 refuses (e.g.
+  `PUBLICATION_SLIVER_FACE` on 1e-6 mm overlap strips) now refuses identically
+  under V1 instead of publishing. No new `code`, `reasonCode` or diagnostic
+  field. Dev-OCCT evidence (conda-forge 8.0.1 novtk, non-pinned, Linux x86-64):
+  `worker/tests/test_pattern_mirror_publication.cpp`.
+  Cross-track review pending.
+
+- **2026-12-10 — §7.3 Shell: unsupported openings named in the refusal message**
+  (**text-only, no wire change, no fixture bump**). ONECAD-243/244. The
+  construction-failure message (`OP_FAILED` + `SHELL_CONSTRUCTION_FAILED`), the
+  unchanged-body refusal (`OP_FAILED`) and the `GEOMETRY_INVALID` publication
+  refusal of Shell now append the measured facts when the opening is crossed by a
+  hole or is tangent-continuous to a kept face (fillet), stating that Shell does
+  not support this opening; the construction message keeps its `Shell operation
+  failed` prefix.
+  No new `code`, `reasonCode` or diagnostic field; the facts never decide whether
+  the build is attempted. Dev-OCCT evidence (conda-forge 8.0.1 novtk, non-pinned,
+  Linux x86-64): the fillet-tangent top opening of the 20×50×15 block with an
+  r = 2 fillet no-ops at t = 1, 1.5, 2 and 3 with no Hole ever present (residual
+  MC-R16); with the Ø6.6 through hole active the kernel builds nothing, while the
+  same hole without the fillet shells exactly (MC-R12).
+  Cross-track review pending.
 
 - **2026-12-10 — §6 Hello `capabilities` example synced to the worker; Batch A
   worker refusals documented** (**text-only, no wire change, no fixture bump**).

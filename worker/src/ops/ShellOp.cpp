@@ -5,7 +5,12 @@
 #include <string>
 #include <vector>
 
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
@@ -13,8 +18,17 @@
 #include <GeomAbs_JoinType.hxx>
 #include <Standard_Failure.hxx>
 #include <TopTools_ListOfShape.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pnt2d.hxx>
 #include <TopoDS_Shape.hxx>
 
 #include "elementmap/ElementMapPartition.h"
@@ -67,14 +81,118 @@ const char* offset_error_name(BRepOffset_Error error) {
     return "Unrecognized";
 }
 
-OpOutcome construction_refusal(BRepOffset_Error error) {
+// Outward normal of `face` at the midpoint of its boundary `edge`. Both faces of
+// a manifold edge share the edge's parameter range, so the same parameter names
+// the same 3-D point on either side.
+bool normal_at_edge(const TopoDS_Face& face, const TopoDS_Edge& edge, gp_Dir& normal) {
+    if (BRep_Tool::Degenerated(edge) || !BRep_Tool::IsGeometric(edge)) return false;
+    try {
+        BRepAdaptor_Curve2d pcurve(edge, face);
+        const gp_Pnt2d uv = pcurve.Value(0.5 * (pcurve.FirstParameter() + pcurve.LastParameter()));
+        BRepAdaptor_Surface surface(face, false);
+        gp_Pnt p;
+        gp_Vec du, dv;
+        surface.D1(uv.X(), uv.Y(), p, du, dv);
+        const gp_Vec n = du.Crossed(dv);
+        if (n.Magnitude() < gp::Resolution()) return false;
+        normal = gp_Dir(n);
+        if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+        return true;
+    } catch (const Standard_Failure&) {
+        return false;  // no pcurve on this face: the pair proves nothing
+    }
+}
+
+// Measured facts about the opening that this kernel is known not to shell
+// (ONECAD-243/244, residuals MC-R12/MC-R16). They only qualify a refusal's
+// message: they never decide whether the build is attempted.
+struct OpeningLimits {
+    bool hole = false;     // an inner boundary of the opening walls DOWN into the body
+    bool tangent = false;  // a kept face meets the opening tangent-continuously
+};
+
+bool on_inner_wire(const TopoDS_Face& face, const TopoDS_Edge& edge) {
+    const TopoDS_Wire outer = BRepTools::OuterWire(face);
+    for (TopExp_Explorer w(face, TopAbs_WIRE); w.More(); w.Next()) {
+        if (w.Current().IsSame(outer)) continue;
+        for (TopExp_Explorer e(w.Current(), TopAbs_EDGE); e.More(); e.Next()) {
+            if (e.Current().IsSame(edge)) return true;
+        }
+    }
+    return false;
+}
+
+// One open-face boundary edge against each kept face across it. A hole's wall
+// lies on the material side of the opening (its centroid is below the open face);
+// a boss standing on the face lies above it and is not a hole.
+void classify_boundary_edge(const TopoDS_Face& open_face, const TopoDS_Edge& edge,
+                            const TopTools_ListOfShape& neighbours,
+                            const TopTools_MapOfShape& open_set, double angular,
+                            OpeningLimits& limits) {
+    gp_Dir n_open;
+    if (!normal_at_edge(open_face, edge, n_open)) return;
+    const bool inner = on_inner_wire(open_face, edge);
+    const BRepAdaptor_Curve curve(edge);
+    const gp_Pnt on_edge = curve.Value(0.5 * (curve.FirstParameter() + curve.LastParameter()));
+    for (TopTools_ListIteratorOfListOfShape a(neighbours); a.More(); a.Next()) {
+        if (open_set.Contains(a.Value())) continue;
+        const TopoDS_Face& kept = TopoDS::Face(a.Value());
+        gp_Dir n_kept;
+        if (normal_at_edge(kept, edge, n_kept) && n_open.Angle(n_kept) < angular) {
+            limits.tangent = true;
+        }
+        if (!inner) continue;
+        GProp_GProps props;
+        BRepGProp::SurfaceProperties(kept, props);
+        if (gp_Vec(on_edge, props.CentreOfMass()).Dot(gp_Vec(n_open)) < 0.0) limits.hole = true;
+    }
+}
+
+OpeningLimits opening_limits(const TopoDS_Shape& body, const TopTools_ListOfShape& open) {
+    OpeningLimits limits;
+    const double angular = kernel::validation::precision_of(body).semantic_angular();
+    TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+    TopExp::MapShapesAndAncestors(body, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+    TopTools_MapOfShape open_set;
+    for (TopTools_ListIteratorOfListOfShape it(open); it.More(); it.Next()) open_set.Add(it.Value());
+    for (TopTools_ListIteratorOfListOfShape it(open); it.More(); it.Next()) {
+        const TopoDS_Face& face = TopoDS::Face(it.Value());
+        for (TopExp_Explorer e(face, TopAbs_EDGE); e.More(); e.Next()) {
+            const int index = edge_faces.FindIndex(e.Current());
+            if (index == 0) continue;
+            classify_boundary_edge(face, TopoDS::Edge(e.Current()), edge_faces(index), open_set,
+                                   angular, limits);
+        }
+    }
+    return limits;
+}
+
+// The measured facts, for a build that already failed or no-opped, else "". The
+// text states what holds, not a cause: on the dev kernel a hole alone can shell
+// exactly while a tangent fillet alone always no-ops (ONECAD-243/244 matrix).
+std::string limits_clause(const OpeningLimits& limits) {
+    std::string facts;
+    if (limits.hole) facts = "is crossed by a hole";
+    if (limits.tangent) {
+        if (!facts.empty()) facts += " and ";
+        facts += "is tangent to a fillet or other rounded face";
+    }
+    if (facts.empty()) return "";
+    return "the selected opening " + facts +
+           "; Shell does not support this opening. Choose a different opening.";
+}
+
+OpOutcome construction_refusal(BRepOffset_Error error, const std::string& clause) {
     if (error != BRepOffset_NotConnectedShell) {
-        // Message frozen; the code names the kernel's own construction verdict
-        // (kernel audit 2026-11-11 #9: e.g. a filleted body with a through hole).
-        OpOutcome out = OpOutcome::fail("OP_FAILED", "Shell operation failed");
+        // The message starts "Shell operation failed"; the code names the kernel's own
+        // construction verdict (kernel audit 2026-11-11 #9: a filleted body with a
+        // through hole) and a measured known limitation, when one holds, says why.
+        const std::string message =
+            clause.empty() ? "Shell operation failed" : "Shell operation failed: " + clause;
+        OpOutcome out = OpOutcome::fail("OP_FAILED", message);
         out.diagnostics.push_back({{"severity", "error"},
                                    {"code", "SHELL_CONSTRUCTION_FAILED"},
-                                   {"message", "Shell operation failed"},
+                                   {"message", message},
                                    {"stage", "construction"},
                                    {"evidence", {{"shell", {{"offsetError", offset_error_name(error)}}}}}});
         return out;
@@ -203,7 +321,8 @@ OpOutcome execute_shell(OpContext& ctx, const json& op, const std::string& op_id
                                       Standard_False);
         builder->Build();
         if (!builder->IsDone()) {
-            return construction_refusal(builder->MakeOffset().Error());
+            return construction_refusal(builder->MakeOffset().Error(),
+                                        limits_clause(opening_limits(target_shape, open_patch)));
         }
         result = builder->Shape();
     } catch (const Standard_Failure& f) {
@@ -221,7 +340,11 @@ OpOutcome execute_shell(OpContext& ctx, const json& op, const std::string& op_id
         ctx.cancel);
     if (ctx.cancel && ctx.cancel->cancelled()) return OpOutcome::cancelled();
     if (!decision.publishable()) {
-        return publication_refusal(decision, "publication");
+        // e.g. a box with a Ø12 through hole builds INVALID on the dev kernel: keep the
+        // honest GEOMETRY_INVALID refusal and name the opening's facts when they hold.
+        const std::string clause = limits_clause(opening_limits(target_shape, open_patch));
+        return publication_refusal(decision, "publication",
+                                   clause.empty() ? std::string() : decision.message + ": " + clause);
     }
     // OCCT 8.0.1 reports IsDone/NoError yet returns the body unchanged when the
     // open face is tangent-continuous to a fillet (ONECAD-243). A real shell
@@ -235,10 +358,15 @@ OpOutcome execute_shell(OpContext& ctx, const json& op, const std::string& op_id
         BRepGProp::VolumeProperties(result, out_props);
         const double removed = in_props.Mass() - out_props.Mass();
         if (!(removed > kernel::validation::precision_of(target_shape).minimum_volume())) {
+            // Measured: a fillet-tangent opening no-ops at every thickness tried
+            // (1 to 3 mm), so thickness advice is only given when neither fact holds.
+            const std::string clause = limits_clause(opening_limits(target_shape, open_patch));
             return OpOutcome::fail(
                 "OP_FAILED",
-                "Shell left the body unchanged: the kernel could not build a cavity for "
-                "the selected opening and thickness. Try a different thickness or opening.");
+                clause.empty()
+                    ? "Shell left the body unchanged: the kernel could not build a cavity for "
+                      "the selected opening and thickness. Try a different thickness or opening."
+                    : "Shell left the body unchanged: " + clause);
         }
     }
 

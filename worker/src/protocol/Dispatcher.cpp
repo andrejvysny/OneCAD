@@ -262,6 +262,15 @@ Envelope Dispatcher::execute(const Job& job, const std::function<void(Envelope&)
         // the session is untouched (all work was in scratch).
         return Envelope::error_response(
             req.id, ErrorInfo{"OP_FAILED", ex.what(), /*retriable=*/false});
+    } catch (...) {
+        // Neither OCCT nor std (a plain-value throw, a foreign runtime). Escaping
+        // here would unwind a lane thread into std::terminate and kill every
+        // in-flight request; it is still only this request's failure.
+        WLOG_ERROR("handler for verb '%s' id %llu threw a non-standard exception after %lld ms",
+                   req.verb.c_str(), static_cast<unsigned long long>(req.id),
+                   static_cast<long long>(elapsed_ms()));
+        return Envelope::error_response(
+            req.id, ErrorInfo{"OP_FAILED", "unknown exception", /*retriable=*/false});
     }
 }
 

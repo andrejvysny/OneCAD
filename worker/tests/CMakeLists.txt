@@ -516,6 +516,13 @@ add_executable(test_shell_openings test_shell_openings.cpp)
 target_link_libraries(test_shell_openings PRIVATE worker_core)
 add_test(NAME shell_openings COMMAND test_shell_openings)
 
+# ONECAD-243/244 — a single-solid compound target shells like the bare solid; the
+# tangent-fillet opening no-op and the through-hole construction failure refuse with
+# messages naming the cause, the predecessor intact. Analytic volumes only.
+add_executable(test_shell_named_refusals test_shell_named_refusals.cpp)
+target_link_libraries(test_shell_named_refusals PRIVATE worker_core)
+add_test(NAME shell_named_refusals COMMAND test_shell_named_refusals)
+
 add_executable(test_shell_coplanar_patch test_shell_coplanar_patch.cpp)
 target_link_libraries(test_shell_coplanar_patch PRIVATE worker_core)
 add_test(NAME shell_coplanar_patch COMMAND test_shell_coplanar_patch)
@@ -558,6 +565,12 @@ add_test(NAME feature_pattern COMMAND test_feature_pattern)
 add_executable(test_aux_fuse_cancel test_aux_fuse_cancel.cpp)
 target_link_libraries(test_aux_fuse_cancel PRIVATE worker_core)
 add_test(NAME aux_fuse_cancel COMMAND test_aux_fuse_cancel)
+
+# B2 — Mirror/Pattern auxiliary-fuse refusals carry the publication reasonCode +
+# evidence, and the legacy fused pattern passes the V2 Tier B decision.
+add_executable(test_pattern_mirror_publication test_pattern_mirror_publication.cpp)
+target_link_libraries(test_pattern_mirror_publication PRIVATE worker_core)
+add_test(NAME pattern_mirror_publication COMMAND test_pattern_mirror_publication)
 
 # --- COMPONENT-LIBRARY WP-0.2: `PlaceComponent` numerics — the hardcoded M6
 #     SHCS generator's exact analytic volume, rigid-placement invariance, and
@@ -668,6 +681,16 @@ add_test(NAME occt_busy COMMAND test_occt_busy)
 add_executable(test_dispatcher_lanes test_dispatcher_lanes.cpp)
 target_link_libraries(test_dispatcher_lanes PRIVATE worker_core)
 add_test(NAME dispatcher_lanes COMMAND test_dispatcher_lanes)
+
+# --- WP15: a handler exception on any lane (OCCT, std or foreign), an
+#     unserializable terminal, and a throw inside a real ExecutePlan step each end
+#     as OP_FAILED for that request while the worker keeps serving. One case per
+#     process so a std::terminate in one cannot hide the others. ---
+add_executable(test_dispatch_containment test_dispatch_containment.cpp)
+target_link_libraries(test_dispatch_containment PRIVATE worker_core)
+foreach(_c lanes_known lanes_foreign unserializable plan_step_known plan_step_foreign)
+    add_test(NAME dispatch_containment_${_c} COMMAND test_dispatch_containment ${_c})
+endforeach()
 
 # --- WP-A W4.5: XCAF fidelity end to end — a colored, named multi-solid STEP
 #     (authored via STEPCAFControl_Writer, see step_fixture_util.h) through the

@@ -23,6 +23,10 @@
 //! * `shell_with_two_opposite_openings_is_a_tube` — the reviewer hypothesis that a
 //!   "faces must grow" rule wrongly refuses multi-opening shells: top + bottom open
 //!   on a 40 × 20 × 25 box must publish the exact tube volume.
+//! * `onecad_243_exact_fixture_shell_t2` / `onecad_243_cause_matrix` — the EXACT
+//!   Plane fixture (40 × 20 sketch, Extrude 10, fillet, then Extrude → 15 and width
+//!   → 50, Ø6.6 hole) with NeedsRepair and pre-build refusals as failures, and the
+//!   t × (no hole / hole active / hole suppressed) cause-isolation matrix.
 //!
 //! Gated on `ONECAD_WORKER_PATH` (else the dev-tree fallback); a missing binary
 //! skips cleanly (CI sets `ONECAD_REQUIRE_WORKER=1` to make that a hard failure).
@@ -112,6 +116,12 @@ fn published<'a>(report: &'a RegenReport, what: &str) -> &'a Arc<ModelSnapshot> 
         Outcome::Published(s) => s,
         other => panic!("{what}: expected Published, got {other:?}"),
     }
+}
+
+/// The snapshot id of a report that must have published.
+fn published_snap(report: &RegenReport, what: &str) -> SnapshotId {
+    let _ = published(report, what);
+    SnapshotId(report.snapshot_id)
 }
 
 /// A CLEAN replay (no record edit preceded it) — see `hole_ops.rs`.
@@ -341,15 +351,21 @@ fn fillet_record(rec: u128, body: BodyId, edge: &ElementId, at: Vec3) -> Operati
     )
 }
 
-/// A simple Ø6 through-all hole drilled from `at` on the picked face.
-fn hole_record(rec: u128, body: BodyId, face: &ElementId, at: Vec3) -> OperationRecord {
+/// A simple Ø`diameter` through-all hole drilled from `at` on the picked face.
+fn hole_record(
+    rec: u128,
+    body: BodyId,
+    face: &ElementId,
+    at: Vec3,
+    diameter: f64,
+) -> OperationRecord {
     let params = HoleParams {
         target_body: body,
         face: anchored_ref(body, face, ElementKind::Face, at),
         point: at,
         points: None,
         hole_type: HoleType::Simple,
-        diameter: Scalar::new(6.0),
+        diameter: Scalar::new(diameter),
         depth: None,
         cb_diameter: None,
         cb_depth: None,
@@ -474,6 +490,19 @@ fn edge_near(view: &MeshHeaderView, blob: &[u8], at: Vec3) -> (String, Vec3) {
     (keys[e].clone(), c)
 }
 
+/// Midpoint of the top edge `len` long on the far side of the block's other axis.
+/// The sketch's world mapping is the plane's business: find the long axis.
+fn top_long_edge(view: &MeshHeaderView, len: f64, h: f64) -> Vec3 {
+    let (lo, hi) = (view.bbox_min, view.bbox_max);
+    let long_x = (f64::from(hi[0] - lo[0]) - len).abs() < 1e-3;
+    let mid = |a: usize| f64::from(lo[a] + hi[a]) / 2.0;
+    if long_x {
+        Vec3::new_unchecked(mid(0), f64::from(hi[1]), h)
+    } else {
+        Vec3::new_unchecked(f64::from(hi[0]), mid(1), h)
+    }
+}
+
 async fn mesh_of(rt: &mut DocumentRuntime, body: BodyId) -> (Arc<Vec<u8>>, MeshHeaderView) {
     let blob = rt
         .get_mesh(body, Lod::Coarse, None)
@@ -530,15 +559,20 @@ const SHELL_STEP: usize = 4;
 /// Exact for t ≤ r; for t > r the offset arc inverts, so return the bracket from
 /// "fillet strip lost entirely" to "sharp cup".
 fn cavity_bounds(t: f64) -> (f64, f64) {
-    let len = L - 2.0 * t;
+    cavity_bounds_of(L, W, H, t)
+}
+
+/// [`cavity_bounds`] for a block `len` along the fillet, `wid` across it, `h` tall.
+fn cavity_bounds_of(len: f64, wid: f64, h: f64, t: f64) -> (f64, f64) {
+    let len = len - 2.0 * t;
     if t <= R {
         let rho = R - t;
-        let area = (W - R - t) * (H - t) + rho * (H - R - t) + PI * rho * rho / 4.0;
+        let area = (wid - R - t) * (h - t) + rho * (h - R - t) + PI * rho * rho / 4.0;
         (len * area, len * area)
     } else {
         (
-            len * (W - 2.0 * t - R) * (H - t),
-            len * (W - 2.0 * t) * (H - t),
+            len * (wid - 2.0 * t - R) * (h - t),
+            len * (wid - 2.0 * t) * (h - t),
         )
     }
 }
@@ -560,15 +594,8 @@ async fn build_history(rt: &mut DocumentRuntime, wm: &WorkerManager, t: f64) -> 
     let snap = SnapshotId(rep.snapshot_id);
     let (blob, view) = mesh_of(rt, body).await;
     let (lo, hi) = (view.bbox_min, view.bbox_max);
-    // The sketch's world mapping is the plane's business: find the 50 mm axis.
-    let long_x = (f64::from(hi[0] - lo[0]) - L).abs() < 1e-3;
     let mid = |a: usize| f64::from(lo[a] + hi[a]) / 2.0;
-    let target = if long_x {
-        Vec3::new_unchecked(mid(0), f64::from(hi[1]), H)
-    } else {
-        Vec3::new_unchecked(f64::from(hi[0]), mid(1), H)
-    };
-    let (edge_key, edge_at) = edge_near(&view, &blob, target);
+    let (edge_key, edge_at) = edge_near(&view, &blob, top_long_edge(&view, L, H));
     let edge = promote(rt, snap, body, edge_key, edge_at).await;
     add_op(rt, fillet_record(FILLET, body, &edge, edge_at));
     let rep = clean_regen(rt).await;
@@ -586,7 +613,7 @@ async fn build_history(rt: &mut DocumentRuntime, wm: &WorkerManager, t: f64) -> 
     let (blob, view) = mesh_of(rt, body).await;
     let centre = Vec3::new_unchecked(mid(0), mid(1), H);
     let top = promote(rt, snap, body, cap_face_key(&view, &blob, true), centre).await;
-    add_op(rt, hole_record(HOLE, body, &top, centre));
+    add_op(rt, hole_record(HOLE, body, &top, centre, HOLE_D));
     let rep = clean_regen(rt).await;
     let snap = {
         let _ = published(&rep, "hole");
@@ -675,6 +702,7 @@ async fn shell_after_suppressed_hole(t: f64) {
     let tag = format!("t={t} hole active");
     // A hole-pierced cavity is not prismatic: only "removes material" is bounded.
     let loose = (1.0, drilled);
+    assert_reached_kernel(&tag, &rt, &rep, SHELL_STEP);
     assert_shell_honest(&tag, &rt, &wm, &rep, body, drilled, loose).await;
 
     // The QA step: suppress the Hole (no cascade) and replay the history.
@@ -688,6 +716,9 @@ async fn shell_after_suppressed_hole(t: f64) {
     assert!(row_status(&rt, HOLE).1, "the Hole row is suppressed");
     assert!(!row_status(&rt, SHELL).1, "the Shell is NOT cascaded off");
     let tag = format!("t={t} hole suppressed");
+    // The open face was picked on the DRILLED body: this is the cross-lineage path,
+    // so a NeedsRepair here would hide the guard and is a failure too.
+    assert_reached_kernel(&tag, &rt, &rep, SHELL_STEP);
     assert_shell_honest(&tag, &rt, &wm, &rep, body, FILLETED, cavity_bounds(t)).await;
     wm.shutdown().await;
 }
@@ -762,4 +793,281 @@ async fn shell_with_two_opposite_openings_is_a_tube() {
     let (_, tube) = mesh_of(&mut rt, body).await;
     eprintln!("tube: {} faces (input 6)", tube.face_count);
     wm.shutdown().await;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ONECAD-243 EXACT fixture (the Batch A suite above reconstructs it)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Plane text: sketch 40 × 20 on XY, Extrude 10, fillet one top long edge r = 2,
+// THEN edit the Extrude to 15 and the sketch width to 50 (body 20 × 50 × 15, one
+// fillet), Hole Ø6.6 through on the top face, suppress the Hole, select the top
+// face, Shell t = 2. The upstream edits run while the fillet already exists, so
+// its edge ref must follow them: NeedsRepair anywhere is a FAILURE here, not an
+// honest outcome, and the Shell must have reached the kernel.
+
+const EX_LEN: f64 = 50.0;
+const EX_WID: f64 = 20.0;
+const EX_H: f64 = 15.0;
+const EX_HOLE_D: f64 = 6.6;
+
+/// The edited block, r = 2 fillet along its 50 mm top edge: 14957.0796.
+fn ex_filleted() -> f64 {
+    EX_LEN * EX_WID * EX_H - (1.0 - PI / 4.0) * R * R * EX_LEN
+}
+
+fn ex_hole_volume() -> f64 {
+    PI * (EX_HOLE_D / 2.0).powi(2) * EX_H
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HoleCase {
+    /// No Hole record ever existed.
+    Never,
+    /// Hole drilled, the open face picked on the drilled body.
+    Active,
+    /// Hole drilled, suppressed, the open face picked afterwards (the 243 order).
+    Suppressed,
+}
+
+/// Every record row up to `upto` must be Ok — a NeedsRepair upstream would mean
+/// the lineage broke and the Shell guard below never ran on the real body.
+fn assert_rows_ok(rt: &DocumentRuntime, phase: &str, rows: &[u128]) {
+    for &rec in rows {
+        let (status, suppressed) = row_status(rt, rec);
+        assert!(
+            suppressed || status == FeatureStatus::Ok,
+            "{phase}: record {rec:#x} must stay Ok across the upstream edits, got {status:?}"
+        );
+    }
+}
+
+/// Sketch 40 × 20 → Extrude 10 → Fillet r = 2 → Extrude 15 → width 50. Returns the
+/// body and the published snapshot of the edited, filleted block.
+async fn build_243_block(rt: &mut DocumentRuntime, wm: &WorkerManager) -> (BodyId, SnapshotId) {
+    let sid = SketchId(Uuid::from_u128(0xC));
+    add_op(
+        rt,
+        sketch_record(SKETCH, &rect_sketch(sid, 0x3000, 0.0, 0.0, 40.0, EX_WID)),
+    );
+    add_op(rt, extrude_record(EXTRUDE, sid, 10.0));
+    let rep = clean_regen(rt).await;
+    let snap = published_snap(&rep, "40x20x10 block");
+    let body = BodyId(Uuid::from_u128(EXTRUDE));
+    let (blob, view) = mesh_of(rt, body).await;
+    let (edge_key, edge_at) = edge_near(&view, &blob, top_long_edge(&view, 40.0, 10.0));
+    let edge = promote(rt, snap, body, edge_key, edge_at).await;
+    add_op(rt, fillet_record(FILLET, body, &edge, edge_at));
+    let _ = published(&clean_regen(rt).await, "fillet");
+    let want = 40.0 * EX_WID * 10.0 - (1.0 - PI / 4.0) * R * R * 40.0;
+    let got = exact_volume(wm, body).await;
+    assert!(
+        close(got, want),
+        "40x20x10 + fillet: want {want}, got {got}"
+    );
+
+    rt.apply(EditCommand::UpdateOperationParams {
+        record: rid(EXTRUDE),
+        op: extrude_record(EXTRUDE, sid, EX_H).op,
+    })
+    .expect("edit Extrude 10 -> 15");
+    let _ = published(&regen_from(rt, 0).await, "extrude edited to 15");
+    assert_rows_ok(rt, "extrude 15", &[EXTRUDE, FILLET]);
+    let want = 40.0 * EX_WID * EX_H - (1.0 - PI / 4.0) * R * R * 40.0;
+    let got = exact_volume(wm, body).await;
+    assert!(
+        close(got, want),
+        "40x20x15 + fillet: want {want}, got {got}"
+    );
+
+    rt.apply(EditCommand::UpdateOperationParams {
+        record: rid(SKETCH),
+        op: sketch_record(SKETCH, &rect_sketch(sid, 0x3000, 0.0, 0.0, EX_LEN, EX_WID)).op,
+    })
+    .expect("edit sketch width 40 -> 50");
+    let rep = regen_from(rt, 0).await;
+    let snap = published_snap(&rep, "sketch width edited to 50");
+    assert_rows_ok(rt, "width 50", &[SKETCH, EXTRUDE, FILLET]);
+    let got = exact_volume(wm, body).await;
+    assert!(
+        close(got, ex_filleted()),
+        "243 anchor 14957.0796, got {got}"
+    );
+    (body, snap)
+}
+
+/// Top-face centre and a flat top point away from both the hole and the fillet.
+async fn top_points(rt: &mut DocumentRuntime, body: BodyId) -> (Vec3, Vec3) {
+    let (_, view) = mesh_of(rt, body).await;
+    let (lo, hi) = (view.bbox_min, view.bbox_max);
+    let centre = Vec3::new_unchecked(
+        f64::from(lo[0] + hi[0]) / 2.0,
+        f64::from(lo[1] + hi[1]) / 2.0,
+        EX_H,
+    );
+    let corner = Vec3::new_unchecked(f64::from(lo[0]) + 4.0, f64::from(lo[1]) + 4.0, EX_H);
+    (centre, corner)
+}
+
+/// Builds the 243 history for `case` up to and including the Shell record, runs
+/// it, and returns (report, body, predecessor volume).
+async fn run_243(
+    rt: &mut DocumentRuntime,
+    wm: &WorkerManager,
+    case: HoleCase,
+    t: f64,
+) -> (RegenReport, BodyId, f64) {
+    let (body, mut snap) = build_243_block(rt, wm).await;
+    let (centre, corner) = top_points(rt, body).await;
+    let mut before = ex_filleted();
+    if case != HoleCase::Never {
+        let (blob, view) = mesh_of(rt, body).await;
+        let top = promote(rt, snap, body, cap_face_key(&view, &blob, true), centre).await;
+        add_op(rt, hole_record(HOLE, body, &top, centre, EX_HOLE_D));
+        let rep = clean_regen(rt).await;
+        snap = published_snap(&rep, "hole");
+        let got = exact_volume(wm, body).await;
+        let want = ex_filleted() - ex_hole_volume();
+        assert!(close(got, want), "Ø6.6 through-all: want {want}, got {got}");
+        before = want;
+    }
+    if case == HoleCase::Suppressed {
+        rt.apply(EditCommand::SetOperationSuppression {
+            record: rid(HOLE),
+            suppressed: true,
+            cascade: false,
+        })
+        .expect("SetOperationSuppression");
+        let rep = regen_from(rt, 0).await;
+        snap = published_snap(&rep, "hole suppressed");
+        assert!(row_status(rt, HOLE).1, "the Hole row is suppressed");
+        let got = exact_volume(wm, body).await;
+        assert!(
+            close(got, ex_filleted()),
+            "suppressed hole: body back to 14957.08, got {got}"
+        );
+        before = ex_filleted();
+    }
+    // The open face is picked on the CURRENT body, as the user does.
+    let (blob, view) = mesh_of(rt, body).await;
+    let open = promote(rt, snap, body, cap_face_key(&view, &blob, true), corner).await;
+    let face = anchored_ref(body, &open, ElementKind::Face, corner);
+    add_op(rt, shell_record(SHELL, body, vec![face], t));
+    let rep = clean_regen(rt).await;
+    let step = if case == HoleCase::Never {
+        3
+    } else {
+        SHELL_STEP
+    };
+    assert_reached_kernel(&format!("t={t} {case:?}"), rt, &rep, step);
+    (rep, body, before)
+}
+
+/// The Shell step ran the kernel build: no NeedsRepair, no pre-build refusal.
+/// Allowed refusals are exactly the post-build ones of ShellOp.
+fn assert_reached_kernel(phase: &str, rt: &DocumentRuntime, rep: &RegenReport, step_index: usize) {
+    let snap = published(rep, phase);
+    let step = snap
+        .step_states
+        .iter()
+        .find(|(i, _)| *i == step_index)
+        .map(|(_, s)| s.clone());
+    let (status, _) = row_status(rt, SHELL);
+    match &step {
+        Some(StepState::Valid) => assert_eq!(status, FeatureStatus::Ok, "{phase}: Valid step"),
+        Some(StepState::Error { reason }) => assert!(
+            reason.starts_with("Shell left the body unchanged")
+                || reason.starts_with("Shell operation failed")
+                || reason.contains("Shell does not support this opening"),
+            "{phase}: the Shell must reach the kernel build, refused before it: {reason}"
+        ),
+        other => panic!("{phase}: Shell step must have executed (NeedsRepair is a failure for the 243 reference), got {other:?}"),
+    }
+}
+
+/// Removed volume oracle for `case`: the open-top cavity of the filleted block;
+/// with the hole active, the hole's own wall keeps a tube of outer radius
+/// rh + t over the cavity height (h − t), which the cavity no longer removes.
+fn removed_bounds(case: HoleCase, t: f64) -> (f64, f64) {
+    let (lo, hi) = cavity_bounds_of(EX_LEN, EX_WID, EX_H, t);
+    if case != HoleCase::Active {
+        return (lo, hi);
+    }
+    let tube = PI * (EX_HOLE_D / 2.0 + t).powi(2) * (EX_H - t);
+    (lo - tube, hi - tube)
+}
+
+/// One matrix cell: honest outcome (Ok ⇒ oracle; refusal ⇒ intact + named).
+async fn cell_243(case: HoleCase, t: f64) -> String {
+    let bin = real_worker().expect("ONECAD-243 matrix needs the real worker");
+    let wm = spawn_worker(bin).await;
+    let mut rt = runtime_over(&wm);
+    let (rep, body, before) = run_243(&mut rt, &wm, case, t).await;
+    let tag = format!("t={t} {case:?}");
+    let step = if case == HoleCase::Never {
+        3
+    } else {
+        SHELL_STEP
+    };
+    let state = published(&rep, &tag)
+        .step_states
+        .iter()
+        .find(|(i, _)| *i == step)
+        .map(|(_, s)| s.clone());
+    let after = exact_volume(&wm, body).await;
+    let removed = before - after;
+    let (lo, hi) = removed_bounds(case, t);
+    let line =
+        format!("MATRIX t={t} case={case:?} step={state:?} before={before:.4} after={after:.4}");
+    eprintln!("{line}");
+    match &state {
+        Some(StepState::Valid) => assert!(
+            removed >= lo * (1.0 - 1e-6) && removed <= hi * (1.0 + 1e-6),
+            "{tag}: Ok removed {removed}, oracle [{lo}, {hi}]"
+        ),
+        Some(StepState::Error { reason }) => {
+            assert!(close(after, before), "{tag}: refusal keeps the predecessor");
+            // Every cell carries the tangent fillet; the hole too when active.
+            assert!(
+                reason.contains("tangent"),
+                "{tag}: refusal names the cause: {reason}"
+            );
+            if case == HoleCase::Active {
+                assert!(
+                    reason.contains("hole"),
+                    "{tag}: refusal names the hole: {reason}"
+                );
+            }
+        }
+        other => panic!("{tag}: unexpected step {other:?}"),
+    }
+    wm.shutdown().await;
+    line
+}
+
+/// The quoted ONECAD-243 reproduction, t = 2 after the suppressed Hole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn onecad_243_exact_fixture_shell_t2() {
+    if real_worker().is_none() {
+        eprintln!("skip: no worker binary (set ONECAD_WORKER_PATH)");
+        return;
+    }
+    cell_243(HoleCase::Suppressed, 2.0).await;
+}
+
+/// Cause isolation: (t ∈ {1, 1.5, 2, 3}) × (no hole ever, hole active, hole
+/// suppressed), each through the real worker. Prints one MATRIX line per cell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn onecad_243_cause_matrix() {
+    if real_worker().is_none() {
+        eprintln!("skip: no worker binary (set ONECAD_WORKER_PATH)");
+        return;
+    }
+    let mut lines = Vec::new();
+    for case in [HoleCase::Never, HoleCase::Active, HoleCase::Suppressed] {
+        for t in [1.0, 1.5, 2.0, 3.0] {
+            lines.push(cell_243(case, t).await);
+        }
+    }
+    eprintln!("{}", lines.join("\n"));
 }

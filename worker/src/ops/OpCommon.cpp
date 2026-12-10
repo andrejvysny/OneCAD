@@ -778,6 +778,7 @@ BooleanResult checked_boolean(const TopoDS_Shape& target, const std::vector<Topo
         if (!analyzer.IsValid()) {
             out.error_code = "GEOMETRY_INVALID";
             out.error_message = "boolean produced invalid shape";
+            out.rejected_shape = result;
             return out;
         }
         out.shape = result;
@@ -798,6 +799,25 @@ BooleanResult checked_boolean(const TopoDS_Shape& target, const std::vector<Topo
         out.error_message = "boolean raised an unknown exception";
         return out;
     }
+}
+
+OpOutcome aux_fuse_refusal(const BooleanResult& fused,
+                           const kernel::validation::PublicationPolicy& policy,
+                           const onecad::CancelToken* cancel, const std::string& message) {
+    if (fused.rejected_shape.IsNull()) return OpOutcome::fail(fused.error_code, message);
+    const kernel::validation::PublicationDecision decision =
+        publication_decision(fused.rejected_shape, policy, cancel);
+    if (cancel && cancel->cancelled()) return OpOutcome::cancelled();
+    // BRepCheck already rejected this shape and the callers' policies require a
+    // valid B-Rep, so a publishable verdict is not expected; should one occur,
+    // keep the bare failure rather than hand `publication_refusal` a decision it
+    // does not accept.
+    if (decision.publishable() || decision.lifecycle_only()) {
+        return OpOutcome::fail(fused.error_code, message);
+    }
+    OpOutcome failure = publication_refusal(decision, "publication", message);
+    failure.error_code = fused.error_code;
+    return failure;
 }
 
 std::vector<RankedSolid> ranked_solids(const TopoDS_Shape& shape) {
