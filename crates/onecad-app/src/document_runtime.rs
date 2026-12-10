@@ -8028,7 +8028,10 @@ fn element_ref_is_empty(r: &ElementRef) -> bool {
 /// `element_refs_mut` both cover `HoleParams::face`, so a refId-only
 /// `resolve_refs` for a hole face used to come back with NO evidence while the
 /// planner lowered the full ref. Pinned by `hole_face_input_hydrates_at_slot_1`.
-fn element_ref_input(op: &Operation, index: usize) -> Option<&ElementRef> {
+///
+/// Every table is cross-checked, variant by variant, by
+/// `wire::body_wire_tests::every_known_operation_agrees_on_its_ref_slot_table`.
+pub(crate) fn element_ref_input(op: &Operation, index: usize) -> Option<&ElementRef> {
     let Operation::Known(k) = op else {
         return None;
     };
@@ -8089,6 +8092,12 @@ fn element_ref_input(op: &Operation, index: usize) -> Option<&ElementRef> {
         KnownOperation::PlaceComponent(p) => (index == 0)
             .then(|| p.mate.as_ref().map(|m| &m.target))
             .flatten(),
+        // The placement face is a gear's only slot (wire `inputs[0]`; a frame
+        // placement has none) — `GearOp` mints its repair items as `<opId>.input0`.
+        KnownOperation::Gear(p) => (index == 0).then_some(p.placement.face.as_ref()).flatten(),
+        // `hostFace` rides `params`, not `inputs[]` (the `mate.target` rule), but
+        // `SketchHostReseat` still names its repair item `<opId>.input0`.
+        KnownOperation::Sketch(p) => (index == 0).then_some(p.host_face.as_ref()).flatten(),
         _ => None,
     }
 }

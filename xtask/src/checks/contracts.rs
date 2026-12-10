@@ -77,10 +77,35 @@ pub(super) fn validate(root: &Path, contracts: &Value, coverage: &Value) -> Resu
             ));
         }
     }
+    check_uncontracted(coverage, &coverage_ops, &operations, &mut errors);
     check_tiers(root, rows, &mut errors)?;
     check_dispatch(root, rows, &mut errors)?;
     finish("modeling contracts", errors)?;
     Ok(operations.len())
+}
+
+/// The reverse direction: a coverage operation with no contract row is an
+/// operation whose publication and lifecycle policy nobody has stated. Coverage
+/// itself is already forced to list every KnownOperation and worker dispatch arm,
+/// so this closes the loop transitively. Only the rows coverage declares as
+/// deliberately not operations (`nonOperationRows`) are exempt.
+fn check_uncontracted(
+    coverage: &Value,
+    coverage_ops: &BTreeSet<&str>,
+    operations: &BTreeSet<&str>,
+    errors: &mut Vec<String>,
+) {
+    let exempt: BTreeSet<_> = coverage["nonOperationRows"]
+        .as_array()
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    for operation in coverage_ops {
+        if !operations.contains(operation) && !exempt.contains(operation) {
+            errors.push(format!(
+                "coverage operation {operation} has no contract row"
+            ));
+        }
+    }
 }
 
 fn check_row(index: usize, row: &Value, errors: &mut Vec<String>) {

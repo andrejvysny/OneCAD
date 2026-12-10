@@ -399,19 +399,26 @@ Worker → Rust:
     "quantizationVersion": 1,
     "solverPolicyVersion": 4,
     "capabilities": [
-      "op.sketch", "op.extrude", "op.revolve", "op.loft", "op.fillet", "op.chamfer",
+      "importSourceIdentityV1", "op.sketch", "op.extrude", "op.revolve",
+      "op.loft", "op.sweep", "op.fillet", "op.chamfer",
       "op.boolean", "op.boolean.tools", "op.hole", "op.hole.points",
-      "op.importStep", "solver.planegcs", "tessellate.mesh1",
-      "io.step", "io.step.import", "io.stl", "io.obj", "checkpoint.v1",
-      "constraint.tangentAtPoint", "plan.preview"
+      "op.shell", "op.linearPattern",
+      "op.circularPattern", "op.mirrorBody", "op.transformBody",
+      "op.offsetFace", "op.gear", "op.featurePattern",
+      "op.importStep", "op.placeComponent",
+      "op.detachComponent", "solver.planegcs", "constraint.tangentAtPoint",
+      "tessellate.mesh1", "io.step", "io.step.import", "io.geometry.export",
+      "query.classifyElement", "query.bodyTopology",
+      "plan.preview", "editOperandContext"
     ],
     "limits": { "chunkSize": 1048576, "initialBulkCredit": 8388608 }
   }
 }
 ```
 
-`capabilities` above is an illustrative subset. The authoritative list is the
-worker's `make_hello_result_impl` (`worker/src/capi/WorkerRuntime.cpp`). Rust
+`capabilities` above mirrors, in order, what the current worker announces. The
+authoritative list is the worker's `make_hello_result_impl`
+(`worker/src/capi/WorkerRuntime.cpp`). Rust
 gates optional operations on their advertised capabilities. Critical imported
 face certificates additionally require `importSourceIdentityV1` on the current
 connection, including after a worker restart. The capability MUST NOT be

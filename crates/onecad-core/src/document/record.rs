@@ -367,7 +367,7 @@ impl KnownOperation {
     /// `Sketch` step: evidence stamped here now DOES reach the ladder. Like
     /// `mate.target` it is not a wire `inputs[]` entry, so this is the one
     /// documented place where the two tables differ in count — see the `Sketch`
-    /// row of `wire.rs::element_refs_mut_covers_exactly_the_wire_typed_ref_slots`.
+    /// row of `wire.rs::every_known_operation_agrees_on_its_ref_slot_table`.
     /// Stamping still happens on MINT / RE-EDIT only; a record loaded from disk
     /// stays unstamped and resolves through the tracked rung or refuses
     /// deterministically (the WP-FIX W4 no-backfill discipline).

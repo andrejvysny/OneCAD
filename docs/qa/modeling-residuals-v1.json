@@ -100,6 +100,72 @@
       "owner": "accepted user process decision",
       "mustNotWorsenTest": "release gate must bind artifacts to one aggregate-green SHA",
       "reopeningTrigger": "User requests protected merges or a release bypasses the SHA gate."
+    },
+    {
+      "id": "MC-R10",
+      "status": "open",
+      "category": "numeric-envelope",
+      "impact": "No model-extent cap. LinearPattern spacing is checked only for being finite and nonzero (count is limited to 2..128), so pattern displacement (spacing × count) has no documented upper bound. Kernel audit #23 accepted Extrude/TransformExtrude 1e12 mm and translate 1e15 mm (not re-run here); the independent review grades the missing cap alone as a coverage gap (no defect proven). Its scale-invariance counterexample NEW-03 ([1e200,0,0] direction) is fixed at HEAD by scale-safe unit_direction and pinned separately.",
+      "affectedVersions": "all pattern and transform result policies at 5f205312..e3171e57",
+      "reproduction": "Code read at HEAD: PatternOp.cpp execute_linear_pattern reads spacing through read_scalar_strict (finite only), refuses |spacing| < 1e-9 and applies spacing × i with no upper range check. Source: Independent review / kernel audit of 8103a3af (finding 23, NEW-03). No extent cap was found by searching worker/src for one.",
+      "owner": "ONECAD-538 pattern extent cap (ticket id from the work-package brief; not re-read in Plane for this entry)",
+      "mustNotWorsenTest": "none pins an extent cap today; worker/tests/test_direction_scale.cpp pins only the fixed NEW-03 sibling",
+      "reopeningTrigger": "A documented extent cap lands with a named range refusal, or a finite in-range pattern publishes a coincident or non-finite copy."
+    },
+    {
+      "id": "MC-R11",
+      "status": "open",
+      "category": "publication-policy",
+      "impact": "A legacy LinearPattern/CircularPattern (no resultPolicyVersion) with fuseResult true publishes its fused result without a local Tier B single-solid decision; only V2 fused results take it. Kernel audit #18 published spacing 1e-6, count 3, fused at V=8000.0008 with 22 faces. The independent review notes global Tier A still checks publication and that invalid accepted geometry was not established.",
+      "affectedVersions": "legacy pattern records without resultPolicyVersion",
+      "reproduction": "Code read at HEAD: PatternOp.cpp build_pattern calls publication_decision for the fused result only when result_policy == V2. Source: Independent review / kernel audit of 8103a3af (finding 18).",
+      "owner": "legacy pattern result policy (P3)",
+      "mustNotWorsenTest": "worker/tests/test_m6a_ops.cpp",
+      "reopeningTrigger": "Legacy fused patterns pass the commit tier or are refused by name, or an invalid legacy fused result is observed publishing."
+    },
+    {
+      "id": "MC-R12",
+      "status": "open",
+      "category": "capability-limitation",
+      "impact": "Shell of a body with a through hole is refused on the dev kernel (MakeThickSolidByJoin builds no result); with a fillet as well the refusal carries SHELL_CONSTRUCTION_FAILED with the kernel offset error. The predecessor stays intact, so this is an honest refusal, not a wrong publication. Shell also has no upper thickness guard before the build (kernel audit #36, hypothesis).",
+      "affectedVersions": "Shell on through-holed bodies",
+      "reproduction": "Box 40x20x25, Ø12 through hole, shell 2 mm opening the bottom face (audit p9 plan), as encoded in test_shell_openings.cpp test_through_hole_limitation. Source: Independent review / kernel audit of 8103a3af (finding 9, #36).",
+      "owner": "Shell capability (P2)",
+      "mustNotWorsenTest": "worker/tests/test_shell_openings.cpp",
+      "reopeningTrigger": "A through-holed shell publishes a non-analytic or invalid solid, the refusal loses its predecessor, or the kernel builds it and the limitation can close."
+    },
+    {
+      "id": "MC-R13",
+      "status": "open",
+      "category": "boolean-tolerance",
+      "impact": "occtOptions.fuzzyValue is passed to SetFuzzyValue whenever it is > 0 with no upper clamp, so an oversized fuzzy value can merge geometry far beyond authoring resolution. SCHEMA §14 already lists the pre-BOP fuzzyValue clamp as deferred. Boolean HasWarnings() diagnostics are also ignored.",
+      "affectedVersions": "operations carrying occtOptions.fuzzyValue",
+      "reproduction": "Code read at HEAD: OpCommon.cpp reads occtOptions.fuzzyValue and calls SetFuzzyValue for any positive value. Source: Independent review / kernel audit of 8103a3af (finding 36, graded hypothesis).",
+      "owner": "P3 publication policy (Boolean tolerance)",
+      "mustNotWorsenTest": "none pins fuzzyValue today; protocol/SCHEMA.md §14 records the deferral",
+      "reopeningTrigger": "A bounded fuzzyValue range with a named refusal lands, or an oversized fuzzyValue is observed publishing merged geometry."
+    },
+    {
+      "id": "MC-R14",
+      "status": "open",
+      "category": "platform-divergence",
+      "impact": "QUAL-01: the independent review's Linux build failed the unchanged fixtures common_internals, union_internals and native_union_refusal on raw-Boolean topology premises (for example seven open edges and zero self-interferences where native_union_refusal expects six and one), while their downstream publication and refusal assertions held. The work-package baseline for the dev OCCT build (conda-forge 8.0.1 novtk, non-pinned, Linux x86-64) records the same three plus wp6_checkpoint, which fails on the non-pinned OCCT fingerprint; that baseline was not re-run for this entry. Root cause (platform, compiler or raw-topology sensitivity) is not isolated. Dev-OCCT observations, not qualification evidence.",
+      "affectedVersions": "Linux dev OCCT builds; the pinned macOS toolchain is not reproduced here",
+      "reproduction": "Full worker CTest on a Linux dev OCCT build. The independent review measured 244/247 with these three failing, and serial reruns repeated them; the work-package baseline is 252/256 with wp6_checkpoint as the fourth. Source: Independent review / kernel audit of 8103a3af (QUAL-01).",
+      "owner": "QUAL-01 cross-platform kernel qualification",
+      "mustNotWorsenTest": "worker/tests/test_common_internals.cpp; worker/tests/test_union_internals.cpp; worker/tests/test_native_union_refusal.cpp",
+      "reopeningTrigger": "Any additional CTest failure on the dev build, a failure on the pinned toolchain, or a proposal to edit these fixtures' expectations without a principled root cause."
+    },
+    {
+      "id": "MC-R15",
+      "status": "open",
+      "category": "input-hygiene",
+      "impact": "Diagnostics and reader hygiene. On the default overflow \"none\" path a chamfer whose kernel build fails (kernel audit #28: distance at or beyond the face width) is refused as 'Chamfer operation failed' or '... operation failed (radius too large?)' with no reason code; only the opt-in overflow \"auto\" path appends EDGE_OP_OVERFLOW_UNSUPPORTED. The independent review grades this a diagnostic weakness, not wrong geometry. Hole scalar readers (read_scalar, legacy point) check is_number but not finiteness (#37); the Rust host cannot emit a non-finite f64, so this is defence in depth. Gear integer coercion from #37 is fixed at HEAD and pinned in test_gear_op.cpp.",
+      "affectedVersions": "Chamfer edge; Hole legacy/V2/V3 scalar parameters",
+      "reproduction": "Code read at HEAD: FilletChamferOp.cpp build_chamfer (!IsDone) and the run() Standard_Failure path, after_native_failure; OpCommon.cpp read_scalar and HoleOp.cpp read_legacy_point. Source: Independent review / kernel audit of 8103a3af (findings 28, 37).",
+      "owner": "P3 diagnostics and input validation",
+      "mustNotWorsenTest": "none pins the chamfer-width message or Hole scalar finiteness today",
+      "reopeningTrigger": "A named chamfer-width refusal and finite-checked Hole readers land, or a non-finite Hole scalar reaches OCCT."
     }
   ],
   "statusValues": {
