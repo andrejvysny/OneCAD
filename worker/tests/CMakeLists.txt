@@ -559,6 +559,12 @@ add_executable(test_aux_fuse_cancel test_aux_fuse_cancel.cpp)
 target_link_libraries(test_aux_fuse_cancel PRIVATE worker_core)
 add_test(NAME aux_fuse_cancel COMMAND test_aux_fuse_cancel)
 
+# B2 — Mirror/Pattern auxiliary-fuse refusals carry the publication reasonCode +
+# evidence, and the legacy fused pattern passes the V2 Tier B decision.
+add_executable(test_pattern_mirror_publication test_pattern_mirror_publication.cpp)
+target_link_libraries(test_pattern_mirror_publication PRIVATE worker_core)
+add_test(NAME pattern_mirror_publication COMMAND test_pattern_mirror_publication)
+
 # --- COMPONENT-LIBRARY WP-0.2: `PlaceComponent` numerics — the hardcoded M6
 #     SHCS generator's exact analytic volume, rigid-placement invariance, and
 #     the P0-scope refusals (non-generator source, empty generatorId).

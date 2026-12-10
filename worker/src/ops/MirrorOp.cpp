@@ -67,6 +67,17 @@ OpOutcome execute_mirror_body(OpContext& ctx, const json& op, const std::string&
 
     if (ctx.cancel && ctx.cancel->cancelled()) return OpOutcome::cancelled();
 
+    // WP-E: a FUSED mirror is new boolean geometry and commits at Tier B (preview
+    // Tier A). An unfused mirror is a reflection of an already-published body —
+    // closed-manifold, BRepCheck and self-interference are invariant under an
+    // isometry, so re-running Tier B would cost the full BOP self-interference pass
+    // (minutes on a threaded fastener) and prove nothing new: Tier A.
+    const kernel::validation::PublicationTier tier =
+        fuse_with_original ? result_validation_tier(ctx, kernel::validation::PublicationTier::TierB)
+                           : kernel::validation::PublicationTier::TierA;
+    const kernel::validation::PublicationPolicy policy = kernel::validation::single_solid_policy(
+        fuse_with_original ? "MirrorBody fused result" : "MirrorBody result", tier);
+
     TopoDS_Shape result;
     try {
         gp_Trsf mirror_trsf;
@@ -86,8 +97,10 @@ OpOutcome execute_mirror_body(OpContext& ctx, const json& op, const std::string&
                                 json::object(), ctx.cancel, fuse);
             if (fused.error_code == "CANCELLED") return OpOutcome::cancelled();
             if (!fused.error_code.empty()) {
-                return OpOutcome::fail(fused.error_code,
-                                       "MirrorBody fuse failed: " + fused.error_message);
+                // An invalid fused result is refused here, before the gate below;
+                // audit it under the gate's policy so the evidence still rides.
+                return aux_fuse_refusal(fused, policy, ctx.cancel,
+                                        "MirrorBody fuse failed: " + fused.error_message);
             }
             result = fused.shape;
         }
@@ -102,19 +115,8 @@ OpOutcome execute_mirror_body(OpContext& ctx, const json& op, const std::string&
     if (result.IsNull()) {
         return OpOutcome::fail("GEOMETRY_INVALID", "MirrorBody produced null shape");
     }
-    // WP-E: a FUSED mirror is new boolean geometry and commits at Tier B (preview
-    // Tier A). An unfused mirror is a reflection of an already-published body —
-    // closed-manifold, BRepCheck and self-interference are invariant under an
-    // isometry, so re-running Tier B would cost the full BOP self-interference pass
-    // (minutes on a threaded fastener) and prove nothing new: Tier A.
-    const kernel::validation::PublicationTier tier =
-        fuse_with_original ? result_validation_tier(ctx, kernel::validation::PublicationTier::TierB)
-                           : kernel::validation::PublicationTier::TierA;
-    const kernel::validation::PublicationDecision decision = publication_decision(
-        result,
-        kernel::validation::single_solid_policy(
-            fuse_with_original ? "MirrorBody fused result" : "MirrorBody result", tier),
-        ctx.cancel);
+    const kernel::validation::PublicationDecision decision =
+        publication_decision(result, policy, ctx.cancel);
     if (ctx.cancel && ctx.cancel->cancelled()) return OpOutcome::cancelled();
     if (!decision.publishable()) {
         // A mirror image that never touches its source fuses into a compound of two
