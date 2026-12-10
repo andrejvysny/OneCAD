@@ -212,7 +212,9 @@ void test_hole_without_fillet() {
         check_honest(tag, r);
         const std::string& m = r.outcome.error_message;
         if (r.outcome.status != ops::OpOutcome::Status::Ok) {
-            check(has(m, "hole") && !has(m, "tangent"), tag + ": facts only (" + m + ")");
+            check(has(m, "hole") && !has(m, "tangent") && !has(m, "not support") &&
+                      has(m, "thickness"),
+                  tag + ": facts only, thickness advice kept (" + m + ")");
             continue;
         }
         const double cavity = (50 - 2 * t) * (20 - 2 * t) * (15 - t);
@@ -229,14 +231,54 @@ void test_hole_without_fillet() {
     check_honest("Ø12 bore", r);
     if (r.outcome.status != ops::OpOutcome::Status::Ok) {
         const std::string& m = r.outcome.error_message;
-        check(has(m, "hole") && !has(m, "tangent") && has(m, "not support"),
-              "Ø12 bore: names the hole only (" + r.outcome.error_code + ": " + m + ")");
+        check(has(m, "hole") && !has(m, "tangent") && !has(m, "not support") &&
+                  has(m, "thickness"),
+              "Ø12 bore: names the hole only, keeps thickness advice (" +
+                  r.outcome.error_code + ": " + m + ")");
     }
 }
 
-// The cause is only named when it holds: an opening away from the fillet, and a
-// boss standing on the opening (an inner wire whose wall rises, not a hole), must
-// never be blamed on a hole or a tangent fillet.
+// A hole alone is thickness-dependent, so its refusal must never claim the opening
+// is unsupported. Measured here: the fillet-free Ø6.6 block shells at t = 1..3 and
+// its construction fails from t = 3.5, once the kept wall tube (outer radius
+// 3.3 + t) reaches the 10 mm half-width walls. The refusal states the hole fact
+// and keeps the thickness advice that would actually recover it.
+void test_hole_refusal_keeps_thickness_advice() {
+    const TopoDS_Shape drill =
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(25, 10, -1), gp_Dir(0, 0, 1)), 3.3, 17.0).Shape();
+    const TopoDS_Shape body = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(50.0, 20.0, 15.0).Shape(), drill).Shape();
+    for (const double t : {1.0, 2.0, 3.0}) {
+        const std::string tag = "holed block t=" + std::to_string(t);
+        const Result r = shell(body, gp_Pnt(25, 10, 15), t);
+        check_honest(tag, r);
+        check(r.outcome.status == ops::OpOutcome::Status::Ok,
+              tag + ": Ok (" + r.outcome.error_message + ")");
+    }
+    const Result r = shell(body, gp_Pnt(25, 10, 15), 4.0);
+    check_honest("holed block t=4", r);
+    if (r.outcome.status == ops::OpOutcome::Status::Ok) {
+        std::fprintf(stderr, "holed block t=4: shelled on this kernel; leg not exercised\n");
+        return;
+    }
+    const std::string& m = r.outcome.error_message;
+    if (r.outcome.error_code == "OP_FAILED") {
+        check(m.rfind("Shell operation failed: ", 0) == 0, "holed block t=4: prefix (" + m + ")");
+        check(!r.outcome.diagnostics.empty() &&
+                  r.outcome.diagnostics[0].value("code", "") == "SHELL_CONSTRUCTION_FAILED" &&
+                  r.outcome.diagnostics[0].value("message", "") == m,
+              "holed block t=4: SHELL_CONSTRUCTION_FAILED carries the same message");
+    }
+    check(has(m, "hole") && !has(m, "not support") && !has(m, "tangent"),
+          "holed block t=4: hole fact, no unsupported claim (" + m + ")");
+    check(has(m, "smaller thickness"), "holed block t=4: thickness advice (" + m + ")");
+}
+
+// The cause is only named when it holds: an opening away from the fillet must not
+// be blamed on a hole or a tangent face, and a boss standing on the opening (an
+// inner wire whose wall rises, not a hole) must not be called a hole. The boss is a
+// tube bored through the body, so its wall stays connected to the kept skin and
+// the refusal reaches the clause path (the tangent fact holds) instead of
+// BRepOffset_NotConnectedShell, which never takes a clause.
 void test_no_misattribution() {
     const Result bottom = shell(filleted_block(), gp_Pnt(25, 10, 0), 2.0);
     check_honest("open bottom of filleted block", bottom);
@@ -245,12 +287,16 @@ void test_no_misattribution() {
 
     const TopoDS_Shape boss =
         BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(25, 10, 15), gp_Dir(0, 0, 1)), 3.0, 5.0).Shape();
+    const TopoDS_Shape bore =
+        BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(25, 10, -1), gp_Dir(0, 0, 1)), 1.5, 22.0).Shape();
     const TopoDS_Shape bossed =
-        BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(50.0, 20.0, 15.0).Shape(), boss).Shape();
-    const Result top = shell(bossed, gp_Pnt(25, 10, 15), 2.0);
-    check_honest("boss on the opening", top);
-    check(!has(top.outcome.error_message, "hole"),
-          "boss on the opening: not a hole (" + top.outcome.error_message + ")");
+        BRepAlgoAPI_Cut(BRepAlgoAPI_Fuse(filleted_block(), boss).Shape(), bore).Shape();
+    const Result top = shell(bossed, gp_Pnt(25, 9, 15), 2.0);
+    check_honest("bored boss on the opening", top);
+    const std::string& b = top.outcome.error_message;
+    if (top.outcome.status == ops::OpOutcome::Status::Ok) return;  // another kernel
+    check(has(b, "tangent"), "bored boss: reaches the clause path (" + b + ")");
+    check(!has(b, "hole"), "bored boss: not a hole (" + b + ")");
 }
 }  // namespace
 
@@ -260,6 +306,7 @@ int main() {
         test_tangent_fillet_opening();
         test_through_hole_opening();
         test_hole_without_fillet();
+        test_hole_refusal_keeps_thickness_advice();
         test_no_misattribution();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: exception %s\n", e.what());

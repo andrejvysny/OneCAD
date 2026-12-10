@@ -805,8 +805,13 @@ OpOutcome aux_fuse_refusal(const BooleanResult& fused,
                            const kernel::validation::PublicationPolicy& policy,
                            const onecad::CancelToken* cancel, const std::string& message) {
     if (fused.rejected_shape.IsNull()) return OpOutcome::fail(fused.error_code, message);
+    // BRepCheck already rejected this shape: a Tier B audit would run a full
+    // BRepAlgoAPI_Check (BOP) on an invalid B-Rep, and an audit error there would
+    // mask PUBLICATION_BREP_INVALID. Tier A still records the validity evidence.
+    kernel::validation::PublicationPolicy rejected_policy = policy;
+    rejected_policy.tier = kernel::validation::PublicationTier::TierA;
     const kernel::validation::PublicationDecision decision =
-        publication_decision(fused.rejected_shape, policy, cancel);
+        publication_decision(fused.rejected_shape, rejected_policy, cancel);
     if (cancel && cancel->cancelled()) return OpOutcome::cancelled();
     // BRepCheck already rejected this shape and the callers' policies require a
     // valid B-Rep, so a publishable verdict is not expected; should one occur,

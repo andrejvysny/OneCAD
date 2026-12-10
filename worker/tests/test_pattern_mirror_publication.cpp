@@ -42,6 +42,7 @@
 #include "ops/OpTypes.h"
 #include "ops/PatternOp.h"
 #include "session/BodyStore.h"
+#include "session/PlanExecutor.h"
 #include "session/ShapeMetrics.h"
 #include "util/Cancel.h"
 
@@ -69,7 +70,8 @@ struct Run {
 using Executor = ops::OpOutcome (*)(ops::OpContext&, const json&, const std::string&);
 
 // Run one op against a store holding `source` as body_src (commit validation mode).
-void run_op(Run& run, Executor execute, const TopoDS_Shape& source, const json& op) {
+void run_op(Run& run, Executor execute, const TopoDS_Shape& source, const json& op,
+            ops::ValidationMode mode = ops::ValidationMode::CommitAuthoritative) {
     run.bodies.create("body_src", "op0", source);
     em::ElementMapPartition partition;
     std::vector<std::pair<std::string, json>> sketches;
@@ -77,6 +79,7 @@ void run_op(Run& run, Executor execute, const TopoDS_Shape& source, const json& 
     onecad::CancelToken cancel;
     ops::OpContext ctx{run.bodies, &sketches, partition, &last_sketch, false, json::object(),
                        &cancel};
+    ctx.validation_mode = mode;
     run.outcome = execute(ctx, op, op["opId"].get<std::string>());
 }
 
@@ -160,7 +163,8 @@ TopoDS_Shape open_shell_solid() {
     return solid;
 }
 
-// (1) Deterministic leg: the rejected shape is audited under the caller's policy.
+// (1) Deterministic leg: the rejected shape is audited under the caller's policy,
+// forced to Tier A.
 void test_aux_fuse_refusal_attaches_evidence() {
     ops::BooleanResult fused;
     fused.error_code = "GEOMETRY_INVALID";
@@ -176,6 +180,23 @@ void test_aux_fuse_refusal_attaches_evidence() {
     check(reason_of(refused) == "PUBLICATION_BREP_INVALID",
           "aux refusal: reasonCode PUBLICATION_BREP_INVALID, got '" + reason_of(refused) + "'");
     check_refusal_carries_evidence(refused, "aux refusal");
+
+    // F2: the caller's commit policy is Tier B, but an already BRepCheck-rejected
+    // shape is audited at Tier A — no self-interference BOP on an invalid B-Rep,
+    // so the reason stays PUBLICATION_BREP_INVALID (never PUBLICATION_AUDIT_ERROR).
+    const ops::OpOutcome tier_b = ops::aux_fuse_refusal(
+        fused, kv::single_solid_policy("Op fused result", kv::PublicationTier::TierB), nullptr,
+        message);
+    check(reason_of(tier_b) == "PUBLICATION_BREP_INVALID",
+          "aux refusal Tier B caller: reasonCode PUBLICATION_BREP_INVALID, got '" +
+              reason_of(tier_b) + "'");
+    for (const json& d : tier_b.diagnostics) {
+        if (d.value("code", "") != "GEOMETRY_INVALID") continue;
+        check(d.contains("evidence") &&
+                  d["evidence"].value("selfInterferenceChecked", true) == false,
+              "aux refusal Tier B caller: rejected shape audited at Tier A (no BOP check)");
+    }
+    check_refusal_carries_evidence(tier_b, "aux refusal Tier B caller");
 
     ops::BooleanResult failed;  // no rejected shape: the bare failure is unchanged
     failed.error_code = "OP_FAILED";
@@ -258,6 +279,69 @@ void test_legacy_disjoint_fused_pattern_still_publishes() {
     }
 }
 
+// F1 (SCHEMA §7.2): a V2 fused pattern whose instances never touch is the
+// recoverable PATTERN_DISJOINT_RESULT — top-level OP_FAILED, the name on ONE
+// publication diagnostic with reasonCode PUBLICATION_TOO_MANY_SOLIDS + evidence.
+// Checked in commit and interactive-preview modes, and through the executor's
+// diagnostic bounding (no "build" placeholder may be appended).
+void check_disjoint_shape(const Run& run, const TopoDS_Shape& source, const std::string& label) {
+    const ops::OpOutcome& o = run.outcome;
+    check(o.status == ops::OpOutcome::Status::Failed, label + ": Failed");
+    check(o.error_code == "OP_FAILED", label + ": top-level OP_FAILED, got '" + o.error_code + "'");
+    check(o.diagnostics.size() == 1, label + ": exactly one diagnostic");
+    if (o.diagnostics.size() == 1) {
+        const json& d = o.diagnostics[0];
+        check(d.value("severity", "") == "error", label + ": severity error");
+        check(d.value("code", "") == "PATTERN_DISJOINT_RESULT", label + ": code " + d.dump());
+        check(d.value("stage", "") == "publication", label + ": stage publication");
+        check(d.value("reasonCode", "") == "PUBLICATION_TOO_MANY_SOLIDS",
+              label + ": reasonCode " + d.value("reasonCode", ""));
+        check(d.value("message", "") == o.error_message, label + ": message mirrors the error");
+        check(d.contains("evidence") && d["evidence"].is_object() &&
+                  d["evidence"].value("solidCount", 0) > 1,
+              label + ": evidence records the solid count");
+    }
+    onecad::session::CandidateResult candidate;
+    candidate.status = onecad::session::CandidateResult::Status::Failed;
+    candidate.error_code = o.error_code;
+    candidate.error_message = o.error_message;
+    candidate.diagnostics = o.diagnostics;
+    const json wire = onecad::session::candidate_diagnostics(candidate);
+    check(wire.size() == 1 && wire[0].value("stage", "") == "publication" &&
+              wire[0].value("reasonCode", "") == "PUBLICATION_TOO_MANY_SOLIDS" &&
+              wire[0].contains("evidence"),
+          label + ": wire diagnostics keep the shape, no build placeholder: " + wire.dump());
+    const auto* src = run.bodies.get("body_src");
+    check(src && src->geom.IsSame(source), label + ": source intact");
+    check(run.bodies.all().size() == 1, label + ": no body published");
+}
+
+void test_disjoint_fused_v2_pattern_shape() {
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(1.0, 1.0, 1.0).Shape();
+    const TopoDS_Shape far_box = BRepPrimAPI_MakeBox(gp_Pnt(10, 0, 0), 1.0, 1.0, 1.0).Shape();
+    const json circular = {{"opType", "CircularPattern"},
+                           {"opId", "opcp"},
+                           {"params",
+                            {{"sourceBodyId", "body_src"},
+                             {"axisOrigin", {0, 0, 0}},
+                             {"axisDirection", {0, 0, 1}},
+                             {"count", 4},
+                             {"angleDeg", 360.0},
+                             {"fuseResult", true},
+                             {"resultPolicyVersion", 2}}}};
+    for (const auto mode :
+         {ops::ValidationMode::CommitAuthoritative, ops::ValidationMode::PreviewInteractive}) {
+        const std::string tag =
+            mode == ops::ValidationMode::CommitAuthoritative ? " (commit)" : " (preview)";
+        Run linear;
+        run_op(linear, ops::execute_linear_pattern, box, linear_pattern(2.0, 3, true), mode);
+        check_disjoint_shape(linear, box, "disjoint linear v2" + tag);
+        Run circ;
+        run_op(circ, ops::execute_circular_pattern, far_box, circular, mode);
+        check_disjoint_shape(circ, far_box, "disjoint circular v2" + tag);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -266,6 +350,7 @@ int main() {
     test_pattern_invalid_fuse_carries_evidence();
     test_legacy_fused_pattern_uses_tier_b();
     test_legacy_disjoint_fused_pattern_still_publishes();
+    test_disjoint_fused_v2_pattern_shape();
     if (g_failures == 0) std::fprintf(stderr, "pattern_mirror_publication: all checks passed\n");
     return g_failures;
 }

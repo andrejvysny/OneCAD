@@ -2,6 +2,7 @@
 #include "ops/ShellOp.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -148,7 +149,9 @@ void classify_boundary_edge(const TopoDS_Face& open_face, const TopoDS_Edge& edg
     }
 }
 
-OpeningLimits opening_limits(const TopoDS_Shape& body, const TopTools_ListOfShape& open) {
+// Never throws: the facts only qualify a refusal's message, so a classifier that
+// raises yields "no facts" and can never change the refusal's code or diagnostic.
+OpeningLimits opening_limits(const TopoDS_Shape& body, const TopTools_ListOfShape& open) try {
     OpeningLimits limits;
     const double angular = kernel::validation::precision_of(body).semantic_angular();
     TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
@@ -165,21 +168,28 @@ OpeningLimits opening_limits(const TopoDS_Shape& body, const TopTools_ListOfShap
         }
     }
     return limits;
+} catch (...) {
+    return {};
 }
 
 // The measured facts, for a build that already failed or no-opped, else "". The
-// text states what holds, not a cause: on the dev kernel a hole alone can shell
-// exactly while a tangent fillet alone always no-ops (ONECAD-243/244 matrix).
+// text states what holds, not a cause. Only the tangent fact is measured
+// thickness-independent (a tangent-continuous opening no-ops at every thickness
+// tried), so only it may say Shell does not support the opening. A hole alone is
+// thickness-dependent: a fillet-free 50x20x15 block with a 6.6 mm through hole
+// shells at t = 1..3 and fails from t = 3.5, once the hole's kept wall tube
+// reaches the outer walls, so the hole fact keeps the thickness advice.
 std::string limits_clause(const OpeningLimits& limits) {
-    std::string facts;
-    if (limits.hole) facts = "is crossed by a hole";
     if (limits.tangent) {
-        if (!facts.empty()) facts += " and ";
-        facts += "is tangent to a fillet or other rounded face";
+        return std::string("the selected opening ") + (limits.hole ? "is crossed by a hole and " : "") +
+               "is tangent-continuous to a kept face (for example a fillet); Shell does not "
+               "support this opening. Choose a different opening.";
     }
-    if (facts.empty()) return "";
-    return "the selected opening " + facts +
-           "; Shell does not support this opening. Choose a different opening.";
+    if (limits.hole) {
+        return "the selected opening is crossed by a hole. Try a smaller thickness or a "
+               "different opening.";
+    }
+    return "";
 }
 
 OpOutcome construction_refusal(BRepOffset_Error error, const std::string& clause) {
@@ -312,6 +322,7 @@ OpOutcome execute_shell(OpContext& ctx, const json& op, const std::string& op_id
     // --- build the thick solid, keeping the builder alive for history ---
     TopoDS_Shape result;
     std::shared_ptr<BRepOffsetAPI_MakeThickSolid> builder;
+    std::optional<BRepOffset_Error> construction_error;
     try {
         builder = std::make_shared<BRepOffsetAPI_MakeThickSolid>();
         // NEGATIVE offset hollows inward (legacy `-params.thickness`). Skin mode,
@@ -320,17 +331,22 @@ OpOutcome execute_shell(OpContext& ctx, const json& op, const std::string& op_id
                                       BRepOffset_Skin, Standard_False, Standard_False, GeomAbs_Arc,
                                       Standard_False);
         builder->Build();
-        if (!builder->IsDone()) {
-            return construction_refusal(builder->MakeOffset().Error(),
-                                        limits_clause(opening_limits(target_shape, open_patch)));
+        if (builder->IsDone()) {
+            result = builder->Shape();
+        } else {
+            construction_error = builder->MakeOffset().Error();
         }
-        result = builder->Shape();
     } catch (const Standard_Failure& f) {
         return OpOutcome::fail("OP_FAILED",
                                std::string("Shell operation failed: ") +
                                    (f.GetMessageString() ? f.GetMessageString() : "OCCT"));
     } catch (...) {
         return OpOutcome::fail("OP_FAILED", "Shell operation failed");
+    }
+    if (construction_error) {
+        // Classified outside the build `try`: the opening's facts can only add a clause.
+        return construction_refusal(*construction_error,
+                                    limits_clause(opening_limits(target_shape, open_patch)));
     }
 
     const kernel::validation::PublicationDecision decision = publication_decision(
@@ -359,7 +375,7 @@ OpOutcome execute_shell(OpContext& ctx, const json& op, const std::string& op_id
         const double removed = in_props.Mass() - out_props.Mass();
         if (!(removed > kernel::validation::precision_of(target_shape).minimum_volume())) {
             // Measured: a fillet-tangent opening no-ops at every thickness tried
-            // (1 to 3 mm), so thickness advice is only given when neither fact holds.
+            // (1 to 3 mm), so only the tangent clause drops the thickness advice.
             const std::string clause = limits_clause(opening_limits(target_shape, open_patch));
             return OpOutcome::fail(
                 "OP_FAILED",

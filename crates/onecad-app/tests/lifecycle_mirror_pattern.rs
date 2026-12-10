@@ -582,14 +582,37 @@ fn assert_refused(report: &RegenReport, code: &str, message: &str) {
         .iter()
         .find(|f| f.record_id == rid(OP).to_string())
         .unwrap_or_else(|| panic!("op step must fail: {:?}", report.failed_steps));
-    let named = failed.message.contains(code)
-        || failed.diagnostics.iter().any(|d| d.code == code)
-        || report.diagnostics.iter().any(|d| d.code == code);
-    assert!(
-        named,
-        "refusal names {code}: {failed:?} / {:?}",
-        report.diagnostics
-    );
+    if code.ends_with("_DISJOINT_RESULT") {
+        // SCHEMA §7.2: a disjoint fused result is a publication refusal. The
+        // top-level code stays the §8 `OP_FAILED`; the name rides a step
+        // diagnostic with the publication stage, reason and shape evidence.
+        let diag = failed
+            .diagnostics
+            .iter()
+            .find(|d| d.code == code)
+            .unwrap_or_else(|| panic!("step diagnostic {code}: {failed:?}"));
+        assert_eq!(diag.stage.as_deref(), Some("publication"), "{diag:?}");
+        assert_eq!(
+            diag.reason_code.as_deref(),
+            Some("PUBLICATION_TOO_MANY_SOLIDS"),
+            "{diag:?}"
+        );
+        assert!(
+            diag.evidence.as_ref().is_some_and(|e| e.is_object()),
+            "publication evidence: {diag:?}"
+        );
+    } else {
+        // Validation refusals: the step fails before any build, so nothing may
+        // claim a publication verdict.
+        assert_eq!(code, "OP_FAILED", "unexpected refusal code under test");
+        assert!(
+            failed
+                .diagnostics
+                .iter()
+                .all(|d| d.stage.as_deref() != Some("publication")),
+            "validation refusal carries no publication diagnostic: {failed:?}"
+        );
+    }
     assert!(
         failed.message.contains(message),
         "refusal message: {}",

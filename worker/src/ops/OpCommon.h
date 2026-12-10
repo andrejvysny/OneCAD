@@ -209,7 +209,8 @@ BooleanResult checked_boolean(const TopoDS_Shape& target, const std::vector<Topo
 // Pattern). `checked_boolean` rejects a BRepCheck-invalid result BEFORE the op
 // reaches its publication gate, so that refusal would otherwise lose the gate's
 // `reasonCode` + shape-audit evidence (SCHEMA §7.2). When `fused` carries the
-// rejected shape it is audited under `policy` and refused through
+// rejected shape it is audited under `policy` at Tier A (no BOP self-interference
+// check on an already-invalid B-Rep) and refused through
 // `publication_refusal`; the top-level code stays the boolean's and `message`
 // keeps the fuse-stage text. Without a rejected shape: a bare failure, as before.
 OpOutcome aux_fuse_refusal(const BooleanResult& fused,

@@ -203,8 +203,17 @@ OpOutcome build_pattern(OpContext& ctx, const json& op, const std::string& op_id
         if (ctx.cancel && ctx.cancel->cancelled()) return OpOutcome::cancelled();
         if (!decision.publishable()) {
             if (result_policy == PatternResultPolicy::V2 && ordered_solids(result).size() > 1) {
-                return OpOutcome::fail("PATTERN_DISJOINT_RESULT",
-                                       std::string(op_name) + " fused result is disconnected");
+                // SCHEMA §7.2: the recoverable name rides a publication diagnostic
+                // with the policy's reasonCode + evidence; top-level stays OP_FAILED.
+                const std::string message = std::string(op_name) + " fused result is disconnected";
+                OpOutcome failure = OpOutcome::fail("OP_FAILED", message);
+                failure.diagnostics.push_back({{"severity", "error"},
+                                               {"code", "PATTERN_DISJOINT_RESULT"},
+                                               {"message", message},
+                                               {"stage", "publication"},
+                                               {"reasonCode", decision.reason_code},
+                                               {"evidence", decision.evidence.to_json()}});
+                return failure;
             }
             return publication_refusal(decision, "publication");
         }
