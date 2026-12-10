@@ -14,7 +14,6 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
-#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -1204,15 +1203,22 @@ OpOutcome extrude_impl(OpContext& ctx, const json& op, const std::string& op_id,
                     }
                     p2 = std::move(*cut);
                 }
-                BRepAlgoAPI_Fuse fuse;
-                stage_boolean(fuse, p1, p2);
-                fuse.Build();
-                if (!fuse.IsDone()) return OpOutcome::fail("OP_FAILED", "Two-direction extrude fuse failed");
+                // Checked (A4): cancellable mid-fuse; single-threaded, no occtOptions
+                // — exactly the former `stage_boolean` call sequence.
+                std::shared_ptr<BRepBuilderAPI_MakeShape> fuse;
+                const BooleanResult fused =
+                    checked_boolean(p1, p2, app::BooleanMode::Add, /*parallel=*/false,
+                                    json::object(), ctx.cancel, fuse);
+                if (fused.error_code == "CANCELLED") return OpOutcome::cancelled();
+                if (!fused.error_code.empty()) {
+                    return OpOutcome::fail(fused.error_code, "Two-direction extrude fuse failed: " +
+                                                                 fused.error_message);
+                }
                 // A trimmed leg forces the fuse; merge the coplanar wall halves it leaves.
-                ShapeUpgrade_UnifySameDomain unify(fuse.Shape(), Standard_True, Standard_True,
+                ShapeUpgrade_UnifySameDomain unify(fused.shape, Standard_True, Standard_True,
                                                    Standard_True);
                 unify.Build();
-                tool_shape = unify.Shape().IsNull() ? fuse.Shape() : unify.Shape();
+                tool_shape = unify.Shape().IsNull() ? fused.shape : unify.Shape();
             }
         } else if (mode_str == "Symmetric") {
             // ONE prism centred on the sketch plane (WP-D): `distance` is the TOTAL

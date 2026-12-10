@@ -43,6 +43,8 @@
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 
+#include "util/Cancel.h"
+
 namespace onecad::ops {
 
 // How far outside the face every face-seated piece starts (mm). See the FACE
@@ -76,7 +78,8 @@ double through_all_length(const gp_Pnt& origin, const gp_Dir& axis, const TopoDS
 
 // Build the fused cutting solid. Returns a null shape and fills `err` with a named,
 // human-facing reason on failure (OCCT throw, degenerate radius, fuse failure).
+// `cancel` (may be null) aborts the piece fuses; a cancelled build also returns null.
 TopoDS_Shape build_hole_tool(const gp_Pnt& origin, const gp_Dir& axis, const HoleDims& dims,
-                             std::string& err);
+                             const onecad::CancelToken* cancel, std::string& err);
 
 }  // namespace onecad::ops

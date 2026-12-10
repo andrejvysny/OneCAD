@@ -6,7 +6,6 @@
 #include <cmath>
 #include <vector>
 
-#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -75,7 +74,7 @@ double through_all_length(const gp_Pnt& origin, const gp_Dir& axis, const TopoDS
 }
 
 TopoDS_Shape build_hole_tool(const gp_Pnt& origin, const gp_Dir& axis, const HoleDims& dims,
-                             std::string& err) {
+                             const onecad::CancelToken* cancel, std::string& err) {
     const double drill_r = dims.diameter * 0.5;
     // Dimension validation runs before any shape is measured, and
     // `authoring_resolution()` is scale-independent in v1 (GeometryPrecision.h),
@@ -110,14 +109,18 @@ TopoDS_Shape build_hole_tool(const gp_Pnt& origin, const gp_Dir& axis, const Hol
 
         TopoDS_Shape tool = pieces.front();
         for (std::size_t i = 1; i < pieces.size(); ++i) {
-            BRepAlgoAPI_Fuse fuse;
-            stage_boolean(fuse, tool, pieces[i]);
-            fuse.Build();
-            if (!fuse.IsDone()) {
-                err = "Hole tool solid could not be fused";
+            // Checked (A4): cancellable mid-fuse; single-threaded, no occtOptions —
+            // exactly the former `stage_boolean` call sequence. A cancelled fuse
+            // returns null too; the caller tells it apart by polling the token.
+            std::shared_ptr<BRepBuilderAPI_MakeShape> fuse;
+            const BooleanResult fused = checked_boolean(tool, pieces[i], app::BooleanMode::Add,
+                                                        /*parallel=*/false, nlohmann::json::object(),
+                                                        cancel, fuse);
+            if (!fused.error_code.empty()) {
+                err = "Hole tool solid could not be fused: " + fused.error_message;
                 return {};
             }
-            tool = fuse.Shape();
+            tool = fused.shape;
         }
         if (tool.IsNull()) err = "Hole tool solid is null";
         return tool;

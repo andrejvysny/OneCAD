@@ -125,7 +125,8 @@ std::optional<OpOutcome> build_tools(OpContext& ctx, const std::vector<gp_Pnt>& 
         if (d.depth <= 0.0) d.depth = through_all_length(origins[k], axis, host);
         if (ctx.cancel && ctx.cancel->cancelled()) return OpOutcome::cancelled();
         std::string tool_err;
-        TopoDS_Shape one = build_hole_tool(origins[k], axis, d, tool_err);
+        TopoDS_Shape one = build_hole_tool(origins[k], axis, d, ctx.cancel, tool_err);
+        if (ctx.cancel && ctx.cancel->cancelled()) return OpOutcome::cancelled();
         if (one.IsNull()) {
             const std::string message = tool_err.empty() ? "Hole tool solid is null" : tool_err;
             if (!v3) return OpOutcome::fail("OP_FAILED", message);
