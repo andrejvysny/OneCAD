@@ -127,11 +127,11 @@
       "id": "MC-R12",
       "status": "open",
       "category": "capability-limitation",
-      "impact": "Shell of a body with a through hole is refused on the dev kernel (MakeThickSolidByJoin builds no result); with a fillet as well the refusal carries SHELL_CONSTRUCTION_FAILED with the kernel offset error. The predecessor stays intact, so this is an honest refusal, not a wrong publication. Shell also has no upper thickness guard before the build (kernel audit #36, hypothesis).",
+      "impact": "Shell of a body with a through hole is refused on the dev kernel (MakeThickSolidByJoin builds no result); with a fillet as well the refusal carries SHELL_CONSTRUCTION_FAILED with the kernel offset error. The predecessor stays intact, so this is an honest refusal, not a wrong publication. Shell also has no upper thickness guard before the build (kernel audit #36, hypothesis). ONECAD-244 (body 20x50x15, r = 2 top-edge fillet, Ø6.6 through hole in the top face, top open; Plane records 't = 2: Shell produced invalid geometry; t = 1.5: Shell operation failed'): on dev OCCT (conda-forge 8.0.1 novtk, non-pinned), Linux x86-64, MakeThickSolidByJoin builds nothing (BRepOffset_UnknownError) at t = 1, 1.5, 2 and 3, under Arc and Intersection joins, with and without self-intersection handling, and whether or not the hole's cylindrical face is also removed. The hole alone is not the cause there: the same Ø6.6 block without the fillet shells to the analytic volume (cavity minus the tube of outer radius 3.3 + t kept around the hole) at t = 1 and 2, while the fillet alone no-ops (MC-R16). The Ø12 box above builds an invalid solid on this build (GEOMETRY_INVALID). When the build fails, no-ops or is invalid, the refusal now states the measured facts of the opening ('crossed by a hole', 'tangent to a fillet or other rounded face') and that Shell does not support this opening; no Shell is built.",
       "affectedVersions": "Shell on through-holed bodies",
       "reproduction": "Box 40x20x25, Ø12 through hole, shell 2 mm opening the bottom face (audit p9 plan), as encoded in test_shell_openings.cpp test_through_hole_limitation. Source: Independent review / kernel audit of 8103a3af (finding 9, #36).",
       "owner": "Shell capability (P2)",
-      "mustNotWorsenTest": "worker/tests/test_shell_openings.cpp",
+      "mustNotWorsenTest": "worker/tests/test_shell_openings.cpp; worker/tests/test_shell_named_refusals.cpp; crates/onecad-app/tests/shell_suppressed_upstream.rs",
       "reopeningTrigger": "A through-holed shell publishes a non-analytic or invalid solid, the refusal loses its predecessor, or the kernel builds it and the limitation can close."
     },
     {
@@ -166,6 +166,17 @@
       "owner": "P3 diagnostics and input validation",
       "mustNotWorsenTest": "none pins the chamfer-width message or Hole scalar finiteness today",
       "reopeningTrigger": "A named chamfer-width refusal and finite-checked Hole readers land, or a non-finite Hole scalar reaches OCCT."
+    },
+    {
+      "id": "MC-R16",
+      "status": "open",
+      "category": "capability-limitation",
+      "impact": "ONECAD-243: Shell cannot open a face that is tangent-continuous to a fillet. MakeThickSolidByJoin reports IsDone/NoError and returns the input unchanged (volume 14957.0796 before and after) on the 20x50x15 block with one r = 2 top-edge fillet, top face open, at t = 1, 1.5, 2 and 3, under Arc and Intersection joins, for a bare solid or a single-solid compound, and with no Hole record ever present; the Hole and its suppression are not the cause. The open face resolves on the predecessor (no NeedsRepair) and the build runs, so the cause is the kernel, not publication or selection. Opening the face not tangent to the fillet (bottom) builds at t = 1. ShellOp's material-removal guard refuses the unchanged result with OP_FAILED, the predecessor intact, and the message names the tangent opening and states that Shell does not support it. A valid shell exists: removed volume (L - 2t)((W - r - t)(H - t) + (r - t)(H - r - t) + π(r - t)²/4) for t <= r. Measured on dev OCCT (conda-forge 8.0.1 novtk, non-pinned), Linux x86-64. Plane records the historical run as 'Shell row ok, body unchanged, volume 14957.0796 before and after', which predates the material-removal guard.",
+      "affectedVersions": "Shell whose opening is tangent to a kept fillet or other rounded face",
+      "reproduction": "crates/onecad-app/tests/shell_suppressed_upstream.rs onecad_243_exact_fixture_shell_t2 and onecad_243_cause_matrix (Sketch 40x20, Extrude 10, Fillet r = 2, Extrude edited to 15, sketch width edited to 50, Hole Ø6.6 never / active / suppressed, Shell top open, t in {1, 1.5, 2, 3}) on the real worker; worker/tests/test_shell_named_refusals.cpp in process.",
+      "owner": "Shell capability (P2)",
+      "mustNotWorsenTest": "worker/tests/test_shell_named_refusals.cpp; worker/tests/test_m6a_ops.cpp; crates/onecad-app/tests/shell_suppressed_upstream.rs",
+      "reopeningTrigger": "A fillet-tangent opening reports Ok on an unchanged or non-analytic body, the refusal loses its predecessor or its named cause, or a kernel or alternative construction builds the analytic cavity and the limitation can close."
     },
     {
       "id": "MC-R17",

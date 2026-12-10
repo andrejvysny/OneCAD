@@ -516,6 +516,13 @@ add_executable(test_shell_openings test_shell_openings.cpp)
 target_link_libraries(test_shell_openings PRIVATE worker_core)
 add_test(NAME shell_openings COMMAND test_shell_openings)
 
+# ONECAD-243/244 — a single-solid compound target shells like the bare solid; the
+# tangent-fillet opening no-op and the through-hole construction failure refuse with
+# messages naming the cause, the predecessor intact. Analytic volumes only.
+add_executable(test_shell_named_refusals test_shell_named_refusals.cpp)
+target_link_libraries(test_shell_named_refusals PRIVATE worker_core)
+add_test(NAME shell_named_refusals COMMAND test_shell_named_refusals)
+
 add_executable(test_shell_coplanar_patch test_shell_coplanar_patch.cpp)
 target_link_libraries(test_shell_coplanar_patch PRIVATE worker_core)
 add_test(NAME shell_coplanar_patch COMMAND test_shell_coplanar_patch)
