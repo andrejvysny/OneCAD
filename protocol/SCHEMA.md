@@ -416,8 +416,8 @@ Worker → Rust:
 }
 ```
 
-`capabilities` above mirrors, in order, what the current worker announces. The
-authoritative list is the worker's `make_hello_result_impl`
+`capabilities` above matched, in order, the worker's list as of 2026-12-10;
+nothing checks it automatically. The authoritative list is the worker's `make_hello_result_impl`
 (`worker/src/capi/WorkerRuntime.cpp`). Rust
 gates optional operations on their advertised capabilities. Critical imported
 face certificates additionally require `importSourceIdentityV1` on the current
@@ -2393,6 +2393,9 @@ angular budget. Missing evidence is UNKNOWN and therefore refused.
   cap (the residual is curvature-derived), which is exactly what the cap was
   for — the measurement, not the constant, moved.
 
+Chamfer follows the same contour rule: a requested edge OCCT declines (seam or
+G1-tangent) refuses `OP_FAILED`; a subset is never published.
+
 Before publication, Fillet rejects null/invalid/non-single-solid/non-positive
 results, self-interference, OCCT partial results, and `BadShape`. Shape audit
 evidence records solid count, volume, self-interference count, and per-kind
@@ -2511,7 +2514,7 @@ countersink, parametric as ONE feature. Added 2026-08-03 (WP-C T3).
     version 2 or no version → `HOLE_POINTS_REQUIRE_V3`, evidence `{}` (never
     ignored); V3 without a `points` array → `HOLE_POINTS_MALFORMED`, evidence
     `{}`; an entry that is not `{id: string of 1..=64 bytes, at: [x, y, z]
-    numbers}` → `HOLE_POINTS_MALFORMED`, evidence `{pointIndex}`; size outside
+    finite numbers}` → `HOLE_POINTS_MALFORMED`, evidence `{pointIndex}`; size outside
     1..=64 → `HOLE_POINTS_COUNT`, evidence `{count}`; a repeated `id` →
     `HOLE_POINT_ID_DUPLICATE`, evidence `{pointIndex}` (the later entry); a
     present `point` ≠ `points[0].at` (numeric compare) → `HOLE_POINT_MISMATCH`,
@@ -6578,6 +6581,31 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-10 — §6 Hello `capabilities` example synced to the worker; Batch A
+  worker refusals documented** (**text-only, no wire change, no fixture bump**).
+  The §6 example now lists, in order, the capabilities `make_hello_result_impl`
+  (`worker/src/capi/WorkerRuntime.cpp`) announces; the illustrative names
+  `io.stl`, `io.obj` and `checkpoint.v1` were never announced by any worker and
+  are dropped. Nothing parses the example and `hello.ndjson` matches
+  `capabilities` as `$any`, so no fixture moves. Worker behaviour tightened
+  inside the existing §8 taxonomy (no new `code`, no new `reasonCode`): a
+  non-finite `points[k].at` coordinate is `HOLE_POINTS_MALFORMED` (was
+  `HOLE_POINT_UNPROJECTABLE`) and a present, non-null Hole dimension that is not
+  a finite scalar refuses `OP_FAILED` instead of reading as absent (both
+  unreachable from a conformant producer: §4 rejects NaN/Inf at the frame, and
+  Rust writes `Scalar | null`); Chamfer refuses `OP_FAILED` when OCCT declines a
+  requested edge rather than publishing a subset; the auxiliary fuses (Hole tool
+  pieces, two-direction Extrude, MirrorBody `fuseWithOriginal`, Linear/Circular
+  pattern `fuseResult`) run through the checked boolean, so they are
+  cancellable mid-fuse (`CANCELLED`) and an invalid fused intermediate refuses
+  `GEOMETRY_INVALID` where it previously continued. `protocolVersion`,
+  capabilities and the OCCT fingerprint are unchanged. Cross-track review
+  recorded 2026-12-10 — protocol-auditor: schema-vs-code review (read-only) of
+  `9c761d22..d383e785`, no wire change, every filed doc change applied; worker
+  CTest and Rust real-worker gates re-run by the orchestrator on a dev OCCT
+  8.0.1 build (conda-forge, non-pinned, Linux x86-64), not the pinned
+  qualification kernel. Owner sign-off and pinned macOS qualification pending.
 
 - **2026-11-04 — Extrude generator slots and `descriptor.generatorSlot`.**
   Additive. §7.3 Extrude records Generator-scoped slots (`side:<entityId>`,
