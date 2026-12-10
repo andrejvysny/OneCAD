@@ -8566,231 +8566,378 @@ mod body_wire_tests {
         assert_eq!(wire["inputs"][0], wire["params"]["axis"]["edgeRef"]);
     }
 
-    // ── HISTORY-HARDEN H5 — op-set agreement ────────────────────────────────
+    // ── HISTORY-HARDEN H5/H9 — one slot table, four mirrors ─────────────────
 
-    /// `KnownOperation::element_refs_mut` (where the single writer stamps
-    /// `intent.descriptor`) and [`wire_op_inputs`] (what the worker's ladder
-    /// actually receives) must cover the SAME op set with the SAME slot count.
+    /// One repair slot of an op, in `refId` order (`"<opId>.input<k>"`).
+    #[derive(Clone, Copy, Debug)]
+    enum Slot {
+        /// A whole-body wire ref: never element-addressable.
+        Body,
+        /// A typed element ref the wire `inputs[k]` carries (by element id).
+        Wire(&'static str),
+        /// A typed element ref the worker resolves IN-OP at `<opId>.input<k>`
+        /// but that deliberately rides `params`, not `inputs[]` (the
+        /// `mate.target` rule: Sketch `hostFace`, PlaceComponent mate).
+        OffWire(&'static str),
+    }
+
+    /// Every [`KnownOperation`] variant, by tag. The match is exhaustive, so a
+    /// new variant fails to COMPILE here until it gets a fixture below.
+    fn variant_tag(k: &KnownOperation) -> &'static str {
+        match k {
+            KnownOperation::Sketch(_) => "Sketch",
+            KnownOperation::Extrude(_) => "Extrude",
+            KnownOperation::Revolve(_) => "Revolve",
+            KnownOperation::Fillet(_) => "Fillet",
+            KnownOperation::Chamfer(_) => "Chamfer",
+            KnownOperation::Shell(_) => "Shell",
+            KnownOperation::Boolean(_) => "Boolean",
+            KnownOperation::LinearPattern(_) => "LinearPattern",
+            KnownOperation::CircularPattern(_) => "CircularPattern",
+            KnownOperation::FeaturePattern(_) => "FeaturePattern",
+            KnownOperation::Loft(_) => "Loft",
+            KnownOperation::Sweep(_) => "Sweep",
+            KnownOperation::MirrorBody(_) => "MirrorBody",
+            KnownOperation::ImportStep(_) => "ImportStep",
+            KnownOperation::TransformBody(_) => "TransformBody",
+            KnownOperation::Hole(_) => "Hole",
+            KnownOperation::Gear(_) => "Gear",
+            KnownOperation::OffsetFace(_) => "OffsetFace",
+            KnownOperation::PlaceComponent(_) => "PlaceComponent",
+            KnownOperation::DetachComponent(_) => "DetachComponent",
+        }
+    }
+    const ALL_VARIANT_TAGS: usize = 20;
+
+    fn primary_id(r: &ElementRef) -> String {
+        r.primary
+            .as_ref()
+            .map_or_else(|| "<no primary>".into(), |p| p.element.as_str().to_string())
+    }
+
+    /// Every table that names an op's topological input slots, checked against
+    /// one declared slot list per fixture. Mismatches are COLLECTED, not panicked
+    /// on, so one run reports every diverging op at once.
+    fn slot_table_mismatches(
+        name: &str,
+        op_type: &str,
+        params: &Value,
+        slots: &[Slot],
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut known: KnownOperation =
+            serde_json::from_value(json!({ "opType": op_type, "params": params }))
+                .unwrap_or_else(|e| panic!("{name}: fixture deserializes: {e}"));
+        let element_ids: Vec<&str> = slots
+            .iter()
+            .filter_map(|s| match s {
+                Slot::Wire(id) | Slot::OffWire(id) => Some(*id),
+                Slot::Body => None,
+            })
+            .collect();
+
+        // (a) evidence stamping covers exactly the element slots, in slot order.
+        let stamped: Vec<String> = known
+            .element_refs_mut()
+            .into_iter()
+            .map(|r| primary_id(r))
+            .collect();
+        if stamped != element_ids {
+            out.push(format!(
+                "{name}: element_refs_mut {stamped:?} != slot table {element_ids:?}"
+            ));
+        }
+        // (b) the stored-ref view agrees (Extrude also keeps INACTIVE targets).
+        let stored: Vec<String> = known
+            .stored_element_refs()
+            .into_iter()
+            .map(primary_id)
+            .collect();
+        if op_type != "Extrude" && stored != element_ids {
+            out.push(format!(
+                "{name}: stored_element_refs {stored:?} != slot table {element_ids:?}"
+            ));
+        }
+
+        let operation = Operation::Known(known);
+        // (c) repair hydration: `<opId>.input<k>` names exactly slot k.
+        for k in 0..=slots.len() {
+            let want = match slots.get(k) {
+                Some(Slot::Wire(id) | Slot::OffWire(id)) => Some((*id).to_string()),
+                Some(Slot::Body) | None => None,
+            };
+            let got = crate::document_runtime::element_ref_input(&operation, k).map(primary_id);
+            if got != want {
+                out.push(format!(
+                    "{name}: element_ref_input(input{k}) = {got:?}, want {want:?}"
+                ));
+            }
+        }
+
+        // (d) the wire `inputs[]` is the on-wire prefix, index-aligned with the
+        // repair slots (an OffWire slot never precedes an on-wire one).
+        let inputs = operation.derive_inputs();
+        let wired = wire_op_inputs(&operation, &inputs);
+        let wired = wired.as_array().expect("inputs[] is an array");
+        let on_wire: Vec<&Slot> = slots
+            .iter()
+            .take_while(|s| !matches!(s, Slot::OffWire(_)))
+            .collect();
+        if slots
+            .iter()
+            .skip(on_wire.len())
+            .any(|s| !matches!(s, Slot::OffWire(_)))
+        {
+            out.push(format!(
+                "{name}: fixture error — an on-wire slot follows an OffWire one"
+            ));
+        }
+        if wired.len() != on_wire.len() {
+            out.push(format!(
+                "{name}: wire inputs[] has {} slots, want {}",
+                wired.len(),
+                on_wire.len()
+            ));
+        }
+        for (k, (slot, w)) in on_wire.iter().zip(wired.iter()).enumerate() {
+            match slot {
+                Slot::Body if w["primary"]["kind"] != "body" => {
+                    out.push(format!("{name}: inputs[{k}] should be a body ref, got {w}"));
+                }
+                Slot::Wire(_) => {
+                    let mirror = crate::document_runtime::element_ref_input(&operation, k)
+                        .map(element_ref_wire);
+                    if mirror.as_ref() != Some(w) {
+                        out.push(format!(
+                            "{name}: inputs[{k}] = {w} but repair slot hydrates {mirror:?}"
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// **The slot-table consistency guard.** Four hand-synchronised tables name an
+    /// op's topological input slots and MUST agree slot for slot:
+    /// `KnownOperation::element_refs_mut` (evidence stamping, H5),
+    /// `KnownOperation::stored_element_refs`, [`wire_op_inputs`] (what the worker's
+    /// ladder receives, SCHEMA §7.3) and `document_runtime::element_ref_input` (what a
+    /// repair `refId` `"<opId>.input<k>"` hydrates, SCHEMA §9).
     ///
-    /// A ref slot present in the wire but missing from `element_refs_mut` would ship
-    /// `intent: null` forever — the H5 defect, reintroduced silently for one op. The
-    /// reverse would stamp evidence into a params field the worker never reads,
-    /// churning the golden history-prefix hash for nothing.
+    /// A slot missing from `element_ref_input` leaves a refId-only `resolve_refs`
+    /// with no evidence while the planner lowers the full ref (the H9 Hole defect,
+    /// later repeated for Gear `placement.face` and Sketch `hostFace`). A slot
+    /// missing from `element_refs_mut` ships `intent: null` forever.
     ///
-    /// Every op the enum knows is listed, each in its MOST ref-bearing form
-    /// (`ToFace` in both directions, a typed edge ref beside the bare `edgeIds`
-    /// fallback, a `hostFace`, a hole face). The fixtures are JSON so the required
-    /// params keys are the wire's own; the discriminator for "typed semantic ref" on
-    /// the wire side is the presence of `anchor` — only `element_ref_wire` emits it,
-    /// while legacy element-only fallbacks and `body_input_ref` render `primary` alone.
+    /// Every variant has a fixture in its MOST ref-bearing form, with a DISTINCT
+    /// element id per slot so a swapped order fails, not just a wrong count.
+    /// `InputPath` (the `EditOperationInput` writer) is not checked here: it needs
+    /// a temporally valid document, and Gear/Sketch rebind through
+    /// `UpdateOperationParams`/`UpdateSketchAttachment` instead (see
+    /// `document_runtime::tests` `*_hydrates_and_rebinds_at_input0`).
     #[test]
-    fn element_refs_mut_covers_exactly_the_wire_typed_ref_slots() {
+    fn every_known_operation_agrees_on_its_ref_slot_table() {
         let b = "00000000-0000-0000-0000-0000000000b0";
+        let b2 = "00000000-0000-0000-0000-0000000000b1";
         let sk = "00000000-0000-0000-0000-000000000011";
-        let edge_ref = json!({
-            "primary": { "bodyId": b, "elementId": "el_1", "kind": "edge" },
-            "anchor": { "worldPoint": [1.0, 2.0, 3.0] }
+        let er = |el: &str, kind: &str| {
+            json!({
+                "primary": { "bodyId": b, "elementId": el, "kind": kind },
+                "anchor": { "worldPoint": [1.0, 2.0, 3.0] }
+            })
+        };
+        let plane = json!({ "kind": "XY", "origin": [0,0,0], "xAxis": [0,1,0], "yAxis": [-1,0,0], "normal": [0,0,1] });
+        let involute = json!({
+            "teeth": 20, "module": 2.0, "height": 5.0, "pressureAngleDeg": 20.0,
+            "shift": 0.0, "helixAngleDeg": 0.0, "doubleHelix": false,
+            "propertiesFromTool": false, "undercut": false, "backlash": 0.0,
+            "clearance": 0.25, "head": 0.0, "sampleCount": 20,
+            "axleHole": false, "offsetHole": false
         });
-        let face_ref = json!({
-            "primary": { "bodyId": b, "elementId": "el_2", "kind": "face" },
-            "anchor": { "worldPoint": [1.0, 2.0, 3.0] }
-        });
+        let component = |mate: Option<Value>| {
+            let mut p = json!({
+                "componentId": "onecad.std.iso4762", "componentVersion": "1.0.0",
+                "componentRevision": format!("sha256:{}", "0".repeat(64)),
+                "source": { "kind": "generator", "generatorId": "iso4762", "generatorVersion": 1 },
+                "placement": { "translate": [0.0, 0.0, 0.0] }
+            });
+            if let Some(m) = mate {
+                p["mate"] = m;
+            }
+            p
+        };
+        use Slot::{Body, OffWire, Wire};
 
-        // (opType, params, expected element_refs_mut slots, expected wire inputs[]
-        // typed-ref slots). The two counts are the SAME for every op except
-        // `PlaceComponent` and `Sketch` (see their own cases) — kept as two columns
-        // rather than one shared `expected` so those deliberate exceptions are a
-        // data difference, not a special-cased assertion.
-        let cases: Vec<(&str, Value, usize, usize)> = vec![
-            // DELIBERATELY ASYMMETRIC, inverted by UX-2026-09-14 WP-1 (2026-09-15).
-            // `hostFace` used to be core-only (`strip_sketch_host_face`) and had no
-            // slot on either side. It now rides `params` — the worker resolves it at
-            // the `Sketch` step and re-seats the sketch onto it — and
-            // `element_refs_mut` returns it at index 0 so the §9 items address
-            // `"<opId>.input0"`. It stays OUT of the wire `inputs[]` array (the
-            // `mate.target` rule): an unresolved host must halt its own step, not
-            // zero the plan's bodies through the generic pre-flight.
+        let cases: Vec<(&str, &str, Value, Vec<Slot>)> = vec![
             (
+                "sketch: hostFace is slot 0, off-wire (worker mints <opId>.input0)",
                 "Sketch",
-                json!({ "sketchId": sk, "plane": { "kind": "XY", "origin": [0,0,0], "xAxis": [0,1,0], "yAxis": [-1,0,0], "normal": [0,0,1] }, "hostFace": face_ref }),
-                1,
-                0,
+                json!({ "sketchId": sk, "plane": plane, "hostFace": er("f_host", "face") }),
+                vec![OffWire("f_host")],
             ),
             (
+                "sketch: world plane ⇒ no slots",
+                "Sketch",
+                json!({ "sketchId": sk, "plane": plane }),
+                vec![],
+            ),
+            (
+                "extrude ToFace both directions",
                 "Extrude",
-                json!({ "distance": 5.0, "draftAngleDeg": 0.0, "distance2": 0.0, "extrudeMode": "ToFace", "targetFace": face_ref, "twoDirections": true, "extrudeMode2": "ToFace", "targetFace2": face_ref, "booleanMode": "NewBody" }),
-                2,
-                2,
+                json!({ "distance": 5.0, "draftAngleDeg": 0.0, "distance2": 0.0, "extrudeMode": "ToFace", "targetFace": er("f_t1", "face"), "twoDirections": true, "extrudeMode2": "ToFace", "targetFace2": er("f_t2", "face"), "booleanMode": "NewBody" }),
+                vec![Wire("f_t1"), Wire("f_t2")],
             ),
-            // A typed Revolve edge axis is a semantic `inputs[0]` companion.
             (
+                "extrude Blind + ToFace2: targetFace2 collapses to slot 0",
+                "Extrude",
+                json!({ "distance": 5.0, "draftAngleDeg": 0.0, "distance2": 0.0, "extrudeMode": "Blind", "targetFace": er("f_t1", "face"), "twoDirections": true, "extrudeMode2": "ToFace", "targetFace2": er("f_t2", "face"), "booleanMode": "NewBody" }),
+                vec![Wire("f_t2")],
+            ),
+            (
+                "revolve typed edge axis",
                 "Revolve",
-                json!({ "angleDeg": 90.0, "booleanMode": "NewBody", "axis": { "kind": "edge", "bodyId": b, "edgeId": "e:2", "edgeRef": edge_ref } }),
-                1,
-                1,
+                json!({ "angleDeg": 90.0, "booleanMode": "NewBody", "axis": { "kind": "edge", "bodyId": b, "edgeId": "e:2", "edgeRef": er("e_axis", "edge") } }),
+                vec![Wire("e_axis")],
             ),
             (
+                "fillet: edges in order",
                 "Fillet",
-                json!({ "radius": 2.0, "edgeIds": ["el_1"], "edges": [edge_ref] }),
-                1,
-                1,
+                json!({ "radius": 2.0, "edgeIds": ["e_1", "e_2"], "edges": [er("e_1", "edge"), er("e_2", "edge")] }),
+                vec![Wire("e_1"), Wire("e_2")],
             ),
             (
+                "chamfer: N edges, then one reference face per pair",
                 "Chamfer",
-                json!({ "radius": 1.0, "edgeIds": ["el_1"], "edges": [edge_ref] }),
-                1,
-                1,
+                json!({ "radius": 1.0, "distance2": 2.0, "edgeIds": ["e_1", "e_2"], "edges": [er("e_1", "edge"), er("e_2", "edge")],
+                        "referenceFaces": [{ "edgeId": "e_1", "faceId": "f_r1" }], "referenceFaceRefs": [er("f_r1", "face")] }),
+                vec![Wire("e_1"), Wire("e_2"), Wire("f_r1")],
             ),
             (
+                "shell: open faces in order",
                 "Shell",
-                json!({ "thickness": 1.5, "openFaces": ["el_2"], "faces": [face_ref], "targetBodyId": b }),
-                1,
-                1,
+                json!({ "thickness": 1.5, "openFaces": ["f_o1", "f_o2"], "faces": [er("f_o1", "face"), er("f_o2", "face")], "targetBodyId": b }),
+                vec![Wire("f_o1"), Wire("f_o2")],
             ),
             (
+                "boolean: target then tools, whole bodies",
                 "Boolean",
-                json!({ "operation": "Cut", "targetBodyId": b, "toolBodyId": b }),
-                0,
-                0,
+                json!({ "operation": "Cut", "targetBodyId": b, "toolBodyId": b2 }),
+                vec![Body, Body],
             ),
             (
+                "linearPattern: source body",
                 "LinearPattern",
                 json!({ "direction": [1,0,0], "count": 2, "spacing": 5.0, "sourceBodyId": b }),
-                0,
-                0,
+                vec![Body],
             ),
             (
+                "circularPattern: source body",
                 "CircularPattern",
                 json!({ "axisOrigin": [0,0,0], "axisDirection": [0,0,1], "count": 3, "angleDeg": 120.0, "sourceBodyId": b }),
-                0,
-                0,
+                vec![Body],
             ),
             (
+                "featurePattern: source records only",
+                "FeaturePattern",
+                json!({ "sourceRecordIds": ["00000000-0000-0000-0000-0000000000f1"], "layout": { "kind": "Linear", "direction": [1,0,0], "spacing": 5.0 }, "count": 2, "semanticsVersion": 1 }),
+                vec![],
+            ),
+            (
+                "loft: profile sketches only",
                 "Loft",
                 json!({ "booleanMode": "NewBody", "profiles": [] }),
-                0,
-                0,
+                vec![],
             ),
-            ("Sweep", json!({ "booleanMode": "NewBody" }), 0, 0),
             (
+                "sweep: sketches only",
+                "Sweep",
+                json!({ "booleanMode": "NewBody" }),
+                vec![],
+            ),
+            (
+                "mirrorBody: source body",
                 "MirrorBody",
                 json!({ "planePoint": [0,0,0], "planeNormal": [0,0,1], "sourceBodyId": b }),
-                0,
-                0,
+                vec![Body],
             ),
             (
+                "importStep: no inputs",
                 "ImportStep",
                 json!({ "sourceSha256": "aa", "sourceCodec": "step", "sourceName": "x.step" }),
-                0,
-                0,
+                vec![],
             ),
             (
+                "transformBody: one body per target",
                 "TransformBody",
-                json!({ "translate": [1,0,0], "targets": [b] }),
-                0,
-                0,
+                json!({ "translate": [1,0,0], "targets": [b, b2] }),
+                vec![Body, Body],
             ),
             (
+                "hole: [host body, host face]",
                 "Hole",
-                json!({ "targetBodyId": b, "face": face_ref, "point": [0,0,0], "axis": [0,0,-1], "depth": null, "holeType": "simple", "diameter": 5.0 }),
-                1,
-                1,
+                json!({ "targetBodyId": b, "face": er("f_seat", "face"), "point": [0,0,0], "axis": [0,0,-1], "depth": null, "holeType": "simple", "diameter": 5.0 }),
+                vec![Body, Wire("f_seat")],
             ),
-            // OffsetFace: one stampable slot per operative face, plus the `Total`
-            // opposite face — every ref is typed, so every slot takes evidence.
             (
+                "gear on a face: placement.face is slot 0",
+                "Gear",
+                json!({ "recipe": "involuteExternal", "placement": { "face": er("f_gear", "face"), "frame": null, "point": [1.0, 2.0, 3.0] }, "involuteExternal": involute }),
+                vec![Wire("f_gear")],
+            ),
+            (
+                "gear on a frame: no slots",
+                "Gear",
+                json!({ "recipe": "involuteExternal", "placement": { "face": null, "frame": { "origin": [1.0, 2.0, 3.0], "axis": [0.0, 0.0, 1.0], "xDir": [1.0, 0.0, 0.0] }, "point": [1.0, 2.0, 3.0] }, "involuteExternal": involute }),
+                vec![],
+            ),
+            (
+                "offsetFace Total: faces, then the opposite face LAST",
                 "OffsetFace",
-                json!({ "targetBodyId": b, "faceIds": ["el_2"], "faces": [face_ref], "distance": 2.5, "distanceType": "Total", "chainTangentFaces": false, "oppositeFaceId": "el_2", "oppositeFace": face_ref }),
-                2,
-                2,
+                json!({ "targetBodyId": b, "faceIds": ["f_1", "f_2"], "faces": [er("f_1", "face"), er("f_2", "face")], "distance": 12.0, "distanceType": "Total", "chainTangentFaces": false, "oppositeFaceId": "f_opp", "oppositeFace": er("f_opp", "face") }),
+                vec![Wire("f_1"), Wire("f_2"), Wire("f_opp")],
             ),
-            // PlaceComponent: `element_refs_mut` still exposes the mate target (the
-            // manual-repair-rebind UI surface, unaffected) but WIRE inputs[] is
-            // ALWAYS empty (Component Library P3 WP-3.1) — the worker's generic
-            // `resolve_input_refs` pre-flight treats an unresolved `inputs[]` entry
-            // as blocking, which is wrong for a mate (spec §5.5: "never drop it,
-            // never silently move it"). `ComponentOp.cpp::resolve_mate_reseat` now
-            // owns mate resolution entirely, in-process, non-blocking. See
-            // `wire_op_inputs`'s own `PlaceComponent` arm comment.
             (
+                "placeComponent with mate: target is slot 0, off-wire (P3 WP-3.1)",
                 "PlaceComponent",
-                json!({
-                    "componentId": "onecad.std.iso4762",
-                    "componentVersion": "1.0.0",
-                    "componentRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                    "source": { "kind": "generator", "generatorId": "iso4762", "generatorVersion": 1 },
-                    "mate": { "selfAttachment": "shank_axis", "target": face_ref, "kind": "concentric", "flipped": false },
-                    "placement": { "translate": [0.0, 0.0, 0.0] }
-                }),
-                1,
-                0,
+                component(Some(
+                    json!({ "selfAttachment": "shank_axis", "target": er("f_mate", "face"), "kind": "concentric", "flipped": false }),
+                )),
+                vec![OffWire("f_mate")],
             ),
-            // DetachComponent: no mate, no identity — no typed slots at all.
             (
+                "placeComponent free: no slots",
+                "PlaceComponent",
+                component(None),
+                vec![],
+            ),
+            (
+                "detachComponent: no slots",
                 "DetachComponent",
-                json!({
-                    "source": { "kind": "generator", "generatorId": "iso4762", "generatorVersion": 1 },
-                    "placement": { "translate": [0.0, 0.0, 0.0] }
-                }),
-                0,
-                0,
+                json!({ "source": { "kind": "generator", "generatorId": "iso4762", "generatorVersion": 1 }, "placement": { "translate": [0.0, 0.0, 0.0] } }),
+                vec![],
             ),
         ];
 
-        for (op_type, params, expected_element_refs, expected_wire) in &cases {
-            let mut known: KnownOperation =
+        let mut mismatches = Vec::new();
+        let mut covered = std::collections::BTreeSet::new();
+        for (name, op_type, params, slots) in &cases {
+            let known: KnownOperation =
                 serde_json::from_value(json!({ "opType": op_type, "params": params }))
-                    .unwrap_or_else(|e| panic!("{op_type} fixture deserializes: {e}"));
-            assert_eq!(
-                known.element_refs_mut().len(),
-                *expected_element_refs,
-                "{op_type}: element_refs_mut slot count"
-            );
-            let operation = Operation::Known(known);
-            let inputs = operation.derive_inputs();
-            let wired = wire_op_inputs(&operation, &inputs);
-            let typed = wired
-                .as_array()
-                .expect("inputs[] is an array")
-                .iter()
-                .filter(|r| r.get("anchor").is_some())
-                .count();
-            assert_eq!(
-                typed, *expected_wire,
-                "{op_type}: wire inputs[] typed-ref count — got {wired}"
-            );
-        }
-
-        // The enum is covered exhaustively: a new variant fails to compile below
-        // until it is given a decision in `cases` above.
-        fn _covered(k: &KnownOperation) {
-            match k {
-                KnownOperation::Sketch(_)
-                | KnownOperation::Extrude(_)
-                | KnownOperation::Revolve(_)
-                | KnownOperation::Fillet(_)
-                | KnownOperation::Chamfer(_)
-                | KnownOperation::Shell(_)
-                | KnownOperation::Boolean(_)
-                | KnownOperation::LinearPattern(_)
-                | KnownOperation::CircularPattern(_)
-                | KnownOperation::FeaturePattern(_)
-                | KnownOperation::Loft(_)
-                | KnownOperation::Sweep(_)
-                | KnownOperation::MirrorBody(_)
-                | KnownOperation::ImportStep(_)
-                | KnownOperation::TransformBody(_)
-                | KnownOperation::Hole(_)
-                | KnownOperation::Gear(_)
-                | KnownOperation::OffsetFace(_)
-                | KnownOperation::PlaceComponent(_)
-                | KnownOperation::DetachComponent(_) => {}
-            }
+                    .unwrap_or_else(|e| panic!("{name}: fixture deserializes: {e}"));
+            covered.insert(variant_tag(&known));
+            mismatches.extend(slot_table_mismatches(name, op_type, params, slots));
         }
         assert_eq!(
-            cases.len(),
-            18,
-            "one fixture per operation with semantic element inputs"
+            covered.len(),
+            ALL_VARIANT_TAGS,
+            "every KnownOperation variant needs a fixture; covered {covered:?}"
+        );
+        assert!(
+            mismatches.is_empty(),
+            "ref slot tables disagree:\n  {}",
+            mismatches.join("\n  ")
         );
     }
 

@@ -4125,6 +4125,136 @@ fn offset_face_inputs_hydrate_faces_then_the_opposite_face() {
     assert!(element_ref_input(&plain, 2).is_none());
 }
 
+/// A face-placed Gear op on `face` of `body`, built from the wire JSON shape so
+/// the fixture carries exactly the SCHEMA §7.3 keys.
+fn gear_on_face(body: BodyId, face: &str, anchor: [f64; 3]) -> Operation {
+    serde_json::from_value(serde_json::json!({
+        "opType": "Gear",
+        "params": {
+            "recipe": "involuteExternal",
+            "placement": {
+                "face": {
+                    "primary": { "bodyId": body.to_string(), "elementId": face, "kind": "face" },
+                    "anchor": { "worldPoint": anchor }
+                },
+                "frame": null,
+                "point": anchor
+            },
+            "involuteExternal": {
+                "teeth": 20, "module": 2.0, "height": 5.0, "pressureAngleDeg": 20.0,
+                "shift": 0.0, "helixAngleDeg": 0.0, "doubleHelix": false,
+                "propertiesFromTool": false, "undercut": false, "backlash": 0.0,
+                "clearance": 0.25, "head": 0.0, "sampleCount": 20,
+                "axleHole": false, "offsetHole": false
+            }
+        }
+    }))
+    .expect("gear fixture deserializes")
+}
+
+/// A Gear's `placement.face` is the worker's `<opId>.input0` (`GearOp` resolves
+/// `inputs[0]`), so a refId-only `resolve_refs` for it must hydrate the STORED
+/// face, evidence included — and a whole-params re-pick (`UpdateOperationParams`,
+/// the Gear rebind route; there is no Gear `InputPath`) must move what that slot
+/// hydrates. Before the Gear arm, `element_ref_input` answered `None` here, so the
+/// lean request reached the ladder with no evidence while the planner lowered
+/// the full ref.
+#[tokio::test]
+async fn gear_placement_face_hydrates_and_rebinds_at_input0() {
+    let mut rt = runtime_with(Arc::new(FakeBackend::new()));
+    rt.apply(add_extrude(0x10, 25.0)).unwrap();
+    rt.run_regen(RegenRequest::ToEnd { from: 0 }, CancelToken::new())
+        .await;
+    let host = BodyId(Uuid::from_u128(0x10));
+    let rec = RecordId(Uuid::from_u128(0xF1A));
+    rt.apply(EditCommand::AddOperation {
+        record: OperationRecord::new(
+            rec,
+            0,
+            "Gear",
+            gear_on_face(host, "el_top", [1.0, 2.0, 25.0]),
+        ),
+        at_cursor: true,
+    })
+    .expect("add the face-placed gear");
+
+    let input0 = format!("{rec}.input0");
+    let hydrated = rt
+        .stored_input_ref(&input0)
+        .expect("gear face hydrates at input0");
+    let primary = hydrated.primary.expect("primary");
+    assert_eq!(primary.element.as_str(), "el_top");
+    assert_eq!(primary.body, host);
+    assert_eq!(
+        hydrated.anchor.map(|a| a.world_point),
+        Some(Vec3::new_unchecked(1.0, 2.0, 25.0)),
+        "the stored evidence rides the hydration, not just the id"
+    );
+    assert!(rt.stored_input_ref(&format!("{rec}.input1")).is_none());
+
+    rt.apply(EditCommand::UpdateOperationParams {
+        record: rec,
+        op: gear_on_face(host, "el_side", [12.5, 0.0, 10.0]),
+    })
+    .expect("re-pick the gear's placement face");
+    let rebound = rt
+        .stored_input_ref(&input0)
+        .expect("rebound face at input0");
+    assert_eq!(
+        rebound.primary.expect("primary").element.as_str(),
+        "el_side"
+    );
+}
+
+/// A face-hosted Sketch's `hostFace` is the worker's `<opId>.input0`
+/// (`SketchHostReseat` mints it off-wire, the `mate.target` rule). The finish-time
+/// stamp and the `UpdateSketchAttachment` re-pick (the Sketch rebind route) must
+/// both be what that slot hydrates. Before the Sketch arm, `element_ref_input`
+/// answered `None`, so the host-face repair item could not be hydrated.
+#[tokio::test]
+async fn sketch_host_face_hydrates_and_rebinds_at_input0() {
+    let mut rt = runtime_with(Arc::new(FakeBackend::new()));
+    rt.apply(add_extrude(0x10, 25.0)).unwrap();
+    rt.run_regen(RegenRequest::ToEnd { from: 0 }, CancelToken::new())
+        .await;
+    let host = BodyId(Uuid::from_u128(0x10));
+    let sid = SketchId(Uuid::from_u128(0x504));
+    let sketch = Sketch::new(sid, "OnFace", host_face_attachment(host, "el_top"));
+    let plane = sketch.plane;
+    rt.apply(EditCommand::AddSketch { sketch }).unwrap();
+    rt.finish_sketch(sid).await.expect("finishSketch");
+    let rec = rt
+        .projection()
+        .features
+        .iter()
+        .find(|f| f.op_type == "Sketch")
+        .and_then(|f| RecordId::from_str(&f.id).ok())
+        .expect("the minted Sketch record");
+
+    let input0 = format!("{rec}.input0");
+    let hydrated = rt
+        .stored_input_ref(&input0)
+        .expect("host face hydrates at input0");
+    let primary = hydrated.primary.expect("primary");
+    assert_eq!(primary.element.as_str(), "el_top");
+    assert_eq!(primary.body, host);
+    assert!(rt.stored_input_ref(&format!("{rec}.input1")).is_none());
+
+    rt.apply(EditCommand::UpdateSketchAttachment {
+        sketch: sid,
+        plane,
+        attachment: host_face_attachment(host, "el_side"),
+    })
+    .expect("re-pick the sketch's host face");
+    let rebound = rt
+        .stored_input_ref(&input0)
+        .expect("rebound host face at input0");
+    assert_eq!(
+        rebound.primary.expect("primary").element.as_str(),
+        "el_side"
+    );
+}
+
 #[tokio::test]
 async fn resolve_refs_hydrates_a_refid_only_request_from_the_stored_ref() {
     let mut rt = runtime_with(Arc::new(FakeBackend::new()));
