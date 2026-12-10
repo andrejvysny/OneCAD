@@ -192,7 +192,13 @@ void test_fillet_face_opening() {
         const std::string tag = "fillet face t=" + std::to_string(t);
         const Result r = shell(body, on_fillet, t);
         check_honest(tag, r);
-        if (r.outcome.status == ops::OpOutcome::Status::Ok) continue;
+        if (t <= 0.5) {
+            // The premise of keeping the advice: this opening shells when thin.
+            check(r.outcome.status == ops::OpOutcome::Status::Ok,
+                  tag + ": Ok (" + r.outcome.error_message + ")");
+            continue;
+        }
+        if (r.outcome.status == ops::OpOutcome::Status::Ok) continue;  // another kernel
         const std::string& m = r.outcome.error_message;
         check(has(m, "tangent") && !has(m, "not support"),
               tag + ": tangent fact, no unsupported claim (" + m + ")");

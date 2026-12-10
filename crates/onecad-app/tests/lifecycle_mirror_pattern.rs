@@ -603,7 +603,8 @@ fn assert_refused(report: &RegenReport, code: &str, message: &str) {
         );
     } else {
         // Validation refusals fail before any build: the only diagnostic is the
-        // §7.2 build-stage placeholder, with no publication reason or evidence.
+        // build-stage placeholder the plan executor attaches to a step failure
+        // that carries none (`fail_diagnostic`), with no reason or evidence.
         assert_eq!(code, "OP_FAILED", "unexpected refusal code under test");
         match failed.diagnostics.as_slice() {
             [d] => {
