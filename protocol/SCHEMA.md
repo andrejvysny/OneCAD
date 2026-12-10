@@ -6275,6 +6275,21 @@ STATE (see [§8](#8-error-taxonomy)).
   looked for it and could not pick it out confidently (see §7.3 `hostFace`). There
   is no repair COMMAND for any of the five reasons above, nor for those: the fix is
   to re-pick the host face (or move the sketch), and `uiLabel` says so.
+  Rust answers a `ResolveRefs` dry-run for a `Sketch` record's `<opId>.input0`
+  locally, by echoing such an item (`needsRepair`, its own `reason` and
+  `candidates[]`, `bodyId` the stored host face's body, omitted when the item has
+  no candidates) — never by forwarding the hydrated ref to the worker — while ALL
+  of these hold: the item was published by the step's last regen (not a
+  Rust-seeded gate, and no seeded gate stands at that `refId`); the step is still
+  `NeedsRepair`, i.e. no edit to it or to any earlier step has dirtied it since;
+  and the request carries no ref, or exactly the stored `hostFace`. The generic §10 ladder applies
+  neither the host gate above nor the post-resolution checks, so a forwarded
+  dry-run answers `autoBind` for a host the step refused as `ambiguous` or
+  `sketchSeatOffFace` (measured; `crates/onecad-app/tests/sketch_on_face.rs`).
+  The candidates are ordinals of the host body at `m−1`, which is the snapshot
+  the halt published. Otherwise the (hydrated) ref is forwarded as before: an
+  echo of a seeded gate would offer no candidates, and an echo for a changed ref
+  would pair one body's candidate ordinals with another body's `bodyId`.
   **Readers MUST tolerate an unknown `reason` token** rather than failing the
   payload; a Rust reader degrades an unrecognized token to an opaque `unknown` so an
   older release can still open a document written by a newer one.
@@ -6581,6 +6596,27 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-10 — §9 Sketch-step items: the `ResolveRefs` dry-run answers the
+  step's own verdict** (**text-only, no wire change, no fixture bump**). Rust now
+  answers a refId-only dry-run for a `Sketch` record's `<opId>.input0` locally
+  while a §9 item stands there, echoing that item instead of forwarding the
+  hydrated `hostFace` to the worker (the `PlaceComponent` mate-item precedent).
+  Before, the generic ladder answered `autoBind` where the step had refused the
+  host under its stricter gate (`score ≥ 0.85` AND `margin ≥ 0.10`, refusing
+  anchor-decided binds) as `ambiguous`, and `autoBind` with no candidates for the
+  op-built `sketch*` reasons ("nothing to choose from"). Both measured
+  against a real worker on dev OCCT (conda-forge 8.0.1 novtk, non-pinned), Linux
+  x86-64: a groove splitting the host cap into congruent twins
+  (`ambiguous`), and an upstream slide that moves the cap off the frozen anchor
+  (`sketchSeatOffFace`). The echo applies only to a worker-published item whose
+  step is still `NeedsRepair` and only when the request carries no ref or the
+  stored `hostFace`; a Rust-seeded gate at that slot (§7.3 `TransformBody` edit
+  safety, VF-B5b, VF-B6), a step dirtied by an edit since the publishing regen,
+  or a different requested ref is forwarded instead. A healthy host (no standing
+  item) still dry-runs through the hydrated ladder. No new `reason`, `code` or field; `protocolVersion`,
+  capabilities and the OCCT fingerprint are unchanged. Cross-track review
+  pending.
 
 - **2026-12-10 — §6 Hello `capabilities` example synced to the worker; Batch A
   worker refusals documented** (**text-only, no wire change, no fixture bump**).

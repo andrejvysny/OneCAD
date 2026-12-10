@@ -5928,6 +5928,10 @@ impl DocumentRuntime {
                 local.push((i, answer));
                 continue;
             }
+            if let Some(answer) = self.resolve_sketch_host_repair(snapshot, &r.ref_id, &r.element) {
+                local.push((i, answer));
+                continue;
+            }
             if element_ref_is_empty(&r.element) {
                 if let Some(stored) = self.stored_input_ref(&r.ref_id) {
                     r.element = stored;
@@ -6437,6 +6441,80 @@ impl DocumentRuntime {
             // The mate's TARGET body — the one the candidate TopoKeys are scoped
             // to — which is `PlaceComponent`'s only declared input body.
             body_id: self.operated_body(record),
+        })
+    }
+
+    /// Answers a STANDING SCHEMA §9 item at a `Sketch` record's host slot
+    /// (`<opId>.input0`) from the LAST regen's own published item, with no worker
+    /// traffic — the five op-built `sketch*` reasons and the ladder tokens alike,
+    /// as long as the item is the step's verdict on the ref being asked about.
+    ///
+    /// Forwarding is WRONG here, for the mate reason and one more. The generic
+    /// §7.5 ladder does not apply the `Sketch` step's stricter host gate (`score ≥
+    /// 0.85` AND `margin ≥ 0.10`, anchor-decided binds refused), so a host the step
+    /// refused as `ambiguous` can dry-run as `autoBind`; and for the op-built
+    /// reasons the ladder resolving cleanly is the item's own premise, so the
+    /// worker answers `autoBind` with no candidates — "nothing to choose from"
+    /// over a host that genuinely cannot seat the sketch. Both measured in
+    /// `tests/sketch_on_face.rs`. The item IS the step's verdict under the step's
+    /// own gates. Its candidates are ordinals of the host body at `m−1`, i.e. of
+    /// the head the halt left standing, and no sketch reason has a repair command
+    /// that promotes them anyway: the fix is a re-pick of the host face.
+    ///
+    /// `None` — forward the ladder question — when the echo would not be that
+    /// verdict on that ref:
+    /// - no worker-published item stands at `ref_id`, or its record is not a
+    ///   `Sketch` (a HEALTHY host still dry-runs through the hydrated ladder);
+    /// - a Rust-SEEDED gate stands there (§7.3 `TransformBody` edit safety, VF-B5b,
+    ///   VF-B6). A seed is policy with no candidates by construction, and a worker
+    ///   item beside it predates the edit the gate fences;
+    /// - the step is no longer `NeedsRepair` — an edit to it or to any earlier
+    ///   step has made it `Dirty`, so the item judged a host ref the record may no longer hold
+    ///   (`sync_seeded` keeps worker items across edits until the next regen);
+    /// - the request carries a ref other than the stored one: the caller asked a
+    ///   different question than the step answered.
+    fn resolve_sketch_host_repair(
+        &self,
+        snapshot: SnapshotId,
+        ref_id: &str,
+        requested: &ElementRef,
+    ) -> Option<RefResolution> {
+        let mut standing = self
+            .regen
+            .repair
+            .items()
+            .iter()
+            .filter(|item| item.ref_id == ref_id);
+        if standing.clone().any(|item| item.seeded) {
+            return None;
+        }
+        let item = standing.next()?;
+        let record = self.record_for_ref_id(ref_id)?;
+        let Operation::Known(KnownOperation::Sketch(params)) = &record.op else {
+            return None;
+        };
+        let step = self.regen.timeline.index_of(record.record_id)?;
+        if self.regen.timeline.state(step) != Some(&StepState::NeedsRepair) {
+            return None;
+        }
+        if !element_ref_is_empty(requested) && params.host_face.as_ref() != Some(requested) {
+            return None;
+        }
+        Some(RefResolution {
+            ref_id: ref_id.to_string(),
+            outcome: ResolveOutcome::NeedsRepair(item.clone()),
+            snapshot_id: snapshot,
+            revision: self.projection().revision,
+            // The stored host face's body — the pool the step enumerated its
+            // candidates from (a Sketch record declares no input body). An item
+            // with no candidates had no body to enumerate (§7.5: omit the echo),
+            // e.g. the host's producer was suppressed.
+            body_id: params
+                .host_face
+                .as_ref()
+                .and_then(|face| face.primary.as_ref())
+                .map(|primary| primary.body)
+                .filter(|_| !item.candidates.is_empty()),
         })
     }
 
