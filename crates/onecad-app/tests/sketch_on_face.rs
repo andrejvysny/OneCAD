@@ -2764,7 +2764,7 @@ async fn a_host_moved_off_its_seat_dry_runs_as_the_steps_own_item() {
     state_enter(state, sid).await;
     state_finish(state, sid).await;
     published(&state_regen(state).await, "healthy face-hosted sketch");
-    let (record, _) = stamped_host(state, sid).await;
+    let (record, stored) = stamped_host(state, sid).await;
 
     // UPSTREAM edit: the base rectangle slides 41 mm along its local u axis, so
     // the cap keeps its size, normal and plane but no longer covers the frozen
@@ -2797,6 +2797,10 @@ async fn a_host_moved_off_its_seat_dry_runs_as_the_steps_own_item() {
     assert_eq!(step_item(&report, &ref_id).reason, "sketchSeatOffFace");
 
     assert_dry_run_is_the_step_item(state, &ref_id, "sketchSeatOffFace", host).await;
+    // Asking about exactly the stored ref is the same question the step answered.
+    let (_, lean) = dry_run(state, &ref_id, lean_ref()).await;
+    let (_, full) = dry_run(state, &ref_id, stored).await;
+    assert_eq!(lean, full, "the stored ref dry-runs as the step's own item");
     wm.shutdown().await;
 }
 
@@ -2862,5 +2866,136 @@ async fn a_host_with_a_congruent_twin_dry_runs_ambiguous_like_the_step() {
     assert_eq!(step_item(&report, &ref_id).reason, "ambiguous");
 
     assert_dry_run_is_the_step_item(state, &ref_id, "ambiguous", host).await;
+    wm.shutdown().await;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// A standing Sketch-step item is the step's verdict on the host ref THE STEP
+// EVALUATED. Once that ref changes — the record re-pointed before the next regen,
+// or a caller asking about a different ref — the item is stale, and echoing it
+// would pair one body's candidate ordinals with another body (§7.5 `bodyId` is the
+// body the candidates were enumerated on).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SKETCH_TWIN: u128 = 0xF20;
+const EXTRUDE_TWIN: u128 = 0xF21;
+/// Local `u` of box B's footprint; the XY basis maps local `u` to world `y`, so
+/// B occupies world `y ∈ [TWIN_U, TWIN_U + BOX_W]` (box A: `y ∈ [0, BOX_W]`).
+const TWIN_U: f64 = 200.0;
+
+/// Box A (the host) and a congruent box B far along world `y`, A's cap projected.
+async fn two_boxes_with_projected_top_of_a(
+) -> (WorkerManager, AppState, SketchId, BodyId, SnapshotId) {
+    projected_fixture(top_face_pick, |rt| {
+        Box::pin(async move {
+            for record in box_records(SketchId(Uuid::from_u128(0xF)), 0.0) {
+                add_op(rt, record);
+            }
+            let twin = SketchId(Uuid::from_u128(0x2F));
+            add_op(
+                rt,
+                sketch_record(
+                    SKETCH_TWIN,
+                    &rect_sketch(twin, 0x6000, TWIN_U, 0.0, BOX_W, BOX_D),
+                ),
+            );
+            add_op(rt, extrude_record(EXTRUDE_TWIN, twin, BOX_H));
+            let report = regen_all(rt).await;
+            published(&report, "two boxes");
+            (SnapshotId(report.snapshot_id), body_of(EXTRUDE_A))
+        })
+    })
+    .await
+}
+
+/// Asserts a dry run answered on box B: `bodyId` names B and every candidate (or
+/// the bound element) lies inside B's world footprint, never on A.
+fn assert_answered_on_twin(answer: &RefResolution, what: &str) {
+    assert_eq!(
+        answer.body_id,
+        Some(body_of(EXTRUDE_TWIN)),
+        "{what}: the echo names the body the request points at"
+    );
+    if let ResolveOutcome::NeedsRepair(item) = &answer.outcome {
+        assert!(!item.seeded, "{what}: never a policy seed");
+        for c in &item.candidates {
+            assert!(
+                c.world_pos.y >= TWIN_U - 1e-6 && c.world_pos.y <= TWIN_U + BOX_W + 1e-6,
+                "{what}: candidate {:?} at {:?} is not on box B — a stale item \
+                 enumerated on box A, paired with B's bodyId",
+                c.topo_key,
+                c.world_pos
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_standing_host_item_is_not_echoed_for_a_changed_host_ref() {
+    if real_worker().is_none() {
+        eprintln!("skip: no worker binary (set ONECAD_WORKER_PATH)");
+        return;
+    }
+    let (wm, app_state, sid, _host, _snap) = two_boxes_with_projected_top_of_a().await;
+    let state = &app_state;
+    state_enter(state, sid).await;
+    state_finish(state, sid).await;
+    published(&state_regen(state).await, "healthy face-hosted sketch");
+    let (record, stored) = stamped_host(state, sid).await;
+
+    // Halt the Sketch step: slide box A 41 mm so its cap misses the frozen anchor.
+    {
+        let mut guard = state.runtime.lock().await;
+        guard
+            .as_mut()
+            .expect("runtime")
+            .apply(EditCommand::UpdateOperationParams {
+                record: RecordId(Uuid::from_u128(SKETCH_A)),
+                op: sketch_record(
+                    SKETCH_A,
+                    &rect_sketch(
+                        SketchId(Uuid::from_u128(0xF)),
+                        0x2000,
+                        41.0,
+                        0.0,
+                        BOX_W,
+                        BOX_D,
+                    ),
+                )
+                .op,
+            })
+            .expect("slide box A");
+    }
+    let report = state_regen(state).await;
+    let ref_id = format!("{record}.input0");
+    assert_eq!(step_item(&report, &ref_id).reason, "sketchSeatOffFace");
+
+    // (1) No edit, but the caller asks about a DIFFERENT ref (the host on B): that
+    // is a live question, not the stored ref the step evaluated.
+    let mut on_twin = stored.clone();
+    on_twin.primary.as_mut().expect("a primary").body = body_of(EXTRUDE_TWIN);
+    let (_, asked) = dry_run(state, &ref_id, on_twin.clone()).await;
+    assert_answered_on_twin(&asked, "explicit ref on B");
+
+    // (2) The record itself is re-pointed to B (accepted edit, no regen yet): the
+    // standing item judged the OLD host and must not answer for the new one.
+    let (_, mut params) = sketch_record_of(
+        &saved_document(state, &tempfile::tempdir().unwrap().path().join("R.onecad")).await,
+        sid,
+    );
+    params.host_face = Some(on_twin);
+    {
+        let mut guard = state.runtime.lock().await;
+        guard
+            .as_mut()
+            .expect("runtime")
+            .apply(EditCommand::UpdateOperationParams {
+                record,
+                op: Operation::Known(KnownOperation::Sketch(params)),
+            })
+            .expect("re-point the host face to box B");
+    }
+    let (_, lean) = dry_run(state, &ref_id, lean_ref()).await;
+    assert_answered_on_twin(&lean, "re-pointed record, refId only");
     wm.shutdown().await;
 }

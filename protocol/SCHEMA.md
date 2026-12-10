@@ -6275,17 +6275,21 @@ STATE (see [§8](#8-error-taxonomy)).
   looked for it and could not pick it out confidently (see §7.3 `hostFace`). There
   is no repair COMMAND for any of the five reasons above, nor for those: the fix is
   to re-pick the host face (or move the sketch), and `uiLabel` says so.
-  Rust answers a refId-only `ResolveRefs` dry-run for a `Sketch` record's
-  `<opId>.input0` while such an item STANDS from the last regen locally, by echoing
-  that item (`needsRepair`, its own `reason` and `candidates[]`, `bodyId` the
-  stored host face's body, omitted when the item has no candidates) — never by
-  forwarding the hydrated ref to the worker. The generic §10 ladder applies
+  Rust answers a `ResolveRefs` dry-run for a `Sketch` record's `<opId>.input0`
+  locally, by echoing such an item (`needsRepair`, its own `reason` and
+  `candidates[]`, `bodyId` the stored host face's body, omitted when the item has
+  no candidates) — never by forwarding the hydrated ref to the worker — while ALL
+  of these hold: the item was published by the step's last regen (not a
+  Rust-seeded gate, and no seeded gate stands at that `refId`); the step is still
+  `NeedsRepair`, i.e. no edit to it or to any earlier step has dirtied it since;
+  and the request carries no ref, or exactly the stored `hostFace`. The generic §10 ladder applies
   neither the host gate above nor the post-resolution checks, so a forwarded
   dry-run answers `autoBind` for a host the step refused as `ambiguous` or
   `sketchSeatOffFace` (measured; `crates/onecad-app/tests/sketch_on_face.rs`).
   The candidates are ordinals of the host body at `m−1`, which is the snapshot
-  the halt published. With no standing item the hydrated ref is forwarded as
-  before.
+  the halt published. Otherwise the (hydrated) ref is forwarded as before: an
+  echo of a seeded gate would offer no candidates, and an echo for a changed ref
+  would pair one body's candidate ordinals with another body's `bodyId`.
   **Readers MUST tolerate an unknown `reason` token** rather than failing the
   payload; a Rust reader degrades an unrecognized token to an opaque `unknown` so an
   older release can still open a document written by a newer one.
@@ -6605,8 +6609,12 @@ and back Invariant 5 and checkpoint drift detection.
   against a real worker on dev OCCT (conda-forge 8.0.1 novtk, non-pinned), Linux
   x86-64: a groove splitting the host cap into congruent twins
   (`ambiguous`), and an upstream slide that moves the cap off the frozen anchor
-  (`sketchSeatOffFace`). A healthy host (no standing item) still dry-runs through
-  the hydrated ladder. No new `reason`, `code` or field; `protocolVersion`,
+  (`sketchSeatOffFace`). The echo applies only to a worker-published item whose
+  step is still `NeedsRepair` and only when the request carries no ref or the
+  stored `hostFace`; a Rust-seeded gate at that slot (§7.3 `TransformBody` edit
+  safety, VF-B5b, VF-B6), a step dirtied by an edit since the publishing regen,
+  or a different requested ref is forwarded instead. A healthy host (no standing
+  item) still dry-runs through the hydrated ladder. No new `reason`, `code` or field; `protocolVersion`,
   capabilities and the OCCT fingerprint are unchanged. Cross-track review
   pending.
 

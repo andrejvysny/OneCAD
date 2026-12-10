@@ -57,7 +57,10 @@ use onecad_core::edit::EditCommand;
 use onecad_core::history::StepState;
 use onecad_core::ids::{BodyId, ConstraintId, ElementId, EntityId, RecordId, RegionId, SketchId};
 use onecad_core::math::{Vec2, Vec3};
-use onecad_core::regen::{CancelToken, GeometryEngine, Lod, ModelSnapshot, Outcome, RegenRequest};
+use onecad_core::regen::{
+    CancelToken, GeometryEngine, Lod, ModelSnapshot, Outcome, RegenRequest, ResolveOutcome,
+    ResolveRef, ResolveRequest,
+};
 use onecad_core::sketch::{
     Constraint, CurvePosition, Sketch, SketchAttachment, SketchEntity, WorldPlane,
 };
@@ -1256,6 +1259,47 @@ async fn editing_a_transform_gates_a_sketch_hosted_on_the_moved_face() {
         "publish ≤ m−1: only the moved box — the hosted body was NOT re-published \
          against the stale frame"
     );
+
+    // ── The repair panel's refId-only dry run of the GATED host ──────────────
+    // The gate is a Rust policy seed with no candidates by construction, so it
+    // must not be echoed as the answer: the dry run is a live ladder question
+    // about the stored host face, enumerated on the moved box.
+    let gate_ref = rt
+        .repair_items()
+        .iter()
+        .find(|i| i.seeded && i.step_index == 3)
+        .map(|i| i.ref_id.clone())
+        .expect("the sketch-step gate");
+    let head = rt.head_snapshot_id().expect("a published head");
+    let mut answers = rt
+        .resolve_refs(ResolveRequest {
+            snapshot_id: head,
+            refs: vec![ResolveRef {
+                ref_id: gate_ref.clone(),
+                element: ElementRef {
+                    import_source_identity: None,
+                    primary: None,
+                    intent: None,
+                    anchor: None,
+                    extra: Default::default(),
+                },
+            }],
+        })
+        .await
+        .expect("ResolveRefs dry run");
+    let answer = answers.remove(0);
+    assert_eq!(
+        answer.body_id,
+        Some(body),
+        "candidates enumerated on the stored host body"
+    );
+    if let ResolveOutcome::NeedsRepair(item) = &answer.outcome {
+        assert!(
+            !item.seeded && !item.candidates.is_empty(),
+            "the dry run echoed the candidate-less policy seed at {gate_ref} \
+             ('nothing to choose from'): {item:?}"
+        );
+    }
 
     // ── UNDO ⇒ the gate lifts and the hosted body comes back ─────────────────
     assert!(rt.undo().is_some(), "undo the transform edit");
