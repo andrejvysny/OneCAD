@@ -454,6 +454,37 @@ void test_fillet_rejects_angle_deg() {
                "fillet+angleDeg: body untouched");
 }
 
+// --- A3: an edge OCCT silently declines must refuse, never publish a subset. ---
+// `BRepFilletAPI_MakeChamfer::Add` accepts a cylinder's SEAM edge without error
+// and then simply leaves it out of every contour (probed on dev OCCT 8.0.1: the
+// seam and a fillet's tangent boundary are both declined). Before A3 the op
+// counted the call as "added", chamfered only the rim and published Ok — the
+// user asked for two edges and got one.
+void test_chamfer_declined_edge_refuses() {
+    const TopoDS_Shape cyl = BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape();
+    BodyStore bodies;
+    bodies.create("body_1", "op0", cyl);
+    em::ElementMapPartition part;
+    const TopoDS_Shape rim = edge_by_center(cyl, 0, 0, 10);
+    const TopoDS_Shape seam = edge_by_center(cyl, 5, 0, 5);
+    json op = {{"opType", "Chamfer"}, {"opId", "opcs"},
+               {"inputs", json::array({edge_input("body_1", "el_rim", rim, 5, 0, 10),
+                                       edge_input("body_1", "el_seam", seam, 5, 0, 5)})},
+               {"params", {{"mode", "Chamfer"}, {"radius", 1.0},
+                           {"edgeIds", json::array({"el_rim", "el_seam"})}}}};
+    Ctx c;
+    ops::OpContext ctx = c.make(bodies, part);
+    const ops::OpOutcome oc = ops::execute_chamfer(ctx, op, "opcs");
+    check(oc.status == ops::OpOutcome::Status::Failed && oc.error_code == "OP_FAILED",
+          "chamfer declined edge: recoverable OP_FAILED (got status " +
+              std::to_string(static_cast<int>(oc.status)) + " '" + oc.error_message + "')");
+    check(oc.error_message.find("did not accept") != std::string::npos,
+          "chamfer declined edge: names the declined edge (got '" + oc.error_message + "')");
+    check(oc.body_events.empty(), "chamfer declined edge: no lifecycle event");
+    check_near(onecad::session::shape_volume(bodies.get("body_1")->geom),
+               onecad::session::shape_volume(cyl), 1e-9, "chamfer declined edge: body untouched");
+}
+
 // --- distance2 below kMinValue ⇒ recoverable OP_FAILED (never a silent cut). ---
 void test_chamfer_distance2_too_small() {
     const TopoDS_Shape box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
@@ -787,6 +818,7 @@ int main() {
     test_chamfer_angle_refusals();
     test_fillet_rejects_angle_deg();
     test_chamfer_distance2_too_small();
+    test_chamfer_declined_edge_refuses();
     test_fillet_ignores_distance2();
     test_fillet_radius_too_small();
     test_fillet_authoring_resolution_boundary();

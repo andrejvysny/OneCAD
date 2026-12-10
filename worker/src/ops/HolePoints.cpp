@@ -33,7 +33,8 @@ constexpr double kPi = 3.14159265358979323846;
 bool read_xyz(const json& value, gp_Pnt& out) {
     if (!value.is_array() || value.size() != 3) return false;
     for (const json& c : value) {
-        if (!c.is_number()) return false;
+        // A3: a NaN/Inf coordinate is a malformed record, not an unprojectable point.
+        if (!c.is_number() || !std::isfinite(c.get<double>())) return false;
     }
     out = gp_Pnt(value[0].get<double>(), value[1].get<double>(), value[2].get<double>());
     return true;

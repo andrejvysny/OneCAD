@@ -5,7 +5,6 @@
 #include <functional>
 
 #include <BRep_Builder.hxx>
-#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <Standard_Failure.hxx>
 #include <TopoDS_Compound.hxx>
@@ -142,17 +141,22 @@ OpOutcome build_pattern(OpContext& ctx, const json& op, const std::string& op_id
                                                         std::to_string(i));
             }
             if (fuse_result) {
-                BRepAlgoAPI_Fuse fuse;
-                stage_boolean(fuse, result, xf.Shape());
-                fuse.Build();
-                if (!fuse.IsDone() || fuse.Shape().IsNull()) {
-                    return OpOutcome::fail("OP_FAILED", std::string(op_name) +
-                                                           " fuse failed at instance " +
-                                                           std::to_string(i));
+                // Checked (A4): a cancel tripped mid-fuse aborts the builder, and an
+                // invalid intermediate never feeds the next instance. Single-threaded,
+                // no occtOptions — exactly the former `stage_boolean` call sequence.
+                std::shared_ptr<BRepBuilderAPI_MakeShape> fuse;
+                const BooleanResult fused =
+                    checked_boolean(result, xf.Shape(), app::BooleanMode::Add,
+                                    /*parallel=*/false, json::object(), ctx.cancel, fuse);
+                if (fused.error_code == "CANCELLED") return OpOutcome::cancelled();
+                if (!fused.error_code.empty()) {
+                    return OpOutcome::fail(fused.error_code,
+                                           std::string(op_name) + " fuse failed at instance " +
+                                               std::to_string(i) + ": " + fused.error_message);
                 }
-                result = fuse.Shape();
+                result = fused.shape;
                 if (result_policy == PatternResultPolicy::V2) {
-                    ctx.partition.apply_history(source_id, result, fuse, out.delta,
+                    ctx.partition.apply_history(source_id, result, *fuse, out.delta,
                                                 &out.needs_repair);
                 }
             } else {

@@ -4,7 +4,6 @@
 #include <cmath>
 #include <string>
 
-#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <Standard_Failure.hxx>
 #include <TopoDS_Shape.hxx>
@@ -79,13 +78,18 @@ OpOutcome execute_mirror_body(OpContext& ctx, const json& op, const std::string&
         result = mirror.Shape();
 
         if (fuse_with_original) {
-            BRepAlgoAPI_Fuse fuse;
-            stage_boolean(fuse, source, result);
-            fuse.Build();
-            if (!fuse.IsDone() || fuse.Shape().IsNull()) {
-                return OpOutcome::fail("OP_FAILED", "MirrorBody fuse failed");
+            // Checked (A4): cancellable mid-fuse; single-threaded, no occtOptions —
+            // exactly the former `stage_boolean` call sequence.
+            std::shared_ptr<BRepBuilderAPI_MakeShape> fuse;
+            const BooleanResult fused =
+                checked_boolean(source, result, app::BooleanMode::Add, /*parallel=*/false,
+                                json::object(), ctx.cancel, fuse);
+            if (fused.error_code == "CANCELLED") return OpOutcome::cancelled();
+            if (!fused.error_code.empty()) {
+                return OpOutcome::fail(fused.error_code,
+                                       "MirrorBody fuse failed: " + fused.error_message);
             }
-            result = fuse.Shape();
+            result = fused.shape;
         }
     } catch (const Standard_Failure& f) {
         return OpOutcome::fail("OP_FAILED", std::string("MirrorBody raised: ") +

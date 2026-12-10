@@ -553,6 +553,12 @@ add_executable(test_feature_pattern test_feature_pattern.cpp)
 target_link_libraries(test_feature_pattern PRIVATE worker_core)
 add_test(NAME feature_pattern COMMAND test_feature_pattern)
 
+# A4: the auxiliary fuses of Pattern / Mirror / Hole / two-direction Extrude go
+# through `checked_boolean`; a cancel tripped mid-fuse must be honoured.
+add_executable(test_aux_fuse_cancel test_aux_fuse_cancel.cpp)
+target_link_libraries(test_aux_fuse_cancel PRIVATE worker_core)
+add_test(NAME aux_fuse_cancel COMMAND test_aux_fuse_cancel)
+
 # --- COMPONENT-LIBRARY WP-0.2: `PlaceComponent` numerics — the hardcoded M6
 #     SHCS generator's exact analytic volume, rigid-placement invariance, and
 #     the P0-scope refusals (non-generator source, empty generatorId).
