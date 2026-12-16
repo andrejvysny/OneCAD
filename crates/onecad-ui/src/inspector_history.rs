@@ -70,8 +70,10 @@ fn feature_row(
     }
     crate::input_repair_ui::button(app, ui, display, index, feature);
     crate::feature_card::history_editor(app, ui, &feature.id);
-    if let Some(message) = &feature.status_message {
+    if let Some(message) = crate::reason_text::feature_status(feature) {
         ui.colored_label(app.theme.traffic_close, message);
+    } else if let Some(message) = crate::reason_text::feature_advisory(feature) {
+        ui.colored_label(app.theme.warn, message);
     }
 }
 

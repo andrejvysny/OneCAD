@@ -102,8 +102,10 @@ fn feature_block(app: &App) -> Option<Block> {
         ("Type", feature.op_type.clone()),
         ("Value", feature.value_text.clone()),
     ];
-    if let Some(message) = &feature.status_message {
-        rows.push(("Status", message.clone()));
+    if let Some(message) = crate::reason_text::feature_status(feature) {
+        rows.push(("Status", message));
+    } else if let Some(message) = crate::reason_text::feature_advisory(feature) {
+        rows.push(("Advisory", message));
     }
     Some(Block {
         icon: crate::inspector_history::feature_icon(&feature.op_type),

@@ -1,0 +1,264 @@
+use super::*;
+use onecad_app::dto::{FailedStep, FeatureKind, FeatureStatus};
+use serde_json::json;
+
+fn diag(severity: Severity, code: &str, message: &str, evidence: Option<Value>) -> Diagnostic {
+    Diagnostic {
+        severity,
+        code: code.into(),
+        message: message.into(),
+        stage: Some("classify".into()),
+        reason_code: None,
+        evidence,
+    }
+}
+
+fn error(code: &str, evidence: Value) -> Diagnostic {
+    diag(Severity::Error, code, "kernel text", Some(evidence))
+}
+
+fn feature(status_message: Option<&str>, diagnostics: Vec<Diagnostic>) -> FeatureDto {
+    FeatureDto {
+        id: "f1".into(),
+        kind: FeatureKind::Extrude,
+        op_type: "Extrude".into(),
+        label: "Extrude".into(),
+        value_text: String::new(),
+        primary_value: None,
+        primary_value_kind: None,
+        primary_expr: None,
+        status: if status_message.is_some() {
+            FeatureStatus::Error
+        } else {
+            FeatureStatus::Ok
+        },
+        status_message: status_message.map(Into::into),
+        suppressed: false,
+        diagnostics,
+    }
+}
+
+fn shown(d: &Diagnostic) -> String {
+    let text = text(d).expect("presented code");
+    // The toast shows `summary`; a presented reason must survive it whole.
+    assert_eq!(crate::diagnostics::summary(&text), text);
+    text
+}
+
+#[test]
+fn revolve_near_axis_names_gap_and_resolution() {
+    let d = error(
+        "REVOLVE_PROFILE_NEAR_AXIS",
+        json!({ "revolve": { "minAxisDistance": 2.0e-5, "onAxisTolerance": 1.0e-7,
+                             "authoringResolution": 0.001 } }),
+    );
+    assert_eq!(
+        shown(&d),
+        "Revolve profile comes closer to the axis than 0.001 mm without touching it \
+         (closest 2.0e-5 mm). Move the profile onto the axis or at least 0.001 mm away."
+    );
+}
+
+#[test]
+fn extrude_wrong_side_names_leg_and_depth() {
+    let d = error(
+        "EXTRUDE_TWO_DIRECTION_LEG_WRONG_SIDE",
+        json!({ "extrude": { "leg": 2, "endCondition": "ToFace", "resolvedDistance": -20.0 } }),
+    );
+    assert_eq!(
+        shown(&d),
+        "Extrude direction 2 reaches its target on the other side, 20.000 mm behind the \
+         sketch plane. Choose a target on that direction's own side."
+    );
+}
+
+#[test]
+fn shell_construction_names_offset_error() {
+    let d = error(
+        "SHELL_CONSTRUCTION_FAILED",
+        json!({ "shell": { "offsetError": "UnknownError" } }),
+    );
+    assert_eq!(
+        shown(&d),
+        "Kernel could not build this shell (offset error UnknownError). A through hole \
+         crossing the opening can cause this; shell before cutting the hole."
+    );
+    // Longest `offset_error_name` in worker/src/ops/ShellOp.cpp still fits the toast.
+    for name in [
+        "BadNormalsOnGeometry",
+        "CannotFuseVertices",
+        "MixedConnectivity",
+    ] {
+        shown(&error(
+            "SHELL_CONSTRUCTION_FAILED",
+            json!({ "shell": { "offsetError": name } }),
+        ));
+    }
+}
+
+#[test]
+fn a_mapped_warning_never_replaces_an_unmapped_failure() {
+    let invalid = error("GEOMETRY_INVALID", json!({}));
+    let legacy = diag(
+        Severity::Warning,
+        "PROFILE_CURVES_POLYGONIZED",
+        "k",
+        Some(json!({ "entityIds": ["e1"] })),
+    );
+    let row = feature(
+        Some("Extrude failed"),
+        vec![invalid.clone(), legacy.clone()],
+    );
+    assert_eq!(feature_status(&row).as_deref(), Some("Extrude failed"));
+    let refused = onecad_app::error::ApiError::OpFailed {
+        message: "Extrude failed".into(),
+        diagnostics: vec![invalid, legacy],
+    };
+    assert_eq!(api_error(&refused), refused.to_string());
+}
+
+#[test]
+fn step_omission_keeps_worker_type_and_count() {
+    let d = diag(
+        Severity::Warning,
+        "STEP_GEOMETRY_OMITTED",
+        "transferred shape 0: omitted 1 open shell(s) and 2 free face(s); only solids are imported",
+        None,
+    );
+    assert_eq!(
+        shown(&d),
+        "STEP import kept only solids and skipped surface geometry: transferred shape 0: \
+         omitted 1 open shell(s) and 2 free face(s); only solids are imported"
+    );
+}
+
+#[test]
+fn polygonized_profile_counts_curves_and_offers_repick() {
+    let d = diag(
+        Severity::Warning,
+        "PROFILE_CURVES_POLYGONIZED",
+        "kernel text",
+        Some(json!({ "entityIds": ["e1", "e2"] })),
+    );
+    assert_eq!(
+        shown(&d),
+        "This legacy profile approximates 2 curved edge(s) with straight segments. \
+         Edit the feature and re-pick the region to build exact curves."
+    );
+}
+
+#[test]
+fn missing_evidence_still_presents_without_numbers() {
+    let near = text(&diag(
+        Severity::Error,
+        "REVOLVE_PROFILE_NEAR_AXIS",
+        "k",
+        None,
+    ))
+    .unwrap();
+    assert!(
+        near.contains("than 0.001 mm without touching it."),
+        "{near}"
+    );
+    let side = error(
+        "EXTRUDE_TWO_DIRECTION_LEG_WRONG_SIDE",
+        json!({ "extrude": "bad" }),
+    );
+    assert!(
+        shown(&side).starts_with("One extrude direction reaches its target on the other side.")
+    );
+    let shell = text(&diag(
+        Severity::Error,
+        "SHELL_CONSTRUCTION_FAILED",
+        "k",
+        None,
+    ))
+    .unwrap();
+    assert!(shell.starts_with("Kernel could not build this shell. "));
+    let curves = text(&diag(
+        Severity::Warning,
+        "PROFILE_CURVES_POLYGONIZED",
+        "k",
+        None,
+    ))
+    .unwrap();
+    assert!(curves.contains("approximates curved edges"));
+}
+
+#[test]
+fn unknown_codes_keep_the_generic_worker_message() {
+    let unknown = error("SOME_FUTURE_CODE", json!({}));
+    assert!(text(&unknown).is_none());
+    let row = feature(Some("Shell operation failed"), vec![unknown.clone()]);
+    assert_eq!(
+        feature_status(&row).as_deref(),
+        Some("Shell operation failed")
+    );
+    assert!(feature_advisory(&feature(None, vec![unknown])).is_none());
+}
+
+#[test]
+fn failed_step_and_feature_rows_read_the_presented_reason() {
+    let shell = error(
+        "SHELL_CONSTRUCTION_FAILED",
+        json!({ "shell": { "offsetError": "C0Geometry" } }),
+    );
+    let mut completion = RegenFinished {
+        runtime_session: "s".into(),
+        revision: 2,
+        source_revision: 1,
+        outcome: "published".into(),
+        message: None,
+        worker_unavailable: false,
+        diagnostics: vec![],
+        failed_steps: vec![
+            FailedStep {
+                record_id: "a".into(),
+                message: "Shell operation failed".into(),
+                diagnostics: vec![shell.clone()],
+            },
+            FailedStep {
+                record_id: "b".into(),
+                message: "opaque".into(),
+                diagnostics: vec![error("OTHER", json!({}))],
+            },
+        ],
+        affected_bodies: Default::default(),
+        repair_steps: vec![],
+    };
+    present(&mut completion);
+    assert_eq!(completion.failed_steps[0].message, text(&shell).unwrap());
+    assert_eq!(completion.failed_steps[1].message, "opaque");
+    let row = feature(Some("Shell operation failed"), vec![shell.clone()]);
+    assert_eq!(feature_status(&row), text(&shell));
+    let warning = diag(
+        Severity::Warning,
+        "PROFILE_CURVES_POLYGONIZED",
+        "k",
+        Some(json!({ "entityIds": ["e1"] })),
+    );
+    let built = feature(None, vec![warning.clone()]);
+    assert_eq!(feature_status(&built), None);
+    assert_eq!(feature_advisory(&built), text(&warning));
+}
+
+#[test]
+fn refused_preview_reads_the_presented_reason() {
+    use onecad_app::error::ApiError;
+    let near = error(
+        "REVOLVE_PROFILE_NEAR_AXIS",
+        json!({ "revolve": { "minAxisDistance": 2.0e-5, "authoringResolution": 0.001 } }),
+    );
+    let refused = ApiError::OpFailed {
+        message: "Revolve profile comes closer to its axis".into(),
+        diagnostics: vec![near.clone()],
+    };
+    assert_eq!(api_error(&refused), text(&near).unwrap());
+    let opaque = ApiError::OpFailed {
+        message: "kernel said no".into(),
+        diagnostics: vec![error("OTHER", json!({}))],
+    };
+    assert_eq!(api_error(&opaque), opaque.to_string());
+    let other = ApiError::InvalidCommand("bad".into());
+    assert_eq!(api_error(&other), other.to_string());
+}

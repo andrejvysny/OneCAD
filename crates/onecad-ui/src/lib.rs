@@ -87,6 +87,7 @@ mod profiles;
 mod projection_budget;
 mod provisional;
 mod qa;
+mod reason_text;
 mod record_budget;
 mod recovery_flush;
 mod render_receipt;

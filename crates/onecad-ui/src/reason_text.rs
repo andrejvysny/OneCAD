@@ -1,0 +1,130 @@
+//! User-facing text for named kernel reason codes (SCHEMA §7.3/§7.8). A code
+//! without an entry yields `None`, so callers keep the generic worker message.
+//! Each text is one line without `{`/`[`, which `diagnostics::summary` cuts at.
+use onecad_app::dto::{FeatureDto, RegenFinished};
+use onecad_core::regen::{Diagnostic, Severity};
+use serde_json::Value;
+
+/// Text for one diagnostic whose code has a presentation, from its real evidence.
+pub(crate) fn text(diagnostic: &Diagnostic) -> Option<String> {
+    let evidence = diagnostic.evidence.as_ref();
+    let field = |group: &str, key: &str| evidence?.get(group)?.get(key).cloned();
+    match diagnostic.code.as_str() {
+        "REVOLVE_PROFILE_NEAR_AXIS" => Some(revolve_near_axis(
+            field("revolve", "minAxisDistance").as_ref(),
+            field("revolve", "authoringResolution").as_ref(),
+        )),
+        "EXTRUDE_TWO_DIRECTION_LEG_WRONG_SIDE" => Some(wrong_side(
+            field("extrude", "leg").as_ref(),
+            field("extrude", "resolvedDistance").as_ref(),
+        )),
+        "SHELL_CONSTRUCTION_FAILED" => Some(shell(field("shell", "offsetError").as_ref())),
+        "STEP_GEOMETRY_OMITTED" => Some(format!(
+            "STEP import kept only solids and skipped surface geometry: {}",
+            diagnostic.message
+        )),
+        "PROFILE_CURVES_POLYGONIZED" => Some(polygonized(evidence)),
+        _ => None,
+    }
+}
+
+/// The first presented ERROR among `diagnostics`; a warning never explains a failure.
+pub(crate) fn first_error(diagnostics: &[Diagnostic]) -> Option<String> {
+    diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .find_map(text)
+}
+
+/// A refused preview's presented reason, else the error's own text.
+pub(crate) fn api_error(error: &onecad_app::error::ApiError) -> String {
+    match error {
+        onecad_app::error::ApiError::OpFailed { diagnostics, .. } => {
+            first_error(diagnostics).unwrap_or_else(|| error.to_string())
+        }
+        _ => error.to_string(),
+    }
+}
+
+/// Replaces each failed step's message with its presented reason, so the status
+/// line, the commit outcome and the failure toast all read the same text.
+pub(crate) fn present(completion: &mut RegenFinished) {
+    for step in &mut completion.failed_steps {
+        if let Some(message) = first_error(&step.diagnostics) {
+            step.message = message;
+        }
+    }
+}
+
+/// Status of an errored feature: its presented reason, else the stored message.
+pub(crate) fn feature_status(feature: &FeatureDto) -> Option<String> {
+    let message = feature.status_message.as_ref()?;
+    Some(first_error(&feature.diagnostics).unwrap_or_else(|| message.clone()))
+}
+
+/// Advisory for a feature that built with a presented warning (no error status).
+pub(crate) fn feature_advisory(feature: &FeatureDto) -> Option<String> {
+    if feature.status_message.is_some() {
+        return None;
+    }
+    feature
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .find_map(text)
+}
+
+fn revolve_near_axis(distance: Option<&Value>, resolution: Option<&Value>) -> String {
+    let resolution = resolution.and_then(Value::as_f64).unwrap_or(1.0e-3);
+    let gap = distance
+        .and_then(Value::as_f64)
+        .map(|d| format!(" (closest {d:.1e} mm)"))
+        .unwrap_or_default();
+    format!(
+        "Revolve profile comes closer to the axis than {resolution} mm without touching it{gap}. \
+         Move the profile onto the axis or at least {resolution} mm away."
+    )
+}
+
+fn wrong_side(leg: Option<&Value>, resolved: Option<&Value>) -> String {
+    let leg = leg.and_then(Value::as_u64).map_or_else(
+        || "One extrude direction".into(),
+        |n| format!("Extrude direction {n}"),
+    );
+    let depth = resolved
+        .and_then(Value::as_f64)
+        .map(|d| format!(", {:.3} mm behind the sketch plane", d.abs()))
+        .unwrap_or_default();
+    format!(
+        "{leg} reaches its target on the other side{depth}. \
+         Choose a target on that direction's own side."
+    )
+}
+
+fn shell(offset_error: Option<&Value>) -> String {
+    let cause = offset_error
+        .and_then(Value::as_str)
+        .map(|e| format!(" (offset error {e})"))
+        .unwrap_or_default();
+    format!(
+        "Kernel could not build this shell{cause}. A through hole crossing the opening \
+         can cause this; shell before cutting the hole."
+    )
+}
+
+fn polygonized(evidence: Option<&Value>) -> String {
+    let count = evidence
+        .and_then(|e| e.get("entityIds"))
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .filter(|n| *n > 0);
+    let curves = count.map_or_else(|| "curved edges".into(), |n| format!("{n} curved edge(s)"));
+    format!(
+        "This legacy profile approximates {curves} with straight segments. \
+         Edit the feature and re-pick the region to build exact curves."
+    )
+}
+
+#[cfg(test)]
+#[path = "reason_text_tests.rs"]
+mod tests;

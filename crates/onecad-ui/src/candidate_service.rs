@@ -302,7 +302,7 @@ async fn preview(
         Lod::Coarse,
     )
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::reason_text::api_error(&e))?;
     drop(_kernel);
     if api::preview_context(&backend.state)
         .await

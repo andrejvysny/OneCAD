@@ -712,7 +712,10 @@ impl App {
                 }
                 match result {
                     Ok(outcome) => {
-                        let completion = outcome.completion;
+                        let mut completion = outcome.completion;
+                        if let Some(completion) = completion.as_mut() {
+                            crate::reason_text::present(completion);
+                        }
                         let target = tag.as_ref().map(|tag| tag.record_id.to_string());
                         if let (Some(tag), Some(completion)) = (tag, completion.as_ref()) {
                             self.dispatch(Action::RegenFinished {
