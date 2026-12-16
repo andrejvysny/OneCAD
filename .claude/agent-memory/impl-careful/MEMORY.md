@@ -4,7 +4,7 @@
 - [Edge-op authoring seams](edge-op-authoring-seams.md) — the four seams a fillet/chamfer param must cross, core-serde vs OCW1, re-edit is a whole-op replace
 - [Rust lane gotchas](repo_rust_lane_gotchas.md) — params/RepairItem field fan-out, RepairReason's hand-written Deserialize, the stale `count == 22` variant list, GProp normals
 - [Fillet acceptance gate](fillet-acceptance-gate.md) — 1e-9 section/tangency gate refuses walked blends by ~1e6x; analytic blends measure 1e-16; how to probe it
-- [Supervisor + stub lanes](repo_supervisor_and_stub_lanes.md) — SupervisorConfig/WorkerHead fan-out, GeometryEngine default+forward rule, no tokio `rt` in core, stub's three threads
+- [Supervisor + stub lanes](repo_supervisor_and_stub_lanes.md) — SupervisorConfig/WorkerHead fan-out, forward rule, stub threads, 3 Ready enqueuers, gated-host barrier, sticky LastError
 - [Native menu lane](native-menu-lane.md) — muda's main-thread panic kills a build() test, predefined items steal OS chords, the duplicate-client emit trap, noRegenWhen
 - [Regen provenance in tests](regen-provenance-in-tests.md) — RevertToEnd vs ToEnd{from} in real-worker tests; v6 blanket-refuses anchor-only refs downstream of editedFrom
 - [iOS Xcode lane](ios-xcode-lane.md) — nm --no-llvm-bc, debug-dylib binding, testplan IDs, stub override, delayed picker presentation, press bubbling

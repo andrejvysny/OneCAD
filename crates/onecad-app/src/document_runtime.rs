@@ -851,6 +851,9 @@ pub struct DocumentRuntime {
     /// Set by `finish_regen` when a superseded job left geometry owed with no
     /// successor on the way. See [`take_stranded_regen`](Self::take_stranded_regen).
     stranded_regen: bool,
+    /// Geometry a regen could not build because no worker was connected, and the
+    /// Ready that replays it (ONECAD-536). See [`owed_geometry`].
+    owed_geometry: owed_geometry::OwedGeometry,
     /// The document's import source blobs, keyed by content hash — the carrier
     /// [`ContainerWriter::save_with_imports`] persists (only the digests a live
     /// `ImportStep` record references are actually written; see
@@ -1174,6 +1177,7 @@ impl DocumentRuntime {
             unaccepted_edit: None,
             regen_requested_at: 0,
             stranded_regen: false,
+            owed_geometry: Default::default(),
             imports: ImportBlobs::new(),
             library_archives: Default::default(),
             archive_budget: Default::default(),
@@ -1306,6 +1310,8 @@ impl DocumentRuntime {
     pub fn on_worker_restart(&mut self, epoch: WorkerEpoch) {
         self.fencing.set_epoch(epoch.0);
         self.dirty = true;
+        // The hook's from-0 replay covers whatever a worker-less regen owed.
+        self.owed_geometry.note_restart();
     }
 
     /// Re-reads the engine's live epoch into the fencing cell.
@@ -2212,6 +2218,20 @@ impl DocumentRuntime {
     /// lock-free on the copy. `None` for an empty plan. Enforces D1 body-id
     /// adoption via [`AdoptingEngine`].
     pub fn begin_regen(&mut self, request: RegenRequest) -> Option<PreparedRegen> {
+        let revision = self.fencing.revision().0;
+        let preview = matches!(request, RegenRequest::ToStep(_));
+        let mut prepared = self.prepare_regen(request);
+        if prepared.is_none() && !preview && self.owed_geometry.replays_deferred_debt() {
+            prepared = self.prepare_regen(RegenRequest::RevertToEnd { from: 0 });
+        }
+        self.owed_geometry
+            .note_begin(revision, prepared.is_some() && !preview);
+        prepared
+    }
+
+    /// The body of [`begin_regen`](Self::begin_regen), before the owed-geometry
+    /// bookkeeping (ONECAD-536) records what the prepared job now covers.
+    fn prepare_regen(&mut self, request: RegenRequest) -> Option<PreparedRegen> {
         // ONECAD-369: commit preempts preview — a publishing regen must never
         // queue behind a full edit-preview replay on the kernel lane.
         self.cancel_edit_preview();
@@ -2623,6 +2643,21 @@ impl DocumentRuntime {
     /// `Superseded` path: the fencing tuple is per-document, so it cannot rule out a
     /// job that outlived a runtime-slot swap (VF-B2).
     pub fn finish_regen(&mut self, driven: DrivenRegen) -> RegenReport {
+        let same_instance = driven.instance == self.instance;
+        let report = self.settle_regen(driven);
+        if same_instance {
+            self.owed_geometry.note_finish(
+                report.source_revision,
+                &report.outcome,
+                report.worker_unavailable(),
+            );
+        }
+        report
+    }
+
+    /// The body of [`finish_regen`](Self::finish_regen), before the owed-geometry
+    /// bookkeeping (ONECAD-536) records how the job ended.
+    fn settle_regen(&mut self, driven: DrivenRegen) -> RegenReport {
         let DrivenRegen {
             outcome,
             mut scratch,
@@ -8102,6 +8137,7 @@ mod face_entry;
 mod gestures;
 mod import_identity;
 pub mod joint_execution;
+mod owed_geometry;
 mod parameter_repair;
 mod quarantined_elements;
 mod staged_elements;

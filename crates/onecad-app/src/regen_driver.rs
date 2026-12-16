@@ -86,6 +86,7 @@ pub fn regen_driver_with_started(
         let autosave_tick = autosave_tick.clone();
         Box::pin(async move {
             let mut retry: Option<StrandedRetry> = None;
+            let mut ready_retried = false;
             let (report, cancel) = loop {
                 // Phase 1 (locked): compile the plan + clone the scratch session. An EMPTY
                 // plan (a no-op-producing request — a rolled-back append, an already-current
@@ -150,24 +151,46 @@ pub fn regen_driver_with_started(
                 }
                 // Phase 3 (locked): commit iff still current, then emit events.
                 let attempts = retry.as_ref().map_or(0, |retry| retry.attempts);
-                let (report, projection, stranded) = {
+                let (report, projection, stranded, ready_retry) = {
                     let mut guard = runtime.lock().await;
                     let Some(rt) = guard.as_mut() else {
                         return Outcome::NoOp; // document closed during the worker IO.
                     };
                     let mut report = rt.finish_regen(driven);
                     let stranded = rt.take_stranded_regen();
-                    // A re-prepared attempt that the scheduler then cancelled was
-                    // overtaken by a newer request. That request owns the
-                    // terminal; a `cancelled` here would settle its awaiter early
-                    // and could roll back the very feature it is waiting on.
-                    if attempts > 0 && matches!(report.outcome, Outcome::Cancelled) {
+                    let ready_retry = rt.take_ready_retry();
+                    // A re-prepared attempt (stranded or ready retry) that the
+                    // scheduler then cancelled was overtaken by a newer request.
+                    // That request owns the terminal; a `cancelled` here would
+                    // settle its awaiter early and could roll back the very
+                    // feature it is waiting on.
+                    if (attempts > 0 || ready_retried)
+                        && matches!(report.outcome, Outcome::Cancelled)
+                    {
                         report.outcome = Outcome::Superseded;
                     }
                     let projection = rt.projection();
-                    (report, projection, stranded)
+                    (report, projection, stranded, ready_retry)
                 };
                 emit(&report, &projection);
+                // ONECAD-536: the worker became Ready while this plan was failing
+                // `NotConnected`, and its ready hook found nothing owed yet. No
+                // later Ready will replay it, so re-prepare now — once: a second
+                // `NotConnected` means the worker died again, and the restart hook
+                // owns that replay. Its own flag bounds it, so it never spends
+                // one of the stranded retries.
+                if ready_retry && !ready_retried && !cancel.is_cancelled() {
+                    tracing::info!(
+                        target: "onecad_lib::regen",
+                        "worker became ready during a not-connected regen; re-preparing it"
+                    );
+                    ready_retried = true;
+                    retry = Some(StrandedRetry {
+                        runtime_session,
+                        attempts,
+                    });
+                    continue;
+                }
                 if stranded && owes_stranded_retry(&report, &cancel, attempts) {
                     tracing::info!(
                         target: "onecad_lib::regen",

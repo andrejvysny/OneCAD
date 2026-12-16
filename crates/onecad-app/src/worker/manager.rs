@@ -109,6 +109,12 @@ pub enum WorkerLifecycle {
 /// restart + replay). Default is a no-op (tests / headless).
 pub type RestartHook = Arc<dyn Fn(WorkerEpoch) + Send + Sync>;
 
+/// The ready hook: called with the epoch of every Ready transition the restart
+/// hook does NOT cover (the manager's first connection, including one reached
+/// after failed starts), so the app can replay geometry a regen owed while no
+/// worker was connected. Exactly one of the two hooks fires per Ready.
+pub type ReadyHook = Arc<dyn Fn(WorkerEpoch) + Send + Sync>;
+
 /// Tunable supervision policy (production defaults; tests inject fast values).
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
@@ -208,6 +214,7 @@ struct Shared {
     poison: Mutex<Poison>,
     lifecycle: broadcast::Sender<WorkerLifecycle>,
     restart_hook: RwLock<Option<RestartHook>>,
+    ready_hook: RwLock<Option<ReadyHook>>,
     /// The ONE cancellation signal (see [`WorkerManager::retire`]). Latched once,
     /// never cleared; read by every supervisor state so a retired manager can never
     /// reconnect, restart, or bump its epoch.
@@ -712,6 +719,7 @@ impl WorkerManager {
             poison: Mutex::new(Poison::default()),
             lifecycle,
             restart_hook: RwLock::new(None),
+            ready_hook: RwLock::new(None),
             retired: AtomicBool::new(false),
             retire_signal: Notify::new(),
             torn_down: AtomicBool::new(false),
@@ -770,10 +778,20 @@ impl WorkerManager {
         *self.shared.restart_hook.write().unwrap() = Some(hook);
     }
 
+    /// Sets the ready hook (owed-geometry replay). Replaces any prior hook.
+    pub fn set_ready_hook(&self, hook: ReadyHook) {
+        *self.shared.ready_hook.write().unwrap() = Some(hook);
+    }
+
     // Only the sidecar slot tests (state.rs) drive it.
     #[cfg(all(test, feature = "sidecar"))]
     pub(crate) fn invoke_restart_hook(&self, epoch: WorkerEpoch) {
         fire_restart_hook(&self.shared, epoch);
+    }
+
+    #[cfg(all(test, feature = "sidecar"))]
+    pub(crate) fn invoke_ready_hook(&self, epoch: WorkerEpoch) {
+        fire_ready_hook(&self.shared, epoch);
     }
 
     /// Awaits [`WorkerState::Ready`] up to `timeout`; `false` on
@@ -1196,14 +1214,18 @@ async fn supervise_loop(shared: &Shared) {
                     instance.terminate(RETIRE_GRACE).await;
                     return;
                 }
+                let ready_epoch = shared.connection.read().unwrap().epoch;
                 shared.emit(WorkerLifecycle::Ready {
-                    epoch: shared.connection.read().unwrap().epoch,
+                    epoch: ready_epoch,
                     fingerprint: client.hello().occt.fingerprint.clone(),
                 });
                 // Fire the deferred restart hook now that the worker is Ready + the
-                // connection is live (F6).
-                if let Some(epoch) = pending_restart_epoch.take() {
-                    fire_restart_hook(shared, WorkerEpoch(epoch));
+                // connection is live (F6). A Ready no death preceded fires the ready
+                // hook instead: exactly one hook per Ready, so their replays never
+                // double up (ONECAD-536).
+                match pending_restart_epoch.take() {
+                    Some(epoch) => fire_restart_hook(shared, WorkerEpoch(epoch)),
+                    None => fire_ready_hook(shared, WorkerEpoch(ready_epoch)),
                 }
                 let ready_at = tokio::time::Instant::now();
 
@@ -1338,6 +1360,13 @@ fn first_delay(shared: &Shared) -> Duration {
 
 fn fire_restart_hook(shared: &Shared, epoch: WorkerEpoch) {
     let hook = shared.restart_hook.read().unwrap().clone();
+    if let Some(hook) = hook {
+        hook(epoch);
+    }
+}
+
+fn fire_ready_hook(shared: &Shared, epoch: WorkerEpoch) {
+    let hook = shared.ready_hook.read().unwrap().clone();
     if let Some(hook) = hook {
         hook(epoch);
     }
@@ -3475,6 +3504,7 @@ mod poison_tests {
             poison: Mutex::new(Poison::default()),
             lifecycle,
             restart_hook: RwLock::new(None),
+            ready_hook: RwLock::new(None),
             retired: AtomicBool::new(false),
             retire_signal: Notify::new(),
             torn_down: AtomicBool::new(false),

@@ -880,6 +880,59 @@ async fn restart_hook_fires_on_ready_not_at_death() {
     );
 }
 
+/// ONECAD-536: every Ready fires exactly ONE hook — the ready hook for the
+/// manager's first life, the restart hook for every life after a death — so the
+/// owed-geometry replay and the restart replay can never both be enqueued.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_ready_fires_one_hook_and_only_the_first_is_the_ready_hook() {
+    let Some(bin) = stub_binary() else {
+        return;
+    };
+    let wm = WorkerManager::spawn(fast_config(
+        bin,
+        vec![("ONECAD_STUB_EXIT_AFTER_HELLO".into(), "1".into())],
+    ));
+    // Subscribed and hooked before the stub process can have spawned, so the
+    // first life's Ready is observed by both.
+    let mut lifecycle = wm.subscribe();
+    let ready = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let restart = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (r, s) = (ready.clone(), restart.clone());
+    wm.set_ready_hook(Arc::new(move |_epoch| {
+        r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+    wm.set_restart_hook(Arc::new(move |_epoch| {
+        s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
+
+    for _ in 0..200 {
+        if wm.state() == WorkerState::Failed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(wm.state(), WorkerState::Failed, "the flap budget ran out");
+    // Both hooks fire synchronously right after their Ready is emitted, so by
+    // Failed every Ready has fired its hook.
+    let mut readies = 0;
+    while let Ok(event) = lifecycle.try_recv() {
+        if matches!(event, WorkerLifecycle::Ready { .. }) {
+            readies += 1;
+        }
+    }
+    let (ready, restart) = (
+        ready.load(std::sync::atomic::Ordering::SeqCst),
+        restart.load(std::sync::atomic::Ordering::SeqCst),
+    );
+    assert!(readies >= 2, "the stub connected more than once: {readies}");
+    assert_eq!(ready, 1, "only the first Ready is not a restart");
+    assert_eq!(
+        ready + restart,
+        readies,
+        "exactly one hook per Ready ({ready} ready + {restart} restart)"
+    );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // F5: a gapped / overlapping chunk stream is rejected (StreamAcc gap-detection),
 // never silently zero-filled.

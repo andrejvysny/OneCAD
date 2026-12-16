@@ -1,6 +1,6 @@
 ---
 name: repo-supervisor-and-stub-lanes
-description: Fan-out and gotchas when touching SupervisorConfig, the GeometryEngine trait, the export seam, or the onecad-worker-stub lanes
+description: Fan-out and gotchas when touching SupervisorConfig, the GeometryEngine trait, the export seam, the onecad-worker-stub lanes, or Ready-time replay hooks
 metadata:
   type: project
 ---
@@ -54,3 +54,25 @@ Related mechanics:
   `wait_ready(2 s)`) under full-workspace parallelism, while both passed in
   isolation. Keep a liveness drill's duration a small multiple of the budget it is
   proving.
+
+Ready-hook lane (ONECAD-536, 2026-12-16):
+
+- `Shared` (manager.rs) has TWO struct literals: `spawn_with_host` and `poison_tests::shared()`.
+- Each Ready fires exactly ONE of `restart_hook` (a death preceded) / `ready_hook` (first life);
+  a THIRD Ready-triggered enqueuer is `api::schedule_initial_regen`'s gate (`wait_ready`, 8 s).
+  Any new Ready-time replay must de-dup against all three under the runtime lock, or a second
+  request cancels the first and the `cancelled` terminal at the commit's revision makes
+  onecad-ui `should_rollback` roll the fresh feature back.
+- Scheduler status after a FAILED job is sticky `LastError`, not `Idle`: a "drained" wait must
+  accept both.
+- Deterministic readiness barrier: an in-crate `WorkerHost` wrapping `SidecarHost` whose `launch`
+  awaits a `Semaphore` permit, plus a `WorkerInstance` wrapper whose `exited()` also returns on a
+  `Notify` (a death on demand). See `src/state_ready_replay_tests.rs`; `SidecarHost` reaches it via a
+  `#[cfg(all(test, feature = "sidecar"))] pub(crate) use` in worker/mod.rs (module stays private).
+- Commit paths call `sched.handle()` AFTER releasing the runtime lock, so any Ready-time enqueuer can
+  land between an edit's accept and its request: stand down while `regen_requested_at > begun_at`
+  (owed_geometry.rs; the hook and, while owed, the 8 s gate). The restart hook still has it (not fixed).
+- A hook's "done" signal must be monotonic (a counter): a flag the replay's own `begin_regen`
+  resets races the observer.
+- `rtk` condenses `cargo test` output (it hid panics/counts once): use `rtk bypass cargo test …`
+  when quoting results.

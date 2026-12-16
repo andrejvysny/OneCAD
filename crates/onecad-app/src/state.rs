@@ -996,8 +996,10 @@ fn retire_slot(slot: &WorkerSlot) {
 }
 
 /// Wires a worker's restart hook to mark the open document dirty + enqueue a full
-/// replay (SCHEMA §8 crash → restart + replay). With no document open the hook is a
-/// no-op, which is what makes it safe to install on a not-yet-adopted warm worker.
+/// replay (SCHEMA §8 crash → restart + replay), and its ready hook to replay what a
+/// regen owed while no worker was connected (ONECAD-536). With no document open the
+/// hooks are no-ops, which is what makes it safe to install them on a
+/// not-yet-adopted warm worker.
 fn install_restart_hook(
     wm: &WorkerManager,
     runtime: Arc<Mutex<Option<DocumentRuntime>>>,
@@ -1005,36 +1007,64 @@ fn install_restart_hook(
     owner: Arc<StdMutex<Option<(u64, String)>>>,
 ) {
     let manager_identity = wm.identity_token();
+    let ready = ReadyTarget {
+        runtime,
+        scheduler,
+        owner,
+        manager_identity,
+    };
+    let restart = ready.clone();
     wm.set_restart_hook(Arc::new(move |epoch| {
-        let rt = runtime.clone();
-        let sch = scheduler.clone();
-        let owner = owner.clone();
+        restart.deliver(move |doc| {
+            doc.on_worker_restart(epoch);
+            Some(RegenRequest::RevertToEnd { from: 0 })
+        });
+    }));
+    wm.set_ready_hook(Arc::new(move |_epoch| {
+        ready.deliver(DocumentRuntime::on_worker_ready);
+    }));
+}
+
+/// What a worker's Ready hooks may reach: the open runtime, only while it is bound
+/// to exactly this manager.
+#[derive(Clone)]
+struct ReadyTarget {
+    runtime: Arc<Mutex<Option<DocumentRuntime>>>,
+    scheduler: SharedScheduler,
+    owner: Arc<StdMutex<Option<(u64, String)>>>,
+    manager_identity: u64,
+}
+
+impl ReadyTarget {
+    /// Runs `on_ready` on the owned runtime and enqueues the replay it returns.
+    fn deliver<F>(&self, on_ready: F)
+    where
+        F: FnOnce(&mut DocumentRuntime) -> Option<RegenRequest> + Send + 'static,
+    {
+        let target = self.clone();
         tokio::spawn(async move {
-            let mut guard = rt.lock().await;
+            let mut guard = target.runtime.lock().await;
             let owned = guard.as_ref().is_some_and(|doc| {
-                owner
+                target
+                    .owner
                     .lock()
                     .unwrap()
                     .as_ref()
                     .is_some_and(|(manager, session)| {
-                        *manager == manager_identity && session == &doc.runtime_session()
+                        *manager == target.manager_identity && session == &doc.runtime_session()
                     })
             });
             if owned {
                 let doc = guard.as_mut().expect("owner requires runtime");
                 let runtime_session = doc.runtime_session();
-                doc.on_worker_restart(epoch);
                 // Enqueue while ownership is established; the runtime-session tag
                 // independently rejects replacement before driver begin.
-                if let Some(handle) = sch.get() {
-                    handle.request_for_runtime(
-                        RegenRequest::RevertToEnd { from: 0 },
-                        Some(runtime_session),
-                    );
+                if let (Some(request), Some(handle)) = (on_ready(doc), target.scheduler.get()) {
+                    handle.request_for_runtime(request, Some(runtime_session));
                 }
             }
         });
-    }));
+    }
 }
 
 /// The ten trait facets of one [`BackendBundle`], all over the SAME
@@ -1591,3 +1621,7 @@ mod recovery_state_tests {
         assert!(state.has_pending_recovery_for_path(Path::new("/p/a.onecad")));
     }
 }
+
+#[cfg(all(test, feature = "sidecar"))]
+#[path = "state_ready_replay_tests.rs"]
+mod ready_replay_tests;

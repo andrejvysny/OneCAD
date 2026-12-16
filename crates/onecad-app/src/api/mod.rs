@@ -243,11 +243,12 @@ async fn enqueue_initial_regen_if_current(
     sched: crate::state::SharedScheduler,
     expected_runtime_session: String,
 ) {
-    let guard = runtime.lock().await;
-    if guard
-        .as_ref()
-        .is_some_and(|rt| rt.matches_runtime_session(&expected_runtime_session))
-    {
+    let mut guard = runtime.lock().await;
+    // ONECAD-536: the same first Ready also fires the worker's ready hook; only
+    // one of the two may enqueue the from-0 replay.
+    if guard.as_mut().is_some_and(|rt| {
+        rt.matches_runtime_session(&expected_runtime_session) && rt.claim_initial_regen()
+    }) {
         if let Some(handle) = sched.get() {
             handle.request_for_runtime(
                 RegenRequest::RevertToEnd { from: 0 },

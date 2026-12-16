@@ -73,6 +73,9 @@ pub use backend::{
 };
 pub use backend::{WorkerBackend, WorkerRole};
 pub use manager::{RestartHook, SupervisorConfig, WorkerLifecycle, WorkerManager, WorkerState};
+// The ONECAD-536 readiness drills wrap the real sidecar host in a gated one.
+#[cfg(all(test, feature = "sidecar"))]
+pub(crate) use sidecar::SidecarHost;
 
 #[cfg(feature = "composition-test")]
 pub const EMBEDDED_WORKER_MANIFEST: &str =
