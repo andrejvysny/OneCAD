@@ -85,6 +85,34 @@ bool instance_transform(const json& layout, int instance, int count, gp_Trsf& ou
     error = "FeaturePattern layout kind must be Linear or Circular";
     return false;
 }
+// SCHEMA §7.3 FeaturePattern bounds (ONECAD-538): no instance may be displaced
+// further than this, mm. Past it the |coordinate| x 1e-14 conditioning term of
+// the precision model exceeds authoring resolution / 100, and far enough out
+// binary64 collapses profile endpoints (1.5e308 crashed OCCT in GC_MakeSegment).
+constexpr double kMaxInstanceDisplacementMm = 1.0e9;
+
+// Preflight over every instance BEFORE any executes. A layout that
+// `instance_transform` rejects is left to the loop, which reports it as before.
+std::optional<ops::OpOutcome> refuse_out_of_range_layout(const json& layout, int count) {
+    for (int instance = 1; instance < count; ++instance) {
+        gp_Trsf trsf; std::string error;
+        if (!instance_transform(layout, instance, count, trsf, error)) return std::nullopt;
+        const double displacement = trsf.TranslationPart().Modulus();
+        if (displacement <= kMaxInstanceDisplacementMm) continue;  // false for NaN
+        const std::string message = "FeaturePattern instance " + std::to_string(instance) +
+            " layout displacement exceeds " + std::to_string(kMaxInstanceDisplacementMm) +
+            " mm or is not finite";
+        ops::OpOutcome failure = ops::OpOutcome::fail("OP_FAILED", message);
+        failure.diagnostics.push_back(
+            {{"severity", "error"}, {"code", "OP_FAILED"}, {"message", message},
+             {"stage", "preflight"}, {"reasonCode", "FEATURE_PATTERN_EXTENT_OUT_OF_RANGE"},
+             {"evidence", {{"param", "layout"}, {"instance", instance},
+                 {"value", std::isfinite(displacement) ? json(displacement) : json()},
+                 {"max", kMaxInstanceDisplacementMm}}}});
+        return failure;
+    }
+    return std::nullopt;
+}
 void transform_point(json& point, const gp_Trsf& trsf) {
     gp_XYZ xyz;
     if (!read_vec3(point, xyz)) return;
@@ -284,6 +312,8 @@ ops::OpOutcome execute_feature_pattern(ScratchJob& job, const json& op,
                                     "malformed FeaturePattern payload: " + std::string(e.what()));
     }
 
+    if (auto refusal = refuse_out_of_range_layout(params.value("layout", json::object()), count))
+        return std::move(*refusal);
     ops::OpOutcome result = ops::OpOutcome::ok();
     // Both producer-binding refusals (origin gate and virtual-ref bind) report
     // through one shape, so a repairable reference always reads the same way.

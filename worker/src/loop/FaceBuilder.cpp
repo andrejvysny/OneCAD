@@ -110,6 +110,16 @@ std::optional<sk::EntityID> singleClosedCurveBaseId(const Loop& loop, const sk::
     return baseId;
 }
 
+// GC_MakeSegment dereferences a null basis line when its endpoints coincide
+// (ONECAD-538: a far-translated profile collapses chord endpoints in binary64),
+// so the endpoints are checked before the constructor, not via IsDone().
+// Written as `!(d >= tol)` so a NaN or overflowed distance is refused too.
+bool segmentEndpointsUsable(const gp_Pnt& p1, const gp_Pnt& p2, double tolerance) {
+    for (const double c : {p1.X(), p1.Y(), p1.Z(), p2.X(), p2.Y(), p2.Z()})
+        if (!std::isfinite(c)) return false;
+    return p1.Distance(p2) >= tolerance;
+}
+
 sk::Vec3d pickPerpendicular(const sk::Vec3d& n) {
     sk::Vec3d basis = (std::abs(n.z) < 0.9) ? sk::Vec3d{0.0, 0.0, 1.0} : sk::Vec3d{0.0, 1.0, 0.0};
     sk::Vec3d perp = cross(n, basis);
@@ -238,8 +248,8 @@ std::optional<TopoDS_Edge> FaceBuilder::createEdge(const sk::EntityID& entityId,
                 gp_Pnt p1 = toGpPnt(startPt->x(), startPt->y(), plane);
                 gp_Pnt p2 = toGpPnt(endPt->x(), endPt->y(), plane);
 
-                if (p1.Distance(p2) < config_.edgeTolerance) {
-                    return std::nullopt;  // Degenerate edge
+                if (!segmentEndpointsUsable(p1, p2, config_.edgeTolerance)) {
+                    return std::nullopt;  // Degenerate or unrepresentable edge
                 }
 
                 // Respect direction
@@ -594,6 +604,10 @@ WireBuildResult FaceBuilder::buildWire(const Loop& loop, const sk::Sketch& sketc
 
                 gp_Pnt p1 = toGpPnt(from, plane);
                 gp_Pnt p2 = toGpPnt(to, plane);
+                if (!segmentEndpointsUsable(p1, p2, config_.edgeTolerance)) {
+                    result.errorMessage = "Polygon segment endpoints collapse or are not finite";
+                    return result;
+                }
                 GC_MakeSegment segmentMaker(p1, p2);
                 if (!segmentMaker.IsDone()) {
                     result.errorMessage = "Failed to create polygon segment";

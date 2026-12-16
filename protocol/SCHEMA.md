@@ -3160,6 +3160,19 @@ through the ordinary operation converter.
   direction. Circular angle is finite, signed, non-zero, and at most 360 degrees
   in magnitude; it uses
   `angleDeg/count`, matching CircularPattern.
+- **Bounds (ONECAD-538, 2026-12-16).** No instance may be displaced more than
+  `1e9` mm: the translation part of every instance transform (`spacing·i` along
+  the direction for Linear; the world origin's displacement under the rotation
+  about `axisOrigin` for Circular) must have a finite length `≤ 1e9`. Past it the
+  `|coordinate| × 1e-14` conditioning term exceeds authoring resolution / 100,
+  and far enough out binary64 collapses profile endpoints (a Linear spacing of
+  1.5e308 crashed the worker inside OCCT). The worker checks every instance
+  BEFORE any executes and refuses by name as a preflight `OP_FAILED` with
+  `detail.diagnostics[0].reasonCode` `FEATURE_PATTERN_EXTENT_OUT_OF_RANGE`
+  (`stage` `"preflight"`) and `evidence: { "param": "layout", "instance",
+  "value", "max" }`, where `value` is the displacement length, or `null` when it
+  is not finite (documented here in §7.3 prose, the `GEAR_PARAM_OUT_OF_RANGE`
+  precedent). Nothing executes, so the predecessor geometry is untouched.
 - Sources are explicit, unique, earlier, applied records in timeline order. A
   source FeaturePattern, unsupported adapter, disconnected chain, multiple host
   lineages, skipped copy, or per-instance override is refused before execution.
@@ -6571,6 +6584,17 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-16 — §7.3 FeaturePattern instance displacement bound (ONECAD-538).**
+  Additive refusal. A layout that displaces any instance more than `1e9` mm (or
+  by a non-finite amount) is refused before execution as `OP_FAILED` with
+  `reasonCode` `FEATURE_PATTERN_EXTENT_OUT_OF_RANGE`; previously a Linear
+  spacing of 1.5e308 SIGSEGV'd the worker in `GC_MakeSegment`, and instances
+  displaced between `1e9` and at least `1e12` mm published (`1e15` already
+  failed). The sketch face builder also refuses a straight segment whose 3D
+  endpoints coincide or are not finite instead of handing them to OCCT, so a
+  sketch placed directly at such an origin fails instead of crashing. Wire shapes and Rust unchanged; pinned by
+  CTest `feature_pattern_extent`.
 
 - **2026-11-04 — Extrude generator slots and `descriptor.generatorSlot`.**
   Additive. §7.3 Extrude records Generator-scoped slots (`side:<entityId>`,

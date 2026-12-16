@@ -553,6 +553,12 @@ add_executable(test_feature_pattern test_feature_pattern.cpp)
 target_link_libraries(test_feature_pattern PRIVATE worker_core)
 add_test(NAME feature_pattern COMMAND test_feature_pattern)
 
+# ONECAD-538: Linear spacing / Circular axis offset swept to DBL_MAX is refused
+# by name (FEATURE_PATTERN_EXTENT_OUT_OF_RANGE) instead of crashing OCCT.
+add_executable(test_feature_pattern_extent test_feature_pattern_extent.cpp)
+target_link_libraries(test_feature_pattern_extent PRIVATE worker_core)
+add_test(NAME feature_pattern_extent COMMAND test_feature_pattern_extent)
+
 # --- COMPONENT-LIBRARY WP-0.2: `PlaceComponent` numerics — the hardcoded M6
 #     SHCS generator's exact analytic volume, rigid-placement invariance, and
 #     the P0-scope refusals (non-generator source, empty generatorId).
