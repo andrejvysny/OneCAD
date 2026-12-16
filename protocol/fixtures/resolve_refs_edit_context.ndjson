@@ -1,0 +1,40 @@
+# ONECAD-537 — §7.5 ResolveRefs OPTIONAL `editContext` (§10 descriptor-tie veto).
+# One U-prism body (body_op1): the sketch's U (30 x 20, notch 10 x 10) extrudes 25
+# mm. SketchPlane::XY maps sketch X -> world +Y and sketch Y -> world -X, so the two
+# prong tips sit at world x = -20 (centres (-20,5,12.5) and (-20,25,12.5)) and the
+# notch floor at x = -10: three congruent, same-facing (-X) faces with identical
+# descriptors except position — descriptor TWINS that only a stored anchor separates.
+# el_tip is a descriptor + anchor ref for the tip at (-20,5,12.5) (f:7 here);
+# el_base is the unique bottom cap; el_cap is the top cap, bound before resolving.
+#   * id 5 — no `editContext`: unchanged dry run; the on-face anchor decides the
+#     twin -> el_tip "autoBind"; the unique cap binds.
+#   * id 6 — `editContext: {postUpstreamEdit: true}`: the SAME twin ref is
+#     "needsRepair" reason "ambiguous" (scoringVersion 6) — a stale anchor never
+#     decides a descriptor tie; unique evidence still binds; a tracked id stays an
+#     "unchanged" direct hit (the context gates only the descriptor ladder).
+#   * id 7 — `postUpstreamEdit: false` is no context (control).
+#   * id 8 — a present malformed `editContext` is PROTOCOL_ERROR, never read as
+#     absent (that would re-enable the anchor tie-break).
+# Measured scores/topoKeys are pinned in worker/tests/test_element_identity_gate.cpp
+# (twin scene) and crates/onecad-app/tests/reference_lifecycle/edit_context.rs, not here.
+{"expect":{"v":1,"t":"hello","seq":0}}
+{"send":{"v":1,"t":"req","id":1,"verb":"OpenSession","args":{"documentId":"doc_1","documentRevision":0,"workerEpoch":3,"mode":"determinism"}}}
+{"expect":{"v":1,"t":"resp","id":1,"ok":true,"result":{"sessionOpen":true}}}
+{"send":{"v":1,"t":"req","id":2,"verb":"ExecutePlan","args":{"jobId":88,"documentRevision":0,"workerEpoch":3,"expectedBaseHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","prefixHashes":["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"targetStep":1,"ops":[{"opType":"Sketch","opId":"op0","stepIndex":0,"params":{"sketchId":"sk1","plane":{"kind":"XY"},"entities":[{"id":"e0","type":"Line","p0":[0,0],"p1":[30,0]},{"id":"e1","type":"Line","p0":[30,0],"p1":[30,20]},{"id":"e2","type":"Line","p0":[30,20],"p1":[20,20]},{"id":"e3","type":"Line","p0":[20,20],"p1":[20,10]},{"id":"e4","type":"Line","p0":[20,10],"p1":[10,10]},{"id":"e5","type":"Line","p0":[10,10],"p1":[10,20]},{"id":"e6","type":"Line","p0":[10,20],"p1":[0,20]},{"id":"e7","type":"Line","p0":[0,20],"p1":[0,0]}],"constraints":[]}},{"opType":"Extrude","opId":"op1","stepIndex":1,"inputs":[{"primary":{"bodyId":"","elementId":"sk1.region.r0","kind":"face"}}],"params":{"sketchId":"sk1","distance":25.0,"extrudeMode":"Blind","booleanMode":"NewBody"}}]}}}
+{"expect":{"v":1,"t":"event","id":2,"event":"planStep","stepIndex":0,"payload":{"bodyEvents":[]}}}
+{"expect":{"v":1,"t":"event","id":2,"event":"planStep","stepIndex":1,"payload":{"bodyEvents":[{"kind":"created","bodyId":"body_op1"}]}}}
+{"expect":{"v":1,"t":"resp","id":2,"ok":true,"result":{"planPrepared":true,"stoppedReason":"completed"}}}
+{"send":{"v":1,"t":"req","id":3,"verb":"AcceptPrepared","args":{"jobId":88,"documentRevision":0,"workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":3,"ok":true,"result":{"accepted":true,"snapshotId":1}}}
+{"send":{"v":1,"t":"req","id":4,"verb":"BindElementIds","args":{"snapshotId":1,"bindings":[{"bodyId":"body_op1","topoKey":"f:10","elementId":"el_cap","kind":"face"}]}}}
+{"expect":{"v":1,"t":"resp","id":4,"ok":true,"result":{"bound":[{"elementId":"el_cap","topoKey":"f:10"}]}}}
+{"send":{"v":1,"t":"req","id":5,"verb":"ResolveRefs","args":{"snapshotId":1,"refs":[{"refId":"el_tip","primary":{"bodyId":"body_op1","elementId":"el_tip","kind":"face"},"intent":{"version":1,"kind":"face","descriptor":{"adjacencyHash":"50a8104e3a9d4af5","center":[-20.0,5.0,12.5],"curveType":8,"hasNormal":true,"hasTangent":false,"magnitude":249.99999999999994,"normal":[1.0,0.0,0.0],"outward":[-1.0,0.0,0.0],"shapeType":4,"size":26.925824295645995,"surfaceType":0,"tangent":[1.0,0.0,0.0]}},"anchor":{"worldPoint":[-20.0,5.0,12.5]}},{"refId":"el_base","primary":{"bodyId":"body_op1","elementId":"el_base","kind":"face"},"intent":{"version":1,"kind":"face","descriptor":{"adjacencyHash":"0267e8ae24e788c5","center":[-10.0,15.0,0.0],"curveType":8,"hasNormal":true,"hasTangent":false,"magnitude":500.0,"normal":[0.0,0.0,1.0],"outward":[0.0,0.0,-1.0],"shapeType":4,"size":36.055513031989996,"surfaceType":0,"tangent":[1.0,0.0,0.0]}},"anchor":{"worldPoint":[-5.0,5.0,0.0]}}]}}}
+{"expect":{"v":1,"t":"resp","id":5,"ok":true,"result":{"resolutions":[{"refId":"el_tip","snapshotId":1,"bodyId":"body_op1","outcome":"autoBind","topoKey":"$any","score":"$any","margin":"$any"},{"refId":"el_base","snapshotId":1,"bodyId":"body_op1","outcome":"autoBind","topoKey":"$any"}]}}}
+{"send":{"v":1,"t":"req","id":6,"verb":"ResolveRefs","args":{"snapshotId":1,"editContext":{"postUpstreamEdit":true},"refs":[{"refId":"el_cap","primary":{"bodyId":"body_op1","elementId":"el_cap","kind":"face"}},{"refId":"el_tip","primary":{"bodyId":"body_op1","elementId":"el_tip","kind":"face"},"intent":{"version":1,"kind":"face","descriptor":{"adjacencyHash":"50a8104e3a9d4af5","center":[-20.0,5.0,12.5],"curveType":8,"hasNormal":true,"hasTangent":false,"magnitude":249.99999999999994,"normal":[1.0,0.0,0.0],"outward":[-1.0,0.0,0.0],"shapeType":4,"size":26.925824295645995,"surfaceType":0,"tangent":[1.0,0.0,0.0]}},"anchor":{"worldPoint":[-20.0,5.0,12.5]}},{"refId":"el_base","primary":{"bodyId":"body_op1","elementId":"el_base","kind":"face"},"intent":{"version":1,"kind":"face","descriptor":{"adjacencyHash":"0267e8ae24e788c5","center":[-10.0,15.0,0.0],"curveType":8,"hasNormal":true,"hasTangent":false,"magnitude":500.0,"normal":[0.0,0.0,1.0],"outward":[0.0,0.0,-1.0],"shapeType":4,"size":36.055513031989996,"surfaceType":0,"tangent":[1.0,0.0,0.0]}},"anchor":{"worldPoint":[-5.0,5.0,0.0]}}]}}}
+{"expect":{"v":1,"t":"resp","id":6,"ok":true,"result":{"resolutions":[{"refId":"el_cap","snapshotId":1,"outcome":"unchanged","elementId":"el_cap","topoKey":"f:10"},{"refId":"el_tip","snapshotId":1,"bodyId":"body_op1","outcome":"needsRepair","needsRepair":{"refId":"el_tip","reason":"ambiguous","ladderFailed":"descriptor","scoringVersion":6}},{"refId":"el_base","snapshotId":1,"bodyId":"body_op1","outcome":"autoBind","topoKey":"$any"}]}}}
+{"send":{"v":1,"t":"req","id":7,"verb":"ResolveRefs","args":{"snapshotId":1,"editContext":{"postUpstreamEdit":false},"refs":[{"refId":"el_tip","primary":{"bodyId":"body_op1","elementId":"el_tip","kind":"face"},"intent":{"version":1,"kind":"face","descriptor":{"adjacencyHash":"50a8104e3a9d4af5","center":[-20.0,5.0,12.5],"curveType":8,"hasNormal":true,"hasTangent":false,"magnitude":249.99999999999994,"normal":[1.0,0.0,0.0],"outward":[-1.0,0.0,0.0],"shapeType":4,"size":26.925824295645995,"surfaceType":0,"tangent":[1.0,0.0,0.0]}},"anchor":{"worldPoint":[-20.0,5.0,12.5]}}]}}}
+{"expect":{"v":1,"t":"resp","id":7,"ok":true,"result":{"resolutions":[{"refId":"el_tip","snapshotId":1,"bodyId":"body_op1","outcome":"autoBind","topoKey":"$any"}]}}}
+{"send":{"v":1,"t":"req","id":8,"verb":"ResolveRefs","args":{"snapshotId":1,"editContext":{"postUpstreamEdit":"yes"},"refs":[{"refId":"el_tip","primary":{"bodyId":"body_op1","elementId":"el_tip","kind":"face"},"intent":{"version":1,"kind":"face","descriptor":{"adjacencyHash":"50a8104e3a9d4af5","center":[-20.0,5.0,12.5],"curveType":8,"hasNormal":true,"hasTangent":false,"magnitude":249.99999999999994,"normal":[1.0,0.0,0.0],"outward":[-1.0,0.0,0.0],"shapeType":4,"size":26.925824295645995,"surfaceType":0,"tangent":[1.0,0.0,0.0]}},"anchor":{"worldPoint":[-20.0,5.0,12.5]}}]}}}
+{"expect":{"v":1,"t":"resp","id":8,"ok":false,"error":{"code":"PROTOCOL_ERROR"}}}
+{"send":{"v":1,"t":"req","id":9,"verb":"Shutdown","args":{}}}
+{"expect":{"v":1,"t":"resp","id":9,"ok":true,"result":{"goodbye":true}}}

@@ -1317,6 +1317,15 @@ add_test(
             --worker $<TARGET_FILE:onecad-worker>
             --fixture ${PROTOCOL_FIXTURES}/resolve_refs.ndjson
 )
+# ONECAD-537 — §7.5 ResolveRefs OPTIONAL `editContext`: absent is unchanged,
+# `postUpstreamEdit: true` applies the §10 descriptor-tie veto to a congruent twin,
+# malformed is PROTOCOL_ERROR. Also replayed from Rust (reference_lifecycle.rs).
+add_test(
+    NAME canonical_resolve_refs_edit_context
+    COMMAND worker_harness
+            --worker $<TARGET_FILE:onecad-worker>
+            --fixture ${PROTOCOL_FIXTURES}/resolve_refs_edit_context.ndjson
+)
 # UX-2026-09-14 WP-1 (B1) — the WIRE CONTRACT of sketch host-face tracking:
 # §7.2 `planStep.sketchPlacement` + the `SKETCH_HOST_RESEATED` info diagnostic on a
 # host that moved, a §9 item at `<opId>.input0` with the plan halted at m−1 when the

@@ -349,10 +349,11 @@ async fn only_a_supersede_without_a_successor_is_stranded() {
 }
 
 /// Review: a publish whose plan carried no claim resolved nothing under the
-/// veto, so it must not settle an outstanding edit; and a publish that DID
-/// carry one must not re-arm the claim-blind rebind lane.
+/// veto, so it must not settle an outstanding edit. ONECAD-537 reversed the
+/// second half: `ResolveRefs` now carries the §7.5 edit context for stale
+/// anchors, so a publish that DID carry a claim re-arms the rebind too.
 #[tokio::test]
-async fn claim_free_publish_keeps_the_claim_and_claimed_publish_keeps_rebind_closed() {
+async fn claim_free_publish_keeps_the_claim_and_claimed_publish_rearms_rebind() {
     let backend = Arc::new(FakeBackend::new());
     let mut rt = runtime_with(backend.clone());
     rt.apply(add_extrude(0x10, 25.0)).unwrap();
@@ -389,9 +390,10 @@ async fn claim_free_publish_keeps_the_claim_and_claimed_publish_keeps_rebind_clo
         "the claiming publish settles it"
     );
     assert!(
-        !rt.has_unbound_persisted_elements(),
-        "ResolveRefs has no edit context; an edit publish must not re-arm it"
+        rt.has_unbound_persisted_elements(),
+        "the edit publish re-arms the rebind; stale anchors resolve under context"
     );
+    assert_eq!(rt.rebind_persisted_elements().await, (1, 0));
     let replay = rt
         .run_regen(RegenRequest::RevertToEnd { from: 0 }, CancelToken::new())
         .await;

@@ -343,7 +343,8 @@ json missing_body_resolution(const json& ref, const std::string& ref_id,
 
 json ladder_resolution(const PublishedStateSnapshot& state, const json& ref,
                        const std::string& ref_id, const std::string& element_id,
-                       const std::string& body_id, const TopoDS_Shape& body) {
+                       const std::string& body_id, const TopoDS_Shape& body,
+                       const em::LadderEditContext& edit) {
     em::LadderRef ladder_ref = em::ladder_ref_from_input(ref, ref_id);
     if (ladder_ref.element_id.empty()) ladder_ref.element_id = element_id;
     // The dry run narrows by `originSlot` exactly as regen does (PlanExecutor
@@ -356,13 +357,15 @@ json ladder_resolution(const PublishedStateSnapshot& state, const json& ref,
         filter = generator_slot_filter(*state.topology_owners, body_id,
                                        ladder_ref.generator_record_id, ladder_ref.generator_slot);
     }
-    const auto results = em::resolve_descriptor_stage(body, body_id, {ladder_ref}, {}, filter);
+    // SCHEMA §7.5 `editContext`: the same §10 descriptor-tie veto ExecutePlan
+    // applies to a ref owned by a step after `editedFrom` (ONECAD-537).
+    const auto results = em::resolve_descriptor_stage(body, body_id, {ladder_ref}, edit, filter);
     const em::LadderResolution* result = results.empty() ? nullptr : &results[0];
     WLOG_DEBUG(
         "ref_identity verb=ResolveRefs refId=%s elementId=%s body=%s lane=descriptor "
-        "candidates=%zu outcome=%s reason=%s score=%.6f margin=%.6f topoKey=%s",
+        "postEdit=%s candidates=%zu outcome=%s reason=%s score=%.6f margin=%.6f topoKey=%s",
         ref_id.c_str(), element_id.c_str(), body_id.c_str(),
-        result ? result->candidates.size() : 0,
+        edit.post_upstream_edit ? "true" : "false", result ? result->candidates.size() : 0,
         result && result->outcome == em::LadderOutcome::AutoBind ? "autoBind" : "needsRepair",
         result ? result->reason.c_str() : "no-result", result ? result->score : 0.0,
         result ? result->margin : 0.0, result ? result->bound_topo_key.c_str() : "");
@@ -412,7 +415,8 @@ json resolve_certified_source(const PublishedStateSnapshot& state, const json& r
             {"elementId", ""}, {"topoKey", topo}, {"score", 1.0}, {"margin", 1.0}};
 }
 
-json resolve_one(const PublishedStateSnapshot& state, const json& ref) {
+json resolve_one(const PublishedStateSnapshot& state, const json& ref,
+                 const em::LadderEditContext& edit) {
     const std::string ref_id = get_str(ref, "refId");
     const json primary = ref.contains("primary") && ref["primary"].is_object()
                              ? ref["primary"]
@@ -447,7 +451,25 @@ json resolve_one(const PublishedStateSnapshot& state, const json& ref) {
             ref_id.c_str(), element_id.c_str(), body_id.c_str());
         return missing_body_resolution(ref, ref_id, element_id, body_id);
     }
-    return ladder_resolution(state, ref, ref_id, element_id, body_id, body->geom);
+    return ladder_resolution(state, ref, ref_id, element_id, body_id, body->geom, edit);
+}
+
+// OPTIONAL `editContext` (SCHEMA §7.5, ONECAD-537). Absent ⇒ no context, byte for
+// byte the pre-537 dry run. `postUpstreamEdit: true` declares that every ref here
+// carries an anchor authored before an upstream content edit the head reflects, so
+// the §10 descriptor-tie veto applies to all of them. Unlike `ExecutePlan`'s
+// `editedFrom` (tolerated as absent when malformed, §7.2), a PRESENT malformed
+// value is refused: this field only ever makes the ladder stricter, and reading it
+// as absent would silently re-enable the anchor tie-break.
+std::optional<em::LadderEditContext> resolve_edit_context(const json& args) {
+    em::LadderEditContext edit;
+    if (!args.contains("editContext")) return edit;
+    const json& context = args["editContext"];
+    if (!context.is_object()) return std::nullopt;
+    if (!context.contains("postUpstreamEdit")) return edit;
+    if (!context["postUpstreamEdit"].is_boolean()) return std::nullopt;
+    edit.post_upstream_edit = context["postUpstreamEdit"].get<bool>();
+    return edit;
 }
 
 }  // namespace
@@ -560,6 +582,14 @@ Envelope handle_query_element(Session& session, const Envelope& req) {
 }
 
 Envelope handle_resolve_refs(Session& session, const Envelope& req) {
+    const std::optional<em::LadderEditContext> edit = resolve_edit_context(req.args);
+    if (!edit) {
+        return Envelope::error_response(
+            req.id, protocol::ErrorInfo{"PROTOCOL_ERROR",
+                                        "ResolveRefs: editContext must be an object whose "
+                                        "postUpstreamEdit is a boolean",
+                                        false});
+    }
     PublishedRead published = published_for(session, req, "ResolveRefs", false);
     if (published.error) return std::move(*published.error);
     json resolutions = json::array();
@@ -573,7 +603,7 @@ Envelope handle_resolve_refs(Session& session, const Envelope& req) {
     const std::uint64_t revision = session.head_stamp().document_revision;
     if (refs.is_array()) {
         for (const json& ref : refs) {
-            json resolution = resolve_one(*published.state, ref);
+            json resolution = resolve_one(*published.state, ref, *edit);
             resolution["snapshotId"] = snapshot_id;
             resolution["revision"] = revision;
             resolutions.push_back(std::move(resolution));

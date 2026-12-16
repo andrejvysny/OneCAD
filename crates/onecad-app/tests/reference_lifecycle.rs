@@ -12,6 +12,9 @@
 //! * NEW-02 — a completed rebind is owed again after a same-epoch full replay.
 //! * audit 11 / SR-07 — a mesh re-fetched at a newer head is never adopted
 //!   under the older head's identity.
+//! * ONECAD-537 (`reference_lifecycle/edit_context.rs`) — an edit publish
+//!   re-binds a unique face under the §7.5 edit context; a congruent twin stays
+//!   refused through undo, redo and a cold reopen.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -41,6 +44,9 @@ use onecad_core::regen::{
     SchedulerStatus,
 };
 use onecad_core::sketch::{Constraint, CurvePosition, Sketch, SketchEntity, WorldPlane};
+
+#[path = "reference_lifecycle/edit_context.rs"]
+mod edit_context;
 
 const SK_A: u128 = 0xA00;
 const EX_A: u128 = 0xA01;

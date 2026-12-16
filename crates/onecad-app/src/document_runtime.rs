@@ -827,6 +827,11 @@ pub struct DocumentRuntime {
     /// worker cannot put a doomed round trip on every publish. A pass the ladder
     /// actually ANSWERED (even all-refusals) stays terminal regardless.
     rebind_transport_failures: u8,
+    /// Which persisted anchors predate an upstream content edit (ONECAD-537).
+    anchor_lineage: anchor_staleness::AnchorLineage,
+    /// Whether rebinds honour the per-entry `anchor_stale` flag; a component
+    /// working runtime keeps its pre-537 context-free lane.
+    rebind_context: anchor_staleness::RebindContext,
     /// The regen checkpoint cache (SCHEMA §7.7). Populated by
     /// [`take_checkpoint_at_head`](Self::take_checkpoint_at_head) (policy: on explicit
     /// `save_document` only — the cheapest sound policy). [`begin_regen`](Self::begin_regen)
@@ -1119,6 +1124,7 @@ impl DocumentRuntime {
         // — replay-from-0 compiles the whole plan up front, before the worker re-mints
         // the child.
         reintern_split_children(regen.bodies.bodies());
+        let anchor_lineage = anchor_staleness::AnchorLineage::of(&regen.timeline);
         let import_workspace = ImportWorkspace::new(doc.id);
         Self {
             session: DocumentSession::new(doc),
@@ -1169,6 +1175,8 @@ impl DocumentRuntime {
             staged: HashMap::new(),
             rebind_attempted: false,
             rebind_transport_failures: 0,
+            anchor_lineage,
+            rebind_context: anchor_staleness::RebindContext::PerEntry,
             checkpoints: InMemoryCheckpointStore::new(),
             last_regen_used_checkpoint: false,
             unaccepted_edit: None,
@@ -1996,6 +2004,8 @@ impl DocumentRuntime {
                 undo_mark: position_before,
             },
         });
+        // ONECAD-537: whatever ExecutePlan vetoes, ResolveRefs vetoes too.
+        self.mark_upstream_edit();
     }
 
     /// A revert that unwound past the first unaccepted edit restored the state
@@ -2035,6 +2045,7 @@ impl DocumentRuntime {
             session.history_redo = 0;
         }
         self.sync_regen_timeline(dirty_floor);
+        self.note_anchor_lineage();
         // Mirror the authoritative document's SEEDED repair gates (SCHEMA §7.3)
         // into the regen copy — that copy is what `begin_regen` reads for its
         // execution ceiling and what `save` persists. Only the seeded subset is
@@ -2683,7 +2694,8 @@ impl DocumentRuntime {
                 self.carry_inflight_promotions(&mut scratch, &base_elements);
                 let (changed, removed) = self.commit_snapshot(scratch, snap, lod, &prior);
                 self.settle_edit_claim(snap, edited_from);
-                self.rearm_rebind_after_publish(edited_from);
+                self.rearm_rebind_after_publish();
+                self.settle_anchor_lineage();
                 // The worker already tessellated every one of these bodies while
                 // preparing and shipped the MESH1 blobs in the plan terminal's tail.
                 // Seed them now so the `document-changed` this commit is about to emit
@@ -3036,16 +3048,13 @@ impl DocumentRuntime {
     /// Every publish replaces the worker's element partition, so a rebind that
     /// completed against an earlier head proves nothing about this one.
     ///
-    /// The pass is re-armed only for a publish with NO edit claim (open, undo,
-    /// redo, restart replay, rollback). Its lane is `ResolveRefs`, which carries
-    /// no `editedFrom`: after an upstream content edit a stored anchor could
-    /// decide a descriptor tie there, which SCHEMA §10 forbids. A publish that
-    /// carries a claim, or lands while an edit is still unaccepted, leaves the
-    /// pass as it was; ids it unbound are bound by the next claim-free replay.
-    /// The transport-failure budget still bounds the retries.
-    fn rearm_rebind_after_publish(&mut self, edited_from: Option<usize>) {
-        let after_edit = edited_from.is_some() || self.unaccepted_edit.is_some();
-        if !after_edit && self.rebind_transport_failures < MAX_REBIND_TRANSPORT_FAILURES {
+    /// Re-armed after EVERY publish, edit publishes included (ONECAD-537): an
+    /// entry whose anchor predates an upstream content edit is `anchor_stale`
+    /// and resolves only under the §7.5 `editContext`, so no stored anchor can
+    /// decide a §10 descriptor tie after an edit. The transport-failure budget
+    /// still bounds the retries; a ladder answer stays terminal for its head.
+    fn rearm_rebind_after_publish(&mut self) {
+        if self.rebind_transport_failures < MAX_REBIND_TRANSPORT_FAILURES {
             self.rebind_attempted = false;
         }
     }
@@ -5585,6 +5594,7 @@ impl DocumentRuntime {
             let mut entry = ElementEntry::new(ev.body, ev.kind)
                 .with_evidence(ev.anchor.clone(), ev.descriptor.clone());
             entry.import_source_identity = ev.import_source_identity.clone();
+            self.stamp_anchor_freshness(&mut entry);
             changed |= self.regen.elements.get(&id) != Some(&entry);
             self.regen.elements.insert(id.clone(), entry);
             out.push(PromotedElementDto {
@@ -5945,13 +5955,11 @@ impl DocumentRuntime {
         // Nothing answered locally ⇒ exactly the pre-WP-F path, engine answer and
         // all. Only a mixed batch needs re-splicing (and the length check that
         // makes the splice sound).
+        // ONECAD-537: a ref whose persisted anchor is stale is dry-run under the
+        // §7.5 edit context, exactly as the post-publish rebind resolves it.
         if local.is_empty() {
             return self
-                .engine
-                .resolve_refs(ResolveRequest {
-                    snapshot_id: snapshot,
-                    refs: forwarded.into_iter().map(|(_, r)| r).collect(),
-                })
+                .dry_run_refs(snapshot, forwarded.into_iter().map(|(_, r)| r).collect())
                 .await;
         }
         let mut out: Vec<Option<RefResolution>> = Vec::new();
@@ -5962,11 +5970,7 @@ impl DocumentRuntime {
         if !forwarded.is_empty() {
             let indices: Vec<usize> = forwarded.iter().map(|(i, _)| *i).collect();
             let answers = self
-                .engine
-                .resolve_refs(ResolveRequest {
-                    snapshot_id: snapshot,
-                    refs: forwarded.into_iter().map(|(_, r)| r).collect(),
-                })
+                .dry_run_refs(snapshot, forwarded.into_iter().map(|(_, r)| r).collect())
                 .await?;
             // The engine answers one resolution per requested ref, validated on the
             // way in; a short/long answer is a protocol break, not a slot to guess at.
@@ -6075,6 +6079,7 @@ impl DocumentRuntime {
             snapshot,
             epoch: self.head_epoch,
             pending,
+            context: self.rebind_context,
         })
     }
 
@@ -6172,15 +6177,21 @@ impl DocumentRuntime {
         snapshot: SnapshotId,
         pending: &[(ElementId, ElementEntry)],
     ) -> Result<(usize, usize), ()> {
-        Self::rebind_entries_report(engine, snapshot, pending)
-            .await
-            .map(|report| (report.bound, report.unresolved.len()))
+        Self::rebind_entries_report(
+            engine,
+            snapshot,
+            pending,
+            anchor_staleness::RebindContext::PerEntry,
+        )
+        .await
+        .map(|report| (report.bound, report.unresolved.len() + report.refused))
     }
 
     async fn rebind_entries_report(
         engine: &Arc<dyn GeometryEngine>,
         snapshot: SnapshotId,
         pending: &[(ElementId, ElementEntry)],
+        context: anchor_staleness::RebindContext,
     ) -> Result<RebindReport, ()> {
         let by_entry: std::collections::HashMap<&str, &ElementEntry> = pending
             .iter()
@@ -6191,75 +6202,11 @@ impl DocumentRuntime {
         {
             return Err(());
         }
-        // The ref is authored exactly like a stored op input: last-known identity in
-        // `primary`, the frozen worker descriptor in `intent`, and the pick anchor.
-        // Passing the anchor alone would be an EMPTY ref for most entries — the
-        // worker's `AcquireElementIds` answers with a descriptor and no anchor for a
-        // programmatic pick — and the ladder would have nothing to work with.
-        let refs = pending
-            .iter()
-            .map(|(id, entry)| ResolveRef {
-                ref_id: id.as_str().to_string(),
-                element: ElementRef {
-                    import_source_identity: entry.import_source_identity.clone(),
-                    primary: Some(PrimaryRef {
-                        body: entry.body,
-                        element: id.clone(),
-                        kind: entry.kind,
-                        extra: Default::default(),
-                    }),
-                    intent: entry.descriptor.clone().map(|descriptor| IntentQuery {
-                        // The same `descriptorVersion` every plan is compiled with,
-                        // so a future bump invalidates stored evidence through one
-                        // knob (SCHEMA §6/§13) — see `stamp_intents`.
-                        version: PolicyVersions::default().descriptor,
-                        kind: entry.kind,
-                        descriptor,
-                        extra: Default::default(),
-                    }),
-                    anchor: entry.anchor.clone(),
-                    extra: Default::default(),
-                },
-            })
-            .collect();
-        let resolutions = match engine
-            .resolve_refs(ResolveRequest {
-                snapshot_id: snapshot,
-                refs,
-            })
-            .await
-        {
-            Ok(r) => r,
-            Err(err) => {
-                tracing::warn!(
-                    target: "onecad_lib::document_runtime",
-                    error = %err,
-                    pending = pending.len(),
-                    "rebind: ladder resolution failed; persisted element ids stay unbound"
-                );
-                return Err(());
-            }
-        };
-
-        // Validate the whole reply before installing any identity. A malformed
-        // partial reply is not evidence that the omitted identities resolved.
-        let mut seen = HashSet::new();
-        let revision = resolutions
-            .first()
-            .map_or(0, |resolution| resolution.revision);
-        if resolutions.len() != pending.len()
-            || resolutions.iter().any(|resolution| {
-                !seen.insert(resolution.ref_id.as_str())
-                    || by_entry
-                        .get(resolution.ref_id.as_str())
-                        .is_none_or(|entry| {
-                            !Self::rebind_response_matches(resolution, entry, snapshot, revision)
-                        })
-            })
-        {
-            tracing::warn!("rebind: response identity inventory or provenance is invalid");
-            return Err(());
-        }
+        // ONECAD-537: a stale anchor resolves only under the §7.5 edit context,
+        // in its own request; each reply is validated before anything binds.
+        let answers =
+            Self::resolve_rebind_refs(engine, snapshot, pending, &by_entry, context).await?;
+        let resolutions = answers.resolutions;
         let mut bindings = Vec::new();
         let mut unresolved = Vec::new();
         let mut unchanged = 0usize;
@@ -6305,15 +6252,20 @@ impl DocumentRuntime {
                 return Err(());
             }
         }
-        if !unresolved.is_empty() {
+        if !unresolved.is_empty() || answers.refused > 0 {
             tracing::info!(
                 target: "onecad_lib::document_runtime",
                 bound,
                 unresolved = unresolved.len(),
+                refused = answers.refused,
                 "rebind: some persisted element ids did not resolve confidently and stay unbound"
             );
         }
-        Ok(RebindReport { bound, unresolved })
+        Ok(RebindReport {
+            bound,
+            unresolved,
+            refused: answers.refused,
+        })
     }
 
     fn rebind_response_matches(
@@ -6505,14 +6457,13 @@ impl DocumentRuntime {
             // evidence the ladder needs, and this is the same dry run every other
             // ref takes.
             let bound = self
-                .engine
-                .resolve_refs(ResolveRequest {
-                    snapshot_id: snapshot,
-                    refs: vec![ResolveRef {
+                .dry_run_refs(
+                    snapshot,
+                    vec![ResolveRef {
                         ref_id: seed.seed_edge_ref_id.clone(),
                         element: seed.seed_edge_ref.clone(),
                     }],
-                })
+                )
                 .await?;
             // Only a CONFIDENT bind yields an address. A seed edge that is itself
             // `NeedsRepair` — or gone — is `no-candidates`: its own repair comes
@@ -7420,18 +7371,23 @@ pub(crate) struct PersistedRebind {
     snapshot: SnapshotId,
     epoch: WorkerEpoch,
     pending: Vec<(ElementId, ElementEntry)>,
+    context: anchor_staleness::RebindContext,
 }
 
 impl PersistedRebind {
     /// Runs the resolution/binding worker round trips without a document guard.
     pub(crate) async fn drive(self) -> PersistedRebindResult {
         let pending = self.pending.len();
-        let report =
-            DocumentRuntime::rebind_entries_report(&self.engine, self.snapshot, &self.pending)
-                .await;
+        let report = DocumentRuntime::rebind_entries_report(
+            &self.engine,
+            self.snapshot,
+            &self.pending,
+            self.context,
+        )
+        .await;
         let counts = report
             .as_ref()
-            .map(|report| (report.bound, report.unresolved.len()))
+            .map(|report| (report.bound, report.unresolved.len() + report.refused))
             .map_err(|_| ());
         let unresolved = report.map(|report| report.unresolved).unwrap_or_default();
         PersistedRebindResult {
@@ -7458,6 +7414,9 @@ pub(crate) struct PersistedRebindResult {
 struct RebindReport {
     bound: usize,
     unresolved: Vec<RefResolution>,
+    /// Stale anchors whose §7.5 edit context the engine refused: unresolved
+    /// without an answer, and never a transport failure (ONECAD-537).
+    refused: usize,
 }
 
 /// One sketch's projection re-check request (WP-P B4).
@@ -8093,6 +8052,7 @@ fn element_ref_input(op: &Operation, index: usize) -> Option<&ElementRef> {
     }
 }
 
+mod anchor_staleness;
 mod assembly_budget;
 pub mod component_execution;
 pub mod deletion;

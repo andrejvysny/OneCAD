@@ -1,69 +1,61 @@
 ---
 name: repo-rebind-edit-context
-description: ONECAD-537 evidence-relative rebind context — evidenceBasis stamps, per-entry ResolveRefs split, claim settlement (root lane only), legacy stamp fenced on history hash, capability gate, real-worker U-prism twin fixture
+description: ONECAD-537 persisted anchorStale flag + ResolveRefs editContext {postUpstreamEdit} — where staleness is marked, the stale/fresh request split, capability gate, refusal vs transport, component lane context-free
 metadata:
   type: project
 ---
 
-How the persisted-id (DI-4) and projection-source rebinds decide the §7.5 edit context
-(reworked 2026-11-11 on fix/hardening-runtime-refs after review; first attempt b31e2b8c
-used the publishing plan's claim, which was wrong for redo/restart/reopen).
+How persisted-id, projection-source and repair-dialog rebinds decide the §7.5 edit
+context (implemented 2026-12-16 in worktree agent-aed9e8209b541754a, uncommitted at the
+time). An earlier, different design (per-entry `evidenceBasis` hashes, `editedFrom` on
+ResolveRefs) lived on `fix/hardening-pass-next` / `fix/macos-hardening-integration`
+(b31e2b8c … 8a89b9f7) and was never merged to master — do not assume its symbols exist.
 
-**Why:** a claim-free lane (redo, restart replay, open of a doc saved after an edit)
-rebuilds post-edit geometry; a stale anchor then bound prong L's colour to prong R.
+**Why:** after an upstream content edit a stored world-point anchor can decide a
+congruent-twin descriptor tie (prong L's colour lands on prong R). ExecutePlan has the
+§10 veto via `editedFrom`; ResolveRefs had none, so the rebind was kept closed after edit
+publishes. Claim-free lanes (undo, redo, reopen, restart) carry no claim at all.
 
 **How to apply:**
 
-- `ElementEntry.evidence_basis: Option<EvidenceBasis>` (serde `evidenceBasis`, 64 lc hex,
-  null/malformed refused by `preserved_fields`). Head basis = `executed_basis(timeline,
-  target_step, snap.step_index)` = `history_prefix_hash_where` over Valid records ≤ last
-  valid, computed in `finish_regen` AFTER writebacks, stored in `RebindHead.basis`.
-- Code: `document_runtime/evidence_basis.rs` (basis fns, RebindHead, capture_basis,
-  adopt_restamps, rebind_is_current) + `evidence_rebind.rs` (unlocked drive: two
-  ResolveRefs — same-basis without field, foreign with `editedFrom: 0` — one bind).
-- Every evidence writer stamps `capture_basis(snapshot)`: promote_selection, face entry,
-  staging, component enrichment (`promotion.rs::rebase`), evidence translation `apply`.
-- Legacy: `from_document` stamps unstamped DEFINITION evidence with the opened basis (root:
-  first published head, see below); component working runtimes use `legacy_basis` fallback
-  (never written, so unchanged replays stay byte-identical — `commit_component_replay`
-  dirties/refuses read-only on ANY definition change).
-- RE-STAMP REMOVED (2026-11-12 review): resolution never rewrites anchor/descriptor/basis;
-  a foreign entry resolves under context every pass. The re-stamp's post-publish
-  `persisted_generation` bump raced UI scene capture (4 native placement tests red).
-- Invariant: no unlocked post-publish pass may bump `persisted_generation`; onecad-ui scene
-  capture fences on it (`capture/assembly.rs::unchanged`) and fails the whole capture.
-- `evidence_claims.rs::settle_claims` (ROOT lane only, `RebindScope.lane`): demote an AutoBind
-  whose `element_id` is non-empty and != ref id (face held by another id), then several
-  AutoBinds of one (body, TopoKey) → sole same-basis wins, else all NeedsRepair(Ambiguous).
-  Component lane settles NOTHING: a synthesised NeedsRepair would drive persisted quarantine.
-- `RebindFailure::{Transport, Refused}`: only NotConnected/Crashed/Timeout/Cancelled charge
-  the budget; a refused request keeps the other request's answers (`unanswered`).
-- Root legacy (2026-11-12 rework): `legacy_stamp: Option<EvidenceBasis>` = opened_basis at
-  open (re-based after open-time parameter repairs). `after_mutation` →
-  `settle_legacy_stamp_on_history_change` marks unconfirmed at the FIRST history change (so a
-  save before the first head persists the marker). First head stamps only if scratch-history
-  == opened AND executed basis == opened_basis(timeline) (no failed step/ceiling); else mark.
-- FakeBackend `resolve_fails` = `Crashed`; seams `refuse_binds`, `refuse_edit_context`,
-  `refuse_shared_keys` (worker's duplicate-TopoKey batch refusal), `bind_requests`.
-  `resolve_responses` is returned verbatim for EVERY ResolveRefs: single-request passes only.
-  Real worker: sole survivor with anchor 9.5 mm away AutoBinds (0.93).
-- WorkerManager refuses `Some(editedFrom)` without hello `resolveRefs.editContext`.
-- FakeBackend: `epoch` AtomicU64 for restart fences. Real-worker twin: U prism, shift profile −20 sketch X;
-  `tests/reference_lifecycle/edit_rebind.rs`.
-- C++ test trap: `json(2)` is number_INTEGER; the wire parser yields number_unsigned, so
-  pass `std::uint64_t{2}` when a handler checks `is_number_unsigned()`.
-- Component replay turns ANY unresolved rebind row into `UnresolvedTopology` unless a joint
-  needs repair (quarantine). Every component face gets an id (`promote_anchored`), so the
-  edit veto refused every definition edit of a symmetric part (prusa cold_reopen red).
-  Interim fix (2026-11-12): `RebindLane::ComponentContextFree` set in `working_runtime`
-  → `pending_evidence` marks nothing foreign (no editedFrom, no restamp). Stamps kept
-  truthful but unread there: translation `apply`/`refresh_entry` confirm only entries whose
-  basis was the prior/prefix head. Pins: `tests/rebind_component_lane.rs`,
-  `tests/reference_lifecycle/component_lane.rs` (depth edit 25→26; −20 shift refuses even
-  context-free because minted twins' anchors land on nothing).
-- Lane crossings: component working runtime is built from `def.elements` only; root is not
-  in `definitions`; `CopyRoot` copies root entries (incl. stale ones) into a definition;
-  joint bindings target component ids but `edit_definition` marks them `needs_repair`.
-- `legacyReferenceFace` seed dry run reuses `RebindHead.plan_edited_from` (the plan's step
-  context); always-context broke the open-lane legacy chamfer repair (anchor-only edge).
-- Known gap (not fixed): §7.2 op-input refs replayed claim-free after an ACCEPTED edit.
+- Wire: ResolveRefs `editContext: {"postUpstreamEdit": true}` (omitted when no stale ref);
+  worker maps it to `em::LadderEditContext{post_upstream_edit}`; malformed value is a
+  PROTOCOL_ERROR (unlike ExecutePlan's tolerant `editedFrom`). Hello capability
+  `resolveRefs.editContext`; `WorkerManager::resolve_refs_post_edit` refuses locally
+  (`resolve_edit_context_unsupported`, OpFailed Unsupported) on a worker without it.
+- `GeometryEngine::resolve_refs_post_edit` has a fail-closed DEFAULT body, so test
+  backends/wrappers that don't override it refuse instead of resolving context-free.
+- Persisted flag: `ElementEntry.anchor_stale` (serde `anchorStale`, omitted when false;
+  `preserved_fields` treats explicit `false` as canonical omission). Older builds refuse a
+  file carrying `true` (no flatten `extra` on ElementEntry).
+- Marking: `DocumentRuntime::after_mutation` → `note_anchor_lineage` compares
+  `regen::record_fingerprints` (per-record hash incl. index; suppressed marker) over the
+  common prefix. Any change ⇒ mark ALL anchored non-quarantined entries (+ staged) and set
+  `head_behind`; append/truncate/SetRollback mark nothing (`records()` is the full list,
+  not the effective one). `note_content_edit` (where the §7.2 claim is recorded) also
+  calls `mark_upstream_edit`. Sketch geometry reaches the record only at `finish_sketch`
+  (`sketch_record_op`), so a sketch edit marks at finish. Publish → `settle_anchor_lineage`. New evidence stamped stale if
+  `head_behind` (promotion/face entry/staging before the edit is published).
+- Clearing: only fresh evidence replaces the entry. NO restamp on rebind — an unlocked
+  post-publish pass must not bump `persisted_generation` (onecad-ui capture fences on it).
+- `rebind_entries_report` → `resolve_rebind_refs`: fresh refs via `resolve_refs`, stale via
+  `resolve_refs_post_edit`, each reply validated against its own subset, shared revision.
+  Refusal ⇒ `RebindReport.refused` (counted unresolved, NOT a transport failure, pass
+  terminal). `rearm_rebind_after_publish()` now re-arms after EVERY publish (budget still
+  bounds transport retries).
+- Repair dry runs (`resolve_refs_with`, legacy seed edge) go through `dry_run_refs`:
+  per-ref split keyed on the PRIMARY element's persisted entry flag; refusal is an error.
+- Component working runtimes: `rebind_context = ContextFree` (mark nothing, ignore flags)
+  — a symmetric definition must keep replaying; root-copied stale flags resolve
+  context-free there (open risk).
+- Tests: `document_runtime/tests/anchor_staleness.rs` (FakeBackend `post_edit_supported`,
+  `post_edit_outcome`, `resolve_log`), `worker/manager/resolve_context_tests.rs`,
+  real worker `tests/reference_lifecycle/edit_context.rs` (U prism: tip twin at
+  (-20,5,12.5), cap at z=25; depth 25→26), fixture `resolve_refs_edit_context.ndjson`.
+- Gotcha: an anchor-only dry run (`intent: None`) of a stale element is refused by design
+  (v6 blanket veto); and the full-evidence ladder itself goes Ambiguous when an edit cuts a
+  face's area a lot (fillet_overflow r=11.2: 0.83 / margin 0.087 vs the bottom face). Measure
+  both lanes via `wm.resolve_refs` vs `wm.resolve_refs_post_edit` before blaming the context.
+- Known residuals: an appended/truncated body transform (Move) marks nothing; marking is
+  not per-body (over-marks twins on untouched bodies); op-input anchors in claim-free
+  ExecutePlan replays still lack the veto.

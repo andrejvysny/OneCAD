@@ -87,6 +87,12 @@ pub struct ElementEntry {
     /// verbatim and never interpreted here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descriptor: Option<serde_json::Value>,
+    /// The `anchor` may predate an upstream content edit (SCHEMA §7.5
+    /// `editContext`, §10 veto): it must never decide a descriptor tie again.
+    /// Set when the timeline's upstream content changes, cleared only by fresh
+    /// evidence (a new promotion). Absent in older files ⇒ not stale.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anchor_stale: bool,
 }
 
 impl ElementEntry {
@@ -100,6 +106,7 @@ impl ElementEntry {
             kind,
             anchor: None,
             descriptor: None,
+            anchor_stale: false,
         }
     }
 
@@ -124,6 +131,14 @@ impl ElementEntry {
     ) -> Self {
         self.import_source_identity = identity;
         self
+    }
+
+    /// Marks the anchor stale (§10). An entry without an anchor has nothing an
+    /// upstream edit can invalidate, and a reservation never binds again.
+    pub fn mark_anchor_stale(&mut self) -> bool {
+        let mark = self.anchor.is_some() && !self.is_quarantined() && !self.anchor_stale;
+        self.anchor_stale |= mark;
+        mark
     }
 
     /// Whether this entry can be re-bound in a fresh session at all.
@@ -178,6 +193,16 @@ impl ElementIndex {
     /// the only evidence that could find its face again).
     pub fn retain_durable(&mut self) {
         self.map.retain(|_, entry| entry.is_durable());
+    }
+
+    /// Marks every anchored, non-reserved entry's anchor stale (§10) and returns
+    /// how many changed.
+    pub fn mark_anchors_stale(&mut self) -> usize {
+        self.map
+            .values_mut()
+            .map(ElementEntry::mark_anchor_stale)
+            .filter(|marked| *marked)
+            .count()
     }
 
     /// Adds every durable entry of `live` that this index does not hold. Existing
@@ -325,6 +350,52 @@ mod tests {
         assert_eq!(idx.body_of(&e), Some(body(2)));
         assert!(idx.remove(&e).is_some());
         assert!(idx.is_empty());
+    }
+
+    #[test]
+    fn anchor_stale_is_additive_and_round_trips() {
+        let anchored = |stale: bool| {
+            let mut entry = ElementEntry::new(body(1), ElementKind::Face).with_evidence(
+                Some(
+                    serde_json::from_value(serde_json::json!({"worldPoint": [1.0, 2.0, 3.0]}))
+                        .unwrap(),
+                ),
+                None,
+            );
+            entry.anchor_stale = stale;
+            entry
+        };
+        let fresh = serde_json::to_value(anchored(false)).unwrap();
+        assert!(fresh.get("anchorStale").is_none(), "false is omitted");
+        let legacy: ElementEntry = serde_json::from_value(fresh).unwrap();
+        assert!(
+            !legacy.anchor_stale,
+            "a file without the flag loads as fresh"
+        );
+        let stale = serde_json::to_value(anchored(true)).unwrap();
+        assert_eq!(stale["anchorStale"], true);
+        let back: ElementEntry = serde_json::from_value(stale).unwrap();
+        assert!(back.anchor_stale);
+    }
+
+    #[test]
+    fn only_anchored_live_entries_are_marked_stale() {
+        let mut idx = ElementIndex::new();
+        let anchor: AnchorIntent =
+            serde_json::from_value(serde_json::json!({"worldPoint": [0.0, 0.0, 0.0]})).unwrap();
+        let anchored =
+            ElementEntry::new(body(1), ElementKind::Face).with_evidence(Some(anchor.clone()), None);
+        let mut reserved = anchored.clone();
+        reserved.binding_state = Some(ElementBindingState::Quarantined);
+        idx.insert(ElementId::new("el_anchored"), anchored);
+        idx.insert(ElementId::new("el_descriptor"), durable(1));
+        idx.insert(ElementId::new("el_reserved"), reserved);
+        assert_eq!(idx.mark_anchors_stale(), 1);
+        assert_eq!(idx.mark_anchors_stale(), 0, "idempotent");
+        let stale = |id: &str| idx.get(&ElementId::new(id)).unwrap().anchor_stale;
+        assert!(stale("el_anchored"));
+        assert!(!stale("el_descriptor"), "no anchor, nothing to invalidate");
+        assert!(!stale("el_reserved"), "a reservation never binds again");
     }
 
     #[test]

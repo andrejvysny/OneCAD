@@ -57,14 +57,14 @@ pub use checkpoint::{
     RestoreResult, StoredCheckpoint, ARTIFACT_SCHEMA_VERSION,
 };
 pub use engine::{
-    mint_element_ids, AcceptResult, AcquireRequest, BindElementIdsRequest, BodySelector,
-    Diagnostic, ElementBinding, ElementMapDelta, ElementMapEntry, EngineError, Fencing,
-    GeometryEngine, InflightJob, MeshHandle, OpFailureCode, OpenSessionRequest, Pick,
-    PlanArtifacts, PlanEvent, PlanPrepared, PlanRequest, PlanStepEvent, PlannedOp, PolicyVersions,
-    PreparedMeshRef, RefResolution, ResolveOutcome, ResolveRef, ResolveRequest, RestoreRequest,
-    SessionMode, Severity, Signature, SketchPlacement, StepResult, StepSignatures, StepStatus,
-    StoppedReason, TessellateRequest, TessellateResult, TessellateSpec, WorkerElementEvidence,
-    WorkerHead,
+    is_resolve_edit_context_refusal, mint_element_ids, resolve_edit_context_unsupported,
+    AcceptResult, AcquireRequest, BindElementIdsRequest, BodySelector, Diagnostic, ElementBinding,
+    ElementMapDelta, ElementMapEntry, EngineError, Fencing, GeometryEngine, InflightJob,
+    MeshHandle, OpFailureCode, OpenSessionRequest, Pick, PlanArtifacts, PlanEvent, PlanPrepared,
+    PlanRequest, PlanStepEvent, PlannedOp, PolicyVersions, PreparedMeshRef, RefResolution,
+    ResolveOutcome, ResolveRef, ResolveRequest, RestoreRequest, SessionMode, Severity, Signature,
+    SketchPlacement, StepResult, StepSignatures, StepStatus, StoppedReason, TessellateRequest,
+    TessellateResult, TessellateSpec, WorkerElementEvidence, WorkerHead,
 };
 pub use executor::{CancelToken, MeshSink, Outcome, RegenExecutor, RegenSession, RevisionGate};
 pub use feature_pattern::{
@@ -73,7 +73,8 @@ pub use feature_pattern::{
 };
 pub use isolation::{isolation_scope, IsolationScope};
 pub use planner::{
-    history_prefix_hash, HistoryPrefixHash, PlanContext, RegenPlan, RegenPlanner, RegenRequest,
+    history_prefix_hash, record_fingerprints, HistoryPrefixHash, PlanContext, RegenPlan,
+    RegenPlanner, RegenRequest,
 };
 pub use scheduler::{
     JobKind, RegenDirective, RegenDriver, RegenScheduler, SchedulerConfig, SchedulerHandle,

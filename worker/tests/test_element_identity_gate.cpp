@@ -39,6 +39,8 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Compound.hxx>
 #include <gp_Ax1.hxx>
@@ -47,6 +49,7 @@
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
+#include "elementmap/ElementMapPartition.h"
 #include "nlohmann/json.hpp"
 #include "protocol/Envelope.h"
 #include "session/ElementIdentity.h"
@@ -59,6 +62,7 @@ using nlohmann::json;
 using onecad::protocol::Envelope;
 using onecad::session::ScratchJob;
 using onecad::session::Session;
+namespace em = onecad::elementmap;
 
 namespace {
 
@@ -77,9 +81,9 @@ void check(bool cond, const std::string& msg) {
     }
 }
 
-// Drive a Session to a published head holding one 10 mm cube. Returns the head
-// snapshot id (the worker mints it at AcceptPrepared).
-std::uint64_t publish_cube(Session& session, bool transformed = false, bool duplicate = false) {
+// Drive a Session to a published head holding `shape` as body `kBody`. Returns the
+// head snapshot id (the worker mints it at AcceptPrepared).
+std::uint64_t publish_shape(Session& session, const TopoDS_Shape& shape) {
     session.open("doc_1", /*documentRevision=*/0, /*workerEpoch=*/3, "determinism");
     auto fence = session.fence_and_clone(/*jobId=*/1, /*documentRevision=*/0, /*workerEpoch=*/3,
                                          onecad::session::kEmptyPrefixHash);
@@ -89,6 +93,16 @@ std::uint64_t publish_cube(Session& session, bool transformed = false, bool dupl
     job.partition = fence.cloned_partition;
     job.prepared_snapshot_id = fence.prepared_snapshot_id;
     job.history_prefix_hash = std::string(64, 'a');
+    job.bodies.create(kBody, "op_a", shape);
+    session.store_prepared(std::move(job));
+    const auto accepted = session.accept_prepared(/*jobId=*/1, /*documentRevision=*/0,
+                                                  /*workerEpoch=*/3);
+    check(accepted.ok, "setup: AcceptPrepared published the body");
+    return accepted.snapshot_id;
+}
+
+// A published head holding one 10 mm cube.
+std::uint64_t publish_cube(Session& session, bool transformed = false, bool duplicate = false) {
     TopoDS_Shape cube = BRepPrimAPI_MakeBox(kBox, kBox, kBox).Shape();
     if (duplicate) {
         TopoDS_Compound compound;
@@ -104,12 +118,7 @@ std::uint64_t publish_cube(Session& session, bool transformed = false, bool dupl
         placement.SetTranslationPart(gp_Vec(23.0, -11.0, 7.0));
         cube = BRepBuilderAPI_Transform(cube, placement, true).Shape();
     }
-    job.bodies.create(kBody, "op_a", cube);
-    session.store_prepared(std::move(job));
-    const auto accepted = session.accept_prepared(/*jobId=*/1, /*documentRevision=*/0,
-                                                  /*workerEpoch=*/3);
-    check(accepted.ok, "setup: AcceptPrepared published the cube");
-    return accepted.snapshot_id;
+    return publish_shape(session, cube);
 }
 
 Envelope acquire(Session& session, json args) {
@@ -379,6 +388,105 @@ void test_uncertified_consumer_refusal() {
           "nested certified face refused before preview and operation fallback");
 }
 
+// ── ONECAD-537: the §7.5 ResolveRefs edit context drives the §10 veto ──────────
+//
+// One body: cube A at the origin, its congruent same-facing twin B 20 mm along
+// +X, and a smaller unique box C. A's top face is a descriptor twin of B's; only
+// the stored anchor separates them. Clean, the on-face anchor decides (v4/v5);
+// under `editContext.postUpstreamEdit` that anchor is stale evidence and must not.
+TopoDS_Shape twin_scene() {
+    TopoDS_Compound compound;
+    BRep_Builder builder;
+    builder.MakeCompound(compound);
+    builder.Add(compound, BRepPrimAPI_MakeBox(kBox, kBox, kBox).Shape());
+    builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 0), kBox, kBox, kBox).Shape());
+    builder.Add(compound, BRepPrimAPI_MakeBox(gp_Pnt(40, 0, 0), 6, 6, 6).Shape());
+    return compound;
+}
+
+TopoDS_Shape face_centred(const TopoDS_Shape& body, double x, double y, double z) {
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(body, TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const gp_Pnt c = em::ElementMapPartition::describe(faces(i), body).center;
+        if (c.Distance(gp_Pnt(x, y, z)) < 1e-6) return faces(i);
+    }
+    return {};
+}
+
+json intent_ref(const char* ref_id, const TopoDS_Shape& body, const TopoDS_Shape& face,
+                double x, double y, double z) {
+    json ref = primary_ref(ref_id, ref_id, "face");
+    ref["intent"] = json{{"version", 1}, {"kind", "face"},
+                         {"descriptor", em::ElementMapPartition::descriptor_to_json(
+                                            em::ElementMapPartition::describe(face, body))}};
+    ref["anchor"] = json{{"worldPoint", json::array({x, y, z})}};
+    return ref;
+}
+
+Envelope resolve_in(Session& session, std::uint64_t snapshot, json refs, json context) {
+    return onecad::session::handle_resolve_refs(
+        session, Envelope::request(11, "ResolveRefs",
+                                   json{{"snapshotId", snapshot},
+                                        {"refs", std::move(refs)},
+                                        {"editContext", std::move(context)}}));
+}
+
+std::string outcome_of(const Envelope& resp, std::size_t i) {
+    if (!resp.ok.has_value() || !*resp.ok) return "error";
+    return resp.result["resolutions"][i].value("outcome", "");
+}
+
+void test_resolve_refs_edit_context_veto() {
+    Session session;
+    const TopoDS_Shape body = twin_scene();
+    const std::uint64_t head = publish_shape(session, body);
+    const TopoDS_Shape top_a = face_centred(body, 5, 5, kBox);
+    const TopoDS_Shape top_c = face_centred(body, 43, 3, 6);
+    check(!top_a.IsNull() && !top_c.IsNull(), "setup: twin and unique faces found");
+    const json refs = json::array({intent_ref("el_twin", body, top_a, 5, 5, kBox),
+                                   intent_ref("el_unique", body, top_c, 43, 3, 6)});
+    const std::string key_a =
+        em::ElementMapPartition::topokey_for_shape(body, top_a, em::km::ElementKind::Face);
+
+    const Envelope clean = resolve(session, head, refs);
+    check(outcome_of(clean, 0) == "autoBind", "clean: the on-face anchor decides the twin");
+    check(clean.ok == true && clean.result["resolutions"][0].value("topoKey", "") == key_a,
+          "clean: it binds the face the anchor sits on");
+    check(outcome_of(clean, 1) == "autoBind", "clean: the unique face binds");
+
+    const Envelope declined = resolve_in(session, head, refs, json{{"postUpstreamEdit", false}});
+    check(outcome_of(declined, 0) == "autoBind", "postUpstreamEdit false: no context (control)");
+
+    const Envelope edited = resolve_in(session, head, refs, json{{"postUpstreamEdit", true}});
+    check(outcome_of(edited, 0) == "needsRepair", "post-edit: the stale anchor must not decide");
+    if (outcome_of(edited, 0) == "needsRepair") {
+        const json& item = edited.result["resolutions"][0]["needsRepair"];
+        check(item.value("reason", "") == "ambiguous", "post-edit: reason ambiguous");
+        check(item.value("candidates", json::array()).size() >= 2,
+              "post-edit: both twins reported as candidates");
+    }
+    check(outcome_of(edited, 1) == "autoBind", "post-edit: unique evidence still binds");
+    check(edited.ok == true && edited.result["resolutions"][1].value("snapshotId", 0ULL) == head,
+          "post-edit: the §7.5 echo is unchanged");
+}
+
+void test_resolve_refs_edit_context_admission() {
+    Session session;
+    const std::uint64_t head = publish_cube(session);
+    check(bind(session, head, json::array({binding("f:1", "el_face", "face")})).ok == true,
+          "setup: tracked face");
+    const json tracked = json::array({primary_ref("r", "el_face", "face")});
+    const Envelope direct = resolve_in(session, head, tracked, json{{"postUpstreamEdit", true}});
+    check(outcome_of(direct, 0) == "unchanged", "post-edit: a tracked id stays a direct hit");
+    for (const json& bad : {json(nullptr), json(true), json(1), json::array(),
+                            json{{"postUpstreamEdit", 1}}, json{{"postUpstreamEdit", "true"}},
+                            json{{"postUpstreamEdit", nullptr}}}) {
+        check(is_error(resolve_in(session, head, tracked, bad), "PROTOCOL_ERROR"),
+              "malformed editContext refused, never read as absent: " + bad.dump());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -390,6 +498,8 @@ int main() {
     test_identity_snapshot_fences();
     test_invalid_batches_are_atomic();
     test_uncertified_consumer_refusal();
+    test_resolve_refs_edit_context_veto();
+    test_resolve_refs_edit_context_admission();
     if (g_failures == 0) std::fprintf(stderr, "element_identity_gate: OK\n");
     return g_failures;
 }

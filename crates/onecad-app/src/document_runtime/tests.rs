@@ -117,6 +117,13 @@ struct FakeBackend {
     /// re-bind (SCHEMA §9) sets it, because that dry run is stage 1 of the answer.
     resolve_outcome: Mutex<Option<onecad_core::regen::ResolveOutcome>>,
     resolve_responses: Mutex<Option<Vec<RefResolution>>>,
+    /// ONECAD-537: whether `resolve_refs_post_edit` is served (the worker's
+    /// `resolveRefs.editContext`); without it the trait's refusal answers.
+    post_edit_supported: Mutex<bool>,
+    /// The outcome a post-edit request echoes; `None` uses `resolve_outcome`.
+    post_edit_outcome: Mutex<Option<onecad_core::regen::ResolveOutcome>>,
+    /// Every served `ResolveRefs`: `(postUpstreamEdit, refIds)`.
+    resolve_log: Mutex<Vec<(bool, Vec<String>)>>,
     bind_calls: AtomicUsize,
     /// CHANGED curve members every `solve_drag`/`end_gesture` echoes (SCHEMA §7.4
     /// `curves`). Set by a test to model a solver that reshaped a curve — the
@@ -160,6 +167,9 @@ impl Default for FakeBackend {
             resolve_fails: Mutex::new(false),
             resolve_outcome: Mutex::new(None),
             resolve_responses: Mutex::new(None),
+            post_edit_supported: Mutex::new(false),
+            post_edit_outcome: Mutex::new(None),
+            resolve_log: Mutex::new(Vec::new()),
             bind_calls: AtomicUsize::new(0),
             echo_curves: Mutex::new(std::collections::BTreeMap::new()),
             mate_resolved: Mutex::new(None),
@@ -549,6 +559,35 @@ impl GeometryEngine for FakeBackend {
         Ok(())
     }
     async fn resolve_refs(&self, r: ResolveRequest) -> Result<Vec<RefResolution>, EngineError> {
+        self.serve_resolve(r, false)
+    }
+    async fn resolve_refs_post_edit(
+        &self,
+        r: ResolveRequest,
+    ) -> Result<Vec<RefResolution>, EngineError> {
+        if !*self.post_edit_supported.lock().unwrap() {
+            return Err(onecad_core::regen::resolve_edit_context_unsupported());
+        }
+        self.serve_resolve(r, true)
+    }
+    async fn cancel(&self, _j: JobId) -> Result<(), EngineError> {
+        Ok(())
+    }
+    async fn ping(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
+}
+
+impl FakeBackend {
+    fn serve_resolve(
+        &self,
+        r: ResolveRequest,
+        post_edit: bool,
+    ) -> Result<Vec<RefResolution>, EngineError> {
+        self.resolve_log.lock().unwrap().push((
+            post_edit,
+            r.refs.iter().map(|one| one.ref_id.clone()).collect(),
+        ));
         if *self.resolve_fails.lock().unwrap() {
             return Err(EngineError::Protocol {
                 message: "fake transport failure".into(),
@@ -557,25 +596,32 @@ impl GeometryEngine for FakeBackend {
         if let Some(responses) = self.resolve_responses.lock().unwrap().clone() {
             return Ok(responses);
         }
-        let Some(outcome) = self.resolve_outcome.lock().unwrap().clone() else {
+        let scripted = post_edit
+            .then(|| self.post_edit_outcome.lock().unwrap().clone())
+            .flatten();
+        let Some(outcome) = scripted.or_else(|| self.resolve_outcome.lock().unwrap().clone())
+        else {
             return Ok(vec![]);
         };
         Ok(r.refs
             .into_iter()
             .map(|one| RefResolution {
                 body_id: one.element.primary.as_ref().map(|primary| primary.body),
+                outcome: match &outcome {
+                    // A NeedsRepair item names the ref it answers.
+                    onecad_core::regen::ResolveOutcome::NeedsRepair(item) => {
+                        onecad_core::regen::ResolveOutcome::NeedsRepair(RepairItem {
+                            ref_id: one.ref_id.clone(),
+                            ..item.clone()
+                        })
+                    }
+                    other => other.clone(),
+                },
                 ref_id: one.ref_id,
-                outcome: outcome.clone(),
                 snapshot_id: r.snapshot_id,
                 revision: 0,
             })
             .collect())
-    }
-    async fn cancel(&self, _j: JobId) -> Result<(), EngineError> {
-        Ok(())
-    }
-    async fn ping(&self) -> Result<(), EngineError> {
-        Ok(())
     }
 }
 
@@ -6938,3 +6984,6 @@ mod project_import_identity_tests;
 
 #[path = "tests/review_hardening.rs"]
 mod review_hardening;
+
+#[path = "tests/anchor_staleness.rs"]
+mod anchor_staleness_tests;

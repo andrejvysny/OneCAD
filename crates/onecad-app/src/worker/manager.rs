@@ -1855,18 +1855,27 @@ impl GeometryEngine for WorkerManager {
         // SCHEMA §7.5 dry-run ladder for repair dialogs (binds nothing).
         let client = self.client_or_err()?;
         let args = wire::resolve_refs_args(&req);
-        wire::validate_import_source_identities(&args)
-            .map_err(|message| EngineError::Protocol { message })?;
-        let resp = client
-            .request("ResolveRefs", args)
-            .await
-            .map_err(protocol_err)?;
-        let result = ok_result(resp)?;
-        // Fail closed on the §7.5 echo before a single resolution reaches a repair
-        // dialog — the same discipline `BindElementIds` already applies.
-        wire::validate_resolve_refs_result(&req, &result)
-            .map_err(|message| EngineError::Protocol { message })?;
-        Ok(wire::parse_resolve_refs(&result))
+        request_resolve_refs(&client, &req, args).await
+    }
+
+    async fn resolve_refs_post_edit(
+        &self,
+        req: ResolveRequest,
+    ) -> Result<Vec<RefResolution>, EngineError> {
+        // Gated on the SAME connection the request rides, before anything is sent:
+        // an older worker would ignore the key and let the stale anchor decide
+        // (SCHEMA §7.5, ONECAD-537).
+        let client = self.client_or_err()?;
+        let capable = client
+            .hello()
+            .capabilities
+            .iter()
+            .any(|cap| cap == crate::worker::RESOLVE_EDIT_CONTEXT_CAPABILITY);
+        if !capable {
+            return Err(onecad_core::regen::resolve_edit_context_unsupported());
+        }
+        let args = wire::resolve_refs_args_post_edit(&req);
+        request_resolve_refs(&client, &req, args).await
     }
 
     async fn cancel(&self, job_id: JobId) -> Result<(), EngineError> {
@@ -1880,6 +1889,27 @@ impl GeometryEngine for WorkerManager {
     async fn ping(&self) -> Result<(), EngineError> {
         self.get_worker_head().await.map(|_| ())
     }
+}
+
+/// Sends one `ResolveRefs` and validates its §7.5 echo before any resolution
+/// leaves this function.
+async fn request_resolve_refs(
+    client: &ProtocolClient,
+    req: &ResolveRequest,
+    args: serde_json::Value,
+) -> Result<Vec<RefResolution>, EngineError> {
+    wire::validate_import_source_identities(&args)
+        .map_err(|message| EngineError::Protocol { message })?;
+    let resp = client
+        .request("ResolveRefs", args)
+        .await
+        .map_err(protocol_err)?;
+    let result = ok_result(resp)?;
+    // Fail closed on the §7.5 echo before a single resolution reaches a repair
+    // dialog — the same discipline `BindElementIds` already applies.
+    wire::validate_resolve_refs_result(req, &result)
+        .map_err(|message| EngineError::Protocol { message })?;
+    Ok(wire::parse_resolve_refs(&result))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3821,6 +3851,9 @@ mod readiness_tests;
 
 #[cfg(test)]
 mod retirement_tests;
+
+#[cfg(test)]
+mod resolve_context_tests;
 
 mod solver_supervision;
 

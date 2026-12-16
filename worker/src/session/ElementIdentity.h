@@ -10,8 +10,9 @@
 //     authoritative head partition.
 //   * QueryElement — look up a current binding (by elementId, or by
 //     {topoKey, bodyId}) within a snapshot; no mutation.
-//   * ResolveRefs — dry-run ladder for repair dialogs; W-WP5 minimal (history/
-//     descriptor echo, no scoring — that is W-WP6).
+//   * ResolveRefs — dry-run descriptor ladder; an OPTIONAL `editContext`
+//     (`postUpstreamEdit: true`) applies the §10 post-edit descriptor-tie veto to
+//     every ref (ONECAD-537).
 //
 // Read verbs atomically fence-and-copy the published state. Bind validates and
 // commits its complete batch under one session lock.
