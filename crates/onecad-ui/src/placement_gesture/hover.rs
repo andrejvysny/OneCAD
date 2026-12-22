@@ -39,7 +39,7 @@ pub(crate) fn viewport(
     }
 }
 
-fn track(
+pub(super) fn track(
     app: &mut App,
     view: &ViewSnapshot,
     display: &crate::bridge::Display,
@@ -54,7 +54,9 @@ fn track(
         .as_ref()
         .and_then(|p| p.editing.as_ref())
         .map(|record| record.record_id);
-    let skip = |body| own.is_some_and(|record| super::own_body(body, record));
+    // The same ownership the reducer refuses a self-mate by.
+    let interaction = &app.doc.interaction;
+    let skip = |body| own.is_some_and(|record| interaction.produced_by(body, record));
     let hit = onecad_scene::pick_skipping(
         &display.scene,
         view,

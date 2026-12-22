@@ -203,7 +203,7 @@ impl Interaction {
             }
         };
         if let Err(message) = crate::extrude::validate_target(&operation).and_then(|()| {
-            crate::modeling_options::refuse_self_mate(&operation, tool.tag.record_id)
+            crate::modeling_options::refuse_self_mate(&operation, tool, self.producers.as_deref())
         }) {
             tool.preview = PreviewStatus::Failed(message);
             return Vec::new();

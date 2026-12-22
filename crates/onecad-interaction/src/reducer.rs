@@ -1,4 +1,5 @@
 use crate::*;
+use onecad_core::ids::{BodyId, RecordId};
 
 impl Interaction {
     pub fn dispatch(&mut self, action: Action) -> Vec<Effect> {
@@ -38,6 +39,16 @@ impl Interaction {
                 self.begin_operation_edit(*record, gesture)
             }
             Action::ContextChanged(context) => self.change_context(context),
+            Action::BodyProducersChanged(producers) => {
+                if self
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.scene == producers.scene)
+                {
+                    self.producers = Some(producers);
+                }
+                Vec::new()
+            }
             Action::ClearSelection => {
                 self.selection = None;
                 Vec::new()
@@ -149,6 +160,7 @@ impl Interaction {
             )
         });
         self.context = context;
+        self.producers = None;
         self.selection = None;
         if same_runtime && pending {
             return Vec::new();
@@ -166,6 +178,13 @@ impl Interaction {
                 }]
             })
             .unwrap_or_default()
+    }
+
+    /// Whether `record` produced `body` in the current projection.
+    pub fn produced_by(&self, body: BodyId, record: RecordId) -> bool {
+        self.producers
+            .as_ref()
+            .is_some_and(|known| known.producers.get(&body) == Some(&record))
     }
 
     pub(crate) fn matches_editing(&self, tag: &RequestTag) -> bool {

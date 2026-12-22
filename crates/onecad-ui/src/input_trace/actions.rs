@@ -7,6 +7,7 @@ use onecad_interaction::{
 pub(crate) fn model(action: &Action) -> Value {
     let name = match action {
         Action::ContextChanged(_) => "ContextChanged",
+        Action::BodyProducersChanged(_) => "BodyProducersChanged",
         Action::SelectProfile(_) => "SelectProfile",
         Action::ClearSelection => "ClearSelection",
         Action::BeginExtrude { .. } => "BeginExtrude",

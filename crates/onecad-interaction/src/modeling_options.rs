@@ -1,5 +1,7 @@
 //! Choice controls share the numeric candidate's sequence and preserve pending text.
-use crate::{declared_keys, Effect, Interaction, ParameterSet, RequestTag};
+use crate::{
+    declared_keys, BodyProducers, Effect, Interaction, ModelSession, ParameterSet, RequestTag,
+};
 use onecad_core::{
     document::{record::*, variables::Scalar},
     ids::BodyId,
@@ -70,6 +72,7 @@ impl Interaction {
         if self.context.as_ref() != Some(&tag.context) {
             return Vec::new();
         }
+        let producers = self.producers.clone();
         let Some(tool) = self.editing_tool().filter(|tool| tool.tag == tag) else {
             return Vec::new();
         };
@@ -83,7 +86,7 @@ impl Interaction {
         let preserve_drag = matches!(&options, ModelingOptions::Mirror { .. });
         let mut operation = tool.effective_op();
         if let Err(message) = apply(&mut operation, options)
-            .and_then(|()| refuse_self_mate(&operation, tool.tag.record_id))
+            .and_then(|()| refuse_self_mate(&operation, tool, producers.as_deref()))
         {
             tool.progress = Default::default();
             tool.params.op_error = Some((None, message));
@@ -291,28 +294,33 @@ fn apply(operation: &mut Operation, options: ModelingOptions) -> Result<(), Stri
     Ok(())
 }
 
-/// An instance can never be mated to a body its own record produces: the target
-/// would move with the mate. Bodies are `body_<opId>` (plain) or `body_<opId>:<k>` (split).
+/// An instance can never be mated to a body its own record produces: the target would
+/// move with the mate. The projection says who produced a body; its id does not. A new
+/// target must exist there, while the stored target of an edited instance may since have
+/// been consumed by a later feature.
 pub(crate) fn refuse_self_mate(
     operation: &Operation,
-    record: onecad_core::ids::RecordId,
+    tool: &ModelSession,
+    producers: Option<&BodyProducers>,
 ) -> Result<(), String> {
-    let Operation::Known(KnownOperation::PlaceComponent(p)) = operation else {
+    let Some(body) = mate_target(operation) else {
         return Ok(());
     };
-    let Some(body) = p
-        .mate
-        .as_ref()
-        .and_then(|m| m.target.primary.as_ref())
-        .map(|primary| primary.body)
-    else {
-        return Ok(());
-    };
-    let parent = onecad_app::worker::wire::split_parts(body).map_or(body.0, |(op, _)| op);
-    if parent == record.0 {
-        return Err("A component cannot be mated to its own geometry".into());
+    match producers.and_then(|known| known.producers.get(&body)) {
+        Some(producer) if *producer == tool.tag.record_id => {
+            Err("A component cannot be mated to its own geometry".into())
+        }
+        Some(_) => Ok(()),
+        None if tool.editing_existing && mate_target(&tool.origin) == Some(body) => Ok(()),
+        None => Err("The mate target is no longer in the model; pick another".into()),
     }
-    Ok(())
+}
+
+fn mate_target(operation: &Operation) -> Option<BodyId> {
+    let Operation::Known(KnownOperation::PlaceComponent(p)) = operation else {
+        return None;
+    };
+    Some(p.mate.as_ref()?.target.primary.as_ref()?.body)
 }
 
 fn snap_component(

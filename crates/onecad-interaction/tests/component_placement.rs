@@ -11,7 +11,7 @@ use onecad_core::{
     ids::{BodyId, ElementId, RecordId},
 };
 use onecad_interaction::*;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use support::{context, preview};
 
 fn params() -> PlaceComponentParams {
@@ -35,13 +35,21 @@ fn params() -> PlaceComponentParams {
     }
 }
 
+/// A body of another feature, present in the projection.
+const PLATE: BodyId = BodyId::from_uuid(uuid::Uuid::from_u128(0x51));
+const PLATE_RECORD: RecordId = RecordId::from_uuid(uuid::Uuid::from_u128(0x52));
+
 fn mate() -> ComponentMate {
+    mate_to(PLATE)
+}
+
+fn mate_to(body: BodyId) -> ComponentMate {
     ComponentMate {
         self_attachment: "shankAxis".into(),
         target: ElementRef {
             import_source_identity: None,
             primary: Some(PrimaryRef {
-                body: BodyId::new(),
+                body,
                 element: ElementId::new("el_top"),
                 kind: ElementKind::Face,
                 extra: Default::default(),
@@ -59,9 +67,19 @@ fn mate() -> ComponentMate {
     }
 }
 
+/// The projection's bodies: the plate and `extra`.
+fn bodies(state: &mut Interaction, extra: &[(BodyId, RecordId)]) {
+    let producers = [(PLATE, PLATE_RECORD)].into_iter().chain(extra.to_vec());
+    state.dispatch(Action::BodyProducersChanged(Arc::new(BodyProducers {
+        scene: context().scene,
+        producers: producers.collect(),
+    })));
+}
+
 fn begin(params: PlaceComponentParams) -> (Interaction, Vec<Effect>) {
     let mut state = Interaction::default();
     state.dispatch(Action::ContextChanged(Some(context())));
+    bodies(&mut state, &[]);
     let record = modeling_records::component(RecordId::new(), 0, "Place Component", params);
     let effects = state.dispatch(Action::BeginOperation {
         record: Box::new(record),
@@ -314,6 +332,7 @@ fn begin_edit(params: PlaceComponentParams) -> (Interaction, RecordId) {
     let mut state = Interaction::default();
     state.dispatch(Action::ContextChanged(Some(context())));
     let id = RecordId::new();
+    bodies(&mut state, &[(BodyId(id.0), id)]);
     let record = modeling_records::component(id, 0, "Place Component", params);
     state.dispatch(Action::BeginOperationEdit {
         record: Box::new(record),
@@ -420,4 +439,132 @@ fn a_placement_never_mates_to_its_own_body() {
     assert!(message.contains("its own geometry"), "{message}");
     // Another body is fine.
     assert!(!snap(&mut state).is_empty());
+}
+
+fn snap_to(state: &mut Interaction, body: BodyId) -> Vec<Effect> {
+    change(
+        state,
+        ModelingOptions::ComponentSnap {
+            translate: [1.0, 2.0, 3.0],
+            rotate: TransformRotation::default(),
+            mate: Some(Box::new(mate_to(body))),
+        },
+    )
+}
+
+fn mated_body(state: &Interaction) -> Option<BodyId> {
+    let Operation::Known(KnownOperation::PlaceComponent(p)) =
+        &state.tool.as_ref().unwrap().record.op
+    else {
+        panic!("PlaceComponent")
+    };
+    Some(p.mate.as_ref()?.target.primary.as_ref()?.body)
+}
+
+/// A snap to `body` is refused with `reason`, and the draft keeps no trace of it.
+fn assert_refused(state: &mut Interaction, body: BodyId, reason: &str) {
+    let before = mated_body(state);
+    let effects = snap_to(state, body);
+    assert!(
+        matches!(effects[..], [Effect::ClearPreview { .. }]),
+        "{effects:?}"
+    );
+    let Readiness::Invalid { message, .. } = state.tool.as_ref().unwrap().params.readiness() else {
+        panic!("{body} is accepted")
+    };
+    assert!(message.contains(reason), "{message}");
+    assert_eq!(mated_body(state), before);
+    assert!(committed(&state.dispatch(Action::Confirm)).is_empty());
+}
+
+const OWN: &str = "its own geometry";
+const STALE: &str = "no longer in the model";
+
+#[test]
+fn a_mate_target_belongs_to_the_operation_that_created_it() {
+    let (mut state, id) = begin_edit(params());
+    // Two outputs whose ids say nothing about their producer, and a foreign body
+    // whose id is the edited record's own uuid.
+    let outputs = [BodyId::new(), BodyId::new()];
+    let lookalike = BodyId(id.0);
+    bodies(
+        &mut state,
+        &[
+            (outputs[0], id),
+            (outputs[1], id),
+            (lookalike, PLATE_RECORD),
+        ],
+    );
+    for body in outputs {
+        assert!(state.produced_by(body, id));
+        assert_refused(&mut state, body, OWN);
+    }
+    assert!(!state.produced_by(lookalike, id));
+    assert!(snap_to(&mut state, lookalike)
+        .iter()
+        .any(|e| matches!(e, Effect::PreviewExistingEdit { .. })));
+    assert_eq!(mated_body(&state), Some(lookalike));
+}
+
+#[test]
+fn a_mate_target_missing_from_the_projection_is_stale() {
+    let gone = BodyId::new();
+    let (mut edited, _) = begin_edit(params());
+    assert_refused(&mut edited, gone, STALE);
+    let (mut fresh, _) = begin(params());
+    assert_refused(&mut fresh, gone, STALE);
+    assert!(!snap(&mut fresh).is_empty());
+}
+
+#[test]
+fn body_ownership_of_another_scene_is_never_used() {
+    let mut state = Interaction::default();
+    let mut next = context();
+    next.scene.scene += 1;
+    state.dispatch(Action::ContextChanged(Some(context())));
+    bodies(&mut state, &[]);
+    assert!(state.produced_by(PLATE, PLATE_RECORD));
+    state.dispatch(Action::ContextChanged(Some(next.clone())));
+    assert!(!state.produced_by(PLATE, PLATE_RECORD));
+    // A late delivery for the previous scene.
+    bodies(&mut state, &[]);
+    assert!(!state.produced_by(PLATE, PLATE_RECORD));
+    let record = modeling_records::component(RecordId::new(), 0, "Place Component", params());
+    state.dispatch(Action::BeginOperation {
+        record: Box::new(record),
+        fields: Vec::new(),
+        focus: None,
+        gesture: 1,
+        context: next,
+    });
+    assert_refused(&mut state, PLATE, STALE);
+}
+
+#[test]
+fn confirm_refuses_a_target_that_a_new_operation_was_begun_with() {
+    let id = BodyId::new();
+    let mut draft = params();
+    draft.mate = Some(mate_to(id));
+    let (mut state, _) = begin(draft);
+    finish_preview(&mut state, None);
+    assert!(state.tool.as_ref().unwrap().ready());
+    assert!(committed(&state.dispatch(Action::Confirm)).is_empty());
+    let PreviewStatus::Failed(message) = &state.tool.as_ref().unwrap().preview else {
+        panic!("refused")
+    };
+    assert!(message.contains(STALE), "{message}");
+}
+
+/// A later feature may have consumed the body an instance was mated to: that mate still
+/// holds at the instance's own step, so its other values stay editable.
+#[test]
+fn a_stored_mate_to_a_since_consumed_body_does_not_block_other_edits() {
+    let consumed = BodyId::new();
+    let mut stored = params();
+    stored.mate = Some(mate_to(consumed));
+    let (mut state, _) = begin_edit(stored);
+    let sized: BTreeMap<_, _> = [("length".to_string(), ComponentParamValue::Number(25.0))].into();
+    change(&mut state, ModelingOptions::ComponentParams(sized));
+    edit_ready(&mut state);
+    assert_eq!(committed(&state.dispatch(Action::Confirm)).len(), 1);
 }

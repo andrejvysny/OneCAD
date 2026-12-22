@@ -6,9 +6,10 @@ use onecad_core::{
         variables::Scalar,
     },
     edit::EditCommand,
-    ids::{RecordId, SketchId, SnapshotId},
+    ids::{BodyId, RecordId, SketchId, SnapshotId},
 };
 use onecad_scene::{CaptureIdentity, SceneIdentity};
+use std::{collections::BTreeMap, sync::Arc};
 
 pub use onecad_app::dto::{EvaluatedExpressionDto, PreviewResultDto, RegenFinished};
 
@@ -25,6 +26,14 @@ impl DocumentContext {
     pub fn same_runtime(&self, other: &Self) -> bool {
         self.document_id == other.document_id && self.runtime_session == other.runtime_session
     }
+}
+
+/// The operation that produced each body of one captured projection (its `created_by`).
+/// Every body of that projection is listed: one that is missing no longer exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyProducers {
+    pub scene: SceneIdentity,
+    pub producers: BTreeMap<BodyId, RecordId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,6 +214,8 @@ pub enum Action {
         context: DocumentContext,
     },
     ContextChanged(Option<DocumentContext>),
+    /// Body ownership of the accepted context's projection; another scene's is ignored.
+    BodyProducersChanged(Arc<BodyProducers>),
     SelectProfile(Box<ProfileSelection>),
     /// Deselect authoring inputs without changing a tool or the document.
     ClearSelection,
@@ -379,6 +390,7 @@ pub struct Interaction {
     pub selection: Option<ProfileSelection>,
     pub tool: Option<ModelSession>,
     pub status: CommitStatus,
+    pub(crate) producers: Option<Arc<BodyProducers>>,
     pub(crate) sequence: u64,
     pub(crate) deferred_completion: Option<(RequestTag, Box<RegenFinished>)>,
 }
@@ -390,6 +402,7 @@ impl Default for Interaction {
             selection: None,
             tool: None,
             status: CommitStatus::Idle,
+            producers: None,
             sequence: 0,
             deferred_completion: None,
         }

@@ -16,8 +16,8 @@ use onecad_core::{
     ids::{BodyId, RecordId},
 };
 use onecad_interaction::{
-    Action, CommitStatus, FeatureOutcome, ModelSession, ModelingOptions, SessionPhase,
-    modeling_records,
+    Action, BodyProducers, CommitStatus, FeatureOutcome, ModelSession, ModelingOptions,
+    SessionPhase, modeling_records,
 };
 use snap::{IntentKey, Point, Sent, SnapIntent};
 use std::{
@@ -32,6 +32,8 @@ mod autosize;
 pub(crate) mod card;
 mod hover;
 mod mate;
+#[cfg(all(test, feature = "desktop"))]
+mod ownership_tests;
 mod reconcile;
 pub(crate) mod snap;
 #[cfg(test)]
@@ -193,11 +195,15 @@ fn committing(app: &App) -> bool {
         .is_some_and(|t| t.phase != SessionPhase::Editing)
 }
 
-/// Whether `body` is produced by `record` (`body_<opId>` or a split child of it): a
-/// placement being edited must never pick or mate to its own geometry.
-pub(crate) fn own_body(body: BodyId, record: RecordId) -> bool {
-    let parent = onecad_app::worker::wire::split_parts(body).map_or(body.0, |(op, _)| op);
-    parent == record.0
+/// Which operation produced each body the display shows, from its projection.
+pub(crate) fn producers(display: &crate::bridge::Display) -> BodyProducers {
+    let bodies = display.projection.bodies.values();
+    BodyProducers {
+        scene: display.scene.identity(),
+        producers: bodies
+            .filter_map(|body| Some((body.id.parse().ok()?, body.created_by.parse().ok()?)))
+            .collect(),
+    }
 }
 
 /// The placement follows the pointer: its operation is open and editing.

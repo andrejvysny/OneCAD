@@ -553,6 +553,9 @@ impl App {
             scene: display.scene.identity(),
         };
         self.dispatch(Action::ContextChanged(Some(context.clone())));
+        self.dispatch(Action::BodyProducersChanged(Arc::new(
+            crate::placement_gesture::producers(&display),
+        )));
         self.sketch_dispatch(onecad_interaction::sketch::SketchAction::ContextChanged(
             Some(context),
         ));
