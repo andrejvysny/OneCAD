@@ -91,6 +91,28 @@
       "reopeningTrigger": "Already open. Closes only on a measured root cause, never on a clean re-run or a retry. The 2026-09-09 ordering fix (8602b45) is a named cause with no local reproduction and does not satisfy this rule."
     },
     {
+      "id": "MC-R12",
+      "status": "open",
+      "category": "capability-limitation",
+      "impact": "Shell of a body whose opening is crossed by a through hole is refused above a body-dependent thickness: MakeThickSolidByJoin builds nothing or an invalid solid. Measured on the pinned OCCT 8.0.1, Linux x86-64: the 40x20x25 box with a Ø12 bore shells at t = 0.25, 1 and 1.5 and is GEOMETRY_INVALID at t = 2; a fillet-free 50x20x15 block with a Ø6.6 hole shells up to t = 3.25 and fails construction from t = 3.5. With an r = 2 fillet tangent to the opening as well (the ONECAD-244 body) construction fails at t = 0.25, 1, 1.5, 2 and 3. Every refusal keeps the predecessor and names the measured opening facts.",
+      "affectedVersions": "Shell on through-holed bodies",
+      "reproduction": "worker/tests/test_shell_named_refusals.cpp (test_through_hole_opening, test_hole_without_fillet, test_hole_refusal_keeps_thickness_advice); worker/tests/test_shell_openings.cpp.",
+      "owner": "Shell capability (P2)",
+      "mustNotWorsenTest": "worker/tests/test_shell_named_refusals.cpp",
+      "reopeningTrigger": "A through-holed Shell publishes a non-analytic or invalid solid, a refusal loses its predecessor or its named fact, or the kernel builds it and the limitation can close."
+    },
+    {
+      "id": "MC-R16",
+      "status": "open",
+      "category": "capability-limitation",
+      "impact": "ONECAD-243: Shell cannot open a planar face that is tangent-continuous to a kept rounded face. MakeThickSolidByJoin reports IsDone/NoError and returns the input unchanged. Measured on the pinned OCCT 8.0.1, Linux x86-64, on the 50x20x15 block with one r = 2 top-edge fillet (volume 14957.0796 before and after) at t = 0.1 to 3, with no Hole record, with the Hole suppressed, and also beside an r = 8 fillet, a concave fillet and the round ends of a stadium prism. The Hole and its suppression are not the cause, and the open face resolves, so the cause is the kernel. The material-removal guard in ShellOp refuses the unchanged result with the predecessor intact and names the opening as unsupported. Opening the fillet face itself shells at t = 0.25 and 0.5 and no-ops from t = 0.75, so that refusal keeps thickness advice.",
+      "affectedVersions": "Shell whose planar opening is tangent to a kept fillet or other rounded face",
+      "reproduction": "crates/onecad-app/tests/shell_suppressed_upstream.rs (onecad_243_exact_fixture_shell_t2, onecad_243_cause_matrix, onecad_243_undo_redo_and_reopen_agree); worker/tests/test_shell_named_refusals.cpp.",
+      "owner": "Shell capability (P2)",
+      "mustNotWorsenTest": "crates/onecad-app/tests/shell_suppressed_upstream.rs",
+      "reopeningTrigger": "A fillet-tangent opening reports Ok on an unchanged or non-analytic body, the refusal loses its predecessor or its named cause, or a kernel or alternative construction builds the analytic cavity and the limitation can close."
+    },
+    {
       "id": "MC-R6",
       "status": "accepted",
       "category": "process-risk",

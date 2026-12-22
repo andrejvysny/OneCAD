@@ -2933,20 +2933,39 @@ names from OneCAD-CPP `ShellParams`. Added M6a (see the [Changelog](#14-changelo
   plate skin. The message asks for an opening that keeps the remaining walls
   connected; changing thickness does not resolve this topology. Shell never
   silently opens another face, deletes the boss, or invents connecting material.
-- Any other kernel construction failure keeps the message `Shell operation
+- Any other kernel construction failure keeps a message starting `Shell operation
   failed` and carries the diagnostic `SHELL_CONSTRUCTION_FAILED`
   (`stage:"construction"`, evidence `{shell:{offsetError}}` naming the
   `BRepOffset_Error`). A kernel result that BUILDS but is not a valid solid is the
   ordinary `GEOMETRY_INVALID` publication refusal. Known limitation of the pinned
-  kernel (kernel audit 2026-11-11): a body with a through hole crossing the
-  opening (e.g. box 40×20×25, Ø12 bore, open bottom) is refused — as
-  `GEOMETRY_INVALID`, or `SHELL_CONSTRUCTION_FAILED` when the body is also
-  filleted — under every `MakeThickSolidByJoin` join/intersection configuration;
-  the predecessor stays intact.
+  kernel: a through hole crossing the opening is refused above a body-dependent
+  thickness. The 40×20×25 box with a Ø12 bore shells at t = 0.25, 1 and 1.5 from
+  either end face and is `GEOMETRY_INVALID` at t = 2; a fillet-free 50×20×15 block
+  with a Ø6.6 hole shells at t = 3.25 and fails construction
+  (`SHELL_CONSTRUCTION_FAILED`) from t = 3.5; with an r = 2 fillet tangent to the
+  opening as well, construction fails at every thickness measured (0.25 to 3). The
+  predecessor stays intact.
 - An inward shell always REMOVES material; a kernel result whose volume is not
   measurably below the input's (`minimumVolume`) is refused as unchanged
   (ONECAD-243). Face count is not the criterion: five openings on a box leave one
   thickened wall with the input's six faces, a valid result that publishes.
+- Measured opening facts are NAMED in the message of the
+  `SHELL_CONSTRUCTION_FAILED` refusal, the unchanged-body refusal and the
+  `GEOMETRY_INVALID` publication refusal. Codes, `stage`, `reasonCode` and
+  `evidence` are unchanged; a diagnostic's `message` mirrors the extended message.
+  `SHELL_DISCONNECTED_RETAINED_SKIN` and a construction that throws are unchanged.
+  The facts are measured only after the build failed, no-opped or was invalid; they
+  never skip a build, and failing to measure them leaves the refusal as it would be
+  without them. Two facts exist: an inner boundary of an open face whose adjacent
+  wall lies on the material side ("crossed by a hole"), and a kept face meeting the
+  opening tangent-continuously (normals within `semantic_angular()` at an edge
+  midpoint; "tangent-continuous to a kept face"). Only a planar open face meeting a
+  non-planar kept face tangent-continuously (the face beside a fillet) is stated as
+  unsupported ("Shell does not support this opening"): the pinned kernel returns the
+  body unchanged there at every thickness measured (t = 0.1 to 3). Every other fact
+  keeps the advice to try a smaller thickness or a different opening, because it is
+  thickness-dependent: see the holes above, and opening an r = 2 fillet face itself
+  shells at t = 0.25 and 0.5 and is refused as unchanged from t = 0.75.
 
 **OffsetFace** (`op.offsetFace`) — Shapr3D-style direct-modeling face offset:
 selected face(s) move along their surface normals, adjacent faces extend/trim
@@ -6679,6 +6698,18 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-22 — §7.3 Shell: measured opening facts named in the refusal message**
+  (**text-only, no wire change, no fixture bump**). ONECAD-243/244. The
+  construction-failure, unchanged-body and `GEOMETRY_INVALID` publication refusals
+  of Shell append what was measured about the opening: crossed by a hole, or
+  tangent-continuous to a kept face. Only a planar opening beside a tangent rounded
+  face is stated as unsupported; the previous advice to try another thickness was
+  wrong there. No new `code`, `reasonCode` or diagnostic field. The §7.3 through-hole
+  limitation is corrected: it depends on thickness. Evidence on the pinned OCCT
+  (Linux x86-64): CTest `shell_named_refusals` and
+  `crates/onecad-app/tests/shell_suppressed_upstream.rs` (residuals MC-R12, MC-R16).
+  Cross-track review pending.
 
 - **2026-12-16 — §7.5 `ResolveRefs` gains OPTIONAL `editContext` (ONECAD-537).**
   Additive request key `editContext: {"postUpstreamEdit": true}`, gated by the new
