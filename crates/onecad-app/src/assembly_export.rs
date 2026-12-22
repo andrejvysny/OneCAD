@@ -177,18 +177,6 @@ fn verify(runtime: &DocumentRuntime, input: &ExportInput) -> Result<(), ApiError
     Ok(())
 }
 
-fn target_parent(path: &Path) -> Result<&Path, ApiError> {
-    if path.file_name().is_none() {
-        return Err(ApiError::InvalidCommand(
-            "assembly STEP target needs a filename".into(),
-        ));
-    }
-    Ok(path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new(".")))
-}
-
 fn capture(runtime: &DocumentRuntime) -> Result<ExportInput, ApiError> {
     let projection = runtime.assembly_projection_bounded(2 << 20)?;
     let session = runtime.runtime_session();

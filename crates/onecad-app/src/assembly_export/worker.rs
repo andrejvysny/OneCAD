@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     api::component_execution::WorkerLease,
     export::{GeometryExporter, StepExportAttributes},
+    export_publish::StagedExport,
     resource_admission::{ArchiveBudget, ArchiveUse},
     worker::{MeshProvider, SolverEngine, StepImport, WorkerManager},
 };
@@ -212,8 +213,7 @@ async fn run_inner(
             "assembly STEP scratch body multiplicity mismatch".into(),
         ));
     }
-    let staged = tempfile::NamedTempFile::new_in(target_parent(target)?)
-        .map_err(|e| ApiError::Io(e.to_string()))?;
+    let staged = StagedExport::create(target)?;
     lease
         .worker
         .export_step(
@@ -230,10 +230,7 @@ async fn run_inner(
             "assembly STEP round-trip count or units mismatch".into(),
         ));
     }
-    staged
-        .as_file()
-        .sync_all()
-        .map_err(|e| ApiError::Io(e.to_string()))?;
+    staged.sync()?;
     #[cfg(test)]
     pause_before_publish(&input.session).await;
     let guard = runtime.lock().await;
@@ -251,17 +248,7 @@ async fn run_inner(
     }
     #[cfg(test)]
     pause_hook(&COMMITTED_HOOK, &input.session).await;
-    staged
-        .persist(target)
-        .map_err(|e| ApiError::Io(e.error.to_string()))?;
-    std::fs::File::open(target_parent(target)?)
-        .and_then(|f| f.sync_all())
-        .map_err(|e| {
-            ApiError::Io(format!(
-                "STEP output was published, but directory durability could not be confirmed: {e}"
-            ))
-        })?;
-    Ok(())
+    staged.publish()
 }
 
 fn reject_coincident(

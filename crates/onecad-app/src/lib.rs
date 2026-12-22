@@ -21,6 +21,7 @@ pub mod dto;
 pub mod error;
 pub mod events;
 pub mod export;
+mod export_publish;
 pub mod export_threemf;
 pub mod extension_handoff;
 pub mod host;

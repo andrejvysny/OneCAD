@@ -65,6 +65,7 @@ pub use crate::read::{
     get_operation_record, get_sketch_plane, get_sketch_snapshot, preview_context, PreviewContext,
 };
 
+use crate::export_publish::export_atomically;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -962,9 +963,13 @@ pub async fn export_step_file(
     .await;
 
     let exporter = state.exporter();
-    exporter
-        .export_step(&target, &bodies, "AP242DIS", &attributes, fence)
-        .await?;
+    export_atomically(&target, move |path| async move {
+        exporter
+            .export_step(&path, &bodies, "AP242DIS", &attributes, fence)
+            .await?;
+        Ok(())
+    })
+    .await?;
     Ok(Some(target))
 }
 
@@ -985,10 +990,14 @@ pub async fn export_stl_file(
         },
     };
     let (bodies, fence) = head_bodies(state).await?;
-    state
-        .exporter()
-        .export_stl(&target, &bodies, /*binary=*/ true, "fine", fence)
-        .await?;
+    let exporter = state.exporter();
+    export_atomically(&target, move |path| async move {
+        exporter
+            .export_stl(&path, &bodies, /*binary=*/ true, "fine", fence)
+            .await?;
+        Ok(())
+    })
+    .await?;
     Ok(Some(target))
 }
 
@@ -1009,10 +1018,12 @@ pub async fn export_obj_file(
         },
     };
     let (bodies, fence) = head_bodies(state).await?;
-    state
-        .exporter()
-        .export_obj(&target, &bodies, "fine", fence)
-        .await?;
+    let exporter = state.exporter();
+    export_atomically(&target, move |path| async move {
+        exporter.export_obj(&path, &bodies, "fine", fence).await?;
+        Ok(())
+    })
+    .await?;
     Ok(Some(target))
 }
 
@@ -1082,17 +1093,14 @@ pub async fn export_3mf_file(
     .await?;
 
     let bytes = onecad_core::io::threemf::write_3mf(&threemf_bodies)?;
-    let write_target = target.clone();
-    match tokio::task::spawn_blocking(move || std::fs::write(&write_target, &bytes)).await {
-        Ok(result) => {
-            result.map_err(|e| ApiError::Io(format!("export3mf: write {target}: {e}")))?
-        }
-        Err(e) => {
-            return Err(ApiError::Io(format!(
-                "export3mf: write task did not complete: {e}"
-            )));
-        }
-    }
+    let shown = target.clone();
+    export_atomically(&target, move |path| {
+        crate::export_publish::blocking(move || {
+            std::fs::write(path, bytes)
+                .map_err(|e| ApiError::Io(format!("export3mf: write {shown}: {e}")))
+        })
+    })
+    .await?;
     Ok(Some(target))
 }
 
@@ -5468,6 +5476,8 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+#[cfg(test)]
+mod export_atomic_tests;
 #[cfg(test)]
 mod export_scope_tests;
 #[cfg(test)]
