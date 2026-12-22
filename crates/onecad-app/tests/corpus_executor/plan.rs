@@ -36,13 +36,16 @@ fn parse_sketch_profile(input: &Value, labels: &mut Labels) -> Option<SketchRegi
     }
     // corpus element ids look like "<sketchLabel>.region.<region>" or "<body>.face.top"
     let element_id = primary.get("elementId")?.as_str()?;
-    let sketch_label = element_id.split('.').next()?;
+    let mut parts = element_id.split('.');
+    let sketch_label = parts.next()?;
     if sketch_label.starts_with("body_") {
         return None; // a face-hosted profile: needs a promoted face, not a sketch
     }
     Some(SketchRegionRef {
         sketch: SketchId(labels.uuid(sketch_label)),
-        region: RegionId::new(""), // V1 first-region fallback
+        // Still the corpus token ("r0"). `plan_case` replaces it with a detected id; a
+        // plan that skipped that would be refused, not run on "the first region".
+        region: RegionId::new(parts.nth(1)?),
         region_identity_version: None,
         region_anchor: None,
         extra: Default::default(),
@@ -84,6 +87,12 @@ fn build_record(
 
     let operation = match op.op_type.as_str() {
         "Sketch" => {
+            // Region identity is derived from entity UUIDs, so the plan and the solver
+            // lane must be given the same ones.
+            for entity in params["entities"].as_array_mut().into_iter().flatten() {
+                let label = entity["id"].as_str().unwrap_or("?");
+                entity["id"] = json!(corpus_entity_id(&op.op_id, label).to_string());
+            }
             let p: SketchOpParams = serde_json::from_value(params)
                 .map_err(|e| format!("Sketch params for {}: {e}", op.op_id))?;
             Operation::Known(KnownOperation::Sketch(p))
@@ -133,13 +142,19 @@ fn scenario_ops<'a>(case: &'a CorpusCase, scenario: Option<&str>) -> Vec<&'a Cor
         .collect()
 }
 
-fn timeline_of(case: &CorpusCase, scenario: Option<&str>) -> Result<(Timeline, Labels), String> {
-    let mut tl = Timeline::new();
+/// Changes the planned records of a case after they are built from it.
+type Tamper = fn(&mut Vec<OperationRecord>);
+
+fn records_of(
+    case: &CorpusCase,
+    scenario: Option<&str>,
+) -> Result<(Vec<OperationRecord>, Labels), String> {
     let mut labels = Labels::new();
+    let mut records = Vec::new();
     for (step, op) in scenario_ops(case, scenario).into_iter().enumerate() {
-        tl.insert_at_cursor(build_record(step, op, case, &mut labels)?);
+        records.push(build_record(step, op, case, &mut labels)?);
     }
-    Ok((tl, labels))
+    Ok((records, labels))
 }
 
 /// The case's body labels as the ids this scenario's own timeline mints. A label

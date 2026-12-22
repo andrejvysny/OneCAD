@@ -16,7 +16,16 @@ fn corpus_entity_id(sketch: &str, entity: &str) -> EntityId {
 /// detection closes loops on coincident COORDINATES, and adding solver constraints
 /// here would silently change what the oracle is being asked.
 fn sketch_from_corpus(label: &str, entities: &[Value]) -> Result<Sketch, String> {
-    let mut sketch = Sketch::on_world_plane(SketchId(stable_uuid(label)), label, WorldPlane::XY);
+    let sketch = Sketch::on_world_plane(SketchId(stable_uuid(label)), label, WorldPlane::XY);
+    add_corpus_entities(sketch, entities, |id| Ok(corpus_entity_id(label, id)))
+}
+
+/// `entity_id` turns the `id` an entity states into the one the sketch uses.
+fn add_corpus_entities(
+    mut sketch: Sketch,
+    entities: &[Value],
+    entity_id: impl Fn(&str) -> Result<EntityId, String>,
+) -> Result<Sketch, String> {
     let mut next: u128 = 0;
     let mut fresh = |sketch: &mut Sketch, at: Vec2| -> Result<EntityId, String> {
         next += 1;
@@ -49,10 +58,7 @@ fn sketch_from_corpus(label: &str, entities: &[Value]) -> Result<Sketch, String>
     };
 
     for entity in entities {
-        let id = corpus_entity_id(
-            label,
-            entity.get("id").and_then(Value::as_str).unwrap_or("?"),
-        );
+        let id = entity_id(entity.get("id").and_then(Value::as_str).unwrap_or("?"))?;
         match entity.get("type").and_then(Value::as_str) {
             Some("Line") => {
                 let start = fresh(&mut sketch, vec2(entity, "p0")?)?;
@@ -114,18 +120,19 @@ async fn run_sketch_extrude_blind(
     wm: &WorkerManager,
     case: &CorpusCase,
     epoch: WorkerEpoch,
+    tamper: Tamper,
 ) -> Result<(), String> {
     let expected: SketchExtrudeExpected = serde_json::from_value(case.expected.clone())
         .map_err(|e| format!("{} expected schema: {e}", case.id))?;
-    let (tl, mut labels) = timeline_of(case, None)?;
-    let mut bodies = scenario_bodies(case, None, &mut labels);
+    let mut planned = plan_case(wm, case, None, tamper).await?;
+    let mut bodies = scenario_bodies(case, None, &mut planned.labels);
     // The case names `body_1` without a `bodyLabels` entry; its one body-minting op
     // is the extrude, and that is the only thing the label can mean.
-    let extrude = RecordId(labels.uuid("op_extrude_1"));
+    let extrude = RecordId(planned.labels.uuid("op_extrude_1"));
     bodies
         .entry("body_1".into())
         .or_insert_with(|| body_of_record(extrude));
-    let (prepared, events) = run_plan(wm, plan_request(&tl, 0xA, epoch)).await?;
+    let (prepared, events) = run_plan(wm, plan_request(&planned.timeline, 0xA, epoch)).await?;
     if prepared.stopped_reason != StoppedReason::Completed {
         return Err(format!("plan stopped: {:?}", prepared.stopped_reason));
     }
@@ -135,32 +142,15 @@ async fn run_sketch_extrude_blind(
         let index = step_expected.step_index;
         let what = format!("{} step {index}", case.id);
 
-        // The sketch step's region oracle, read from the solver lane the frontend uses.
+        // The sketch step's region oracle, read from the solver lane the frontend uses
+        // and from the sketch the PLAN carries at this step.
         if let Some(regions) = step_expected.regions {
-            // Region detection lives on the SOLVER lane, which the plan's Sketch op
-            // does not populate — the plan materializes the sketch for the geometry
-            // lane. So the same entities are upserted here, exactly as the frontend
-            // does before a profile pick, and the oracle is read from that.
-            let entities = case.op_script[index]
-                .params
-                .get("entities")
-                .and_then(Value::as_array)
-                .ok_or("sketch step carries no entities")?;
-            let sketch = sketch_from_corpus(&case.op_script[index].op_id, entities)
-                .map_err(|e| format!("{what}: {e}"))?;
-            wm.sketch_upsert(&sketch)
-                .await
-                .map_err(|e| format!("{what}: SketchUpsert failed: {e}"))?;
-            let detected = wm
-                .sketch_regions(&sketch.id.to_string())
-                .await
-                .map_err(|e| format!("{what}: SketchRegions failed: {e}"))?;
-            if detected.regions.len() as u64 != regions {
-                return Err(format!(
-                    "{what}: expected {regions} region(s), detected {}",
-                    detected.regions.len()
-                ));
-            }
+            let step = planned.timeline.records().get(index..=index);
+            let sketch = planned_sketches(step.unwrap_or_default())
+                .next()
+                .ok_or_else(|| format!("{what}: no planned sketch"))?;
+            let detected = planned.detected[&sketch.sketch].regions.len();
+            check_region_count(&CountClaim::Exact(regions), detected, &what)?;
         }
 
         check_lifecycle_claims(
@@ -190,12 +180,15 @@ async fn run_sketch_extrude_blind(
                 .find(|s| s.step_index == index)
                 .and_then(|s| s.body_ids.first().copied())
                 .ok_or_else(|| format!("{what}: no body to measure"))?;
+            let measured = volume_of(wm, body).await?;
             check_measured_volume(
                 volume.value(),
                 step_expected.volume_tol.unwrap_or(1e-6),
-                volume_of(wm, body).await?,
+                measured,
                 &what,
             )?;
+            let height = planned_extrude(&planned, extrude)?.distance.value;
+            check_lane_parity(&planned, extrude, height, measured, &what)?;
 
             // `faceCount` is recorded as derived-not-asserted (the C++ test checks
             // volume + validity only). Verifying it here is exactly what the case
@@ -251,8 +244,11 @@ async fn run_through_all_cut(
     epoch: WorkerEpoch,
 ) -> Result<(), String> {
     let what = format!("{} / throughAllCut", case.id);
-    let (full, mut labels) = timeline_of(case, Some("throughAllCut"))?;
-    let base_record = RecordId(labels.uuid("op_base_box"));
+    let mut planned = plan_case(wm, case, Some("throughAllCut"), |_| ()).await?;
+    let base_record = RecordId(planned.labels.uuid("op_base_box"));
+    let cut_record = RecordId(planned.labels.uuid("op_throughall_cut"));
+    let bodies = scenario_bodies(case, Some("throughAllCut"), &mut planned.labels);
+    let full = &planned.timeline;
     let body = body_of_record(base_record);
     let cut_from = full
         .index_of(base_record)
@@ -269,14 +265,17 @@ async fn run_through_all_cut(
         &base_what,
     )
     .await?;
-    check_volume_claim(&claim.base_box, volume_of(wm, body).await?, &base_what)?;
+    let base_volume = volume_of(wm, body).await?;
+    check_volume_claim(&claim.base_box, base_volume, &base_what)?;
+    let base_height = planned_extrude(&planned, base_record)?.distance.value;
+    check_lane_parity(&planned, base_record, base_height, base_volume, &base_what)?;
 
-    let cut_plan = plan_request_from(&full, 0xB4, epoch, cut_from);
+    let cut_plan = plan_request_from(full, 0xB4, epoch, cut_from);
     let (prepared, events) = run_and_accept(wm, cut_plan, 0xB4, epoch, &what).await?;
     check_lifecycle_claims(
         &claim.body_events,
         events.values().next_back().map_or(&[], Vec::as_slice),
-        &scenario_bodies(case, Some("throughAllCut"), &mut labels),
+        &bodies,
         &what,
     )?;
     let outputs = prepared
@@ -289,11 +288,12 @@ async fn run_through_all_cut(
             claim.target_body_preserved
         ));
     }
-    check_volume_claim(
-        &claim.after_cut,
-        volume_of(wm, body).await?,
-        &format!("{what} afterCut"),
-    )
+    let after_what = format!("{what} afterCut");
+    let after = volume_of(wm, body).await?;
+    check_volume_claim(&claim.after_cut, after, &after_what)?;
+    // The cut column runs through the whole base, whatever `distance` says.
+    let removed = base_volume - after;
+    check_lane_parity(&planned, cut_record, base_height, removed, &after_what)
 }
 
 /// `b_extrude_throughall_symmetric_twodir` — three INDEPENDENT scenarios (the C++
@@ -315,20 +315,31 @@ async fn run_extrude_end_conditions(
     for (scenario, claim, job, body_op) in scenarios {
         epoch = reset_document(wm, scenario, epoch).await?;
         let what = format!("{} / {scenario}", case.id);
-        let (tl, mut labels) = timeline_of(case, Some(scenario))?;
-        let plan = plan_request(&tl, job, epoch);
+        let mut planned = plan_case(wm, case, Some(scenario), |_| ()).await?;
+        let plan = plan_request(&planned.timeline, job, epoch);
         let (_, events) = run_and_accept(wm, plan, job, epoch, &what).await?;
-        let body = body_of_record(RecordId(labels.uuid(body_op)));
+        let record = RecordId(planned.labels.uuid(body_op));
+        let body = body_of_record(record);
         // `symmetric` states no body events: the C++ suite never captured any.
         if !claim.body_events.is_empty() {
             check_lifecycle_claims(
                 &claim.body_events,
                 events.values().next_back().map_or(&[], Vec::as_slice),
-                &scenario_bodies(case, Some(scenario), &mut labels),
+                &scenario_bodies(case, Some(scenario), &mut planned.labels),
                 &what,
             )?;
         }
-        check_volume_claim(claim, volume_of(wm, body).await?, &what)?;
+        let volume = volume_of(wm, body).await?;
+        check_volume_claim(claim, volume, &what)?;
+        // `distance` is the TOTAL of a Symmetric; the second direction adds its own.
+        let params = planned_extrude(&planned, record)?;
+        let second = if params.two_directions {
+            params.distance2.value
+        } else {
+            0.0
+        };
+        let height = params.distance.value + second;
+        check_lane_parity(&planned, record, height, volume, &what)?;
     }
     Ok(epoch)
 }

@@ -92,7 +92,7 @@ async fn execute_case(
 ) -> Result<WorkerEpoch, String> {
     let kind = CaseKind::try_from(case.id.as_str())?;
     match kind {
-        CaseKind::SketchExtrudeBlind => run_sketch_extrude_blind(wm, case, epoch)
+        CaseKind::SketchExtrudeBlind => run_sketch_extrude_blind(wm, case, epoch, |_| ())
             .await
             .map(|()| epoch),
         CaseKind::ExtrudeEndConditions => run_extrude_end_conditions(wm, case, epoch).await,

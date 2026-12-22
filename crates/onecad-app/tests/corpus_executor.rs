@@ -55,7 +55,7 @@ use onecad_core::sketch::{
     Constraint, CurvePosition, Sketch, SketchAttachment, SketchEntity, WorldPlane,
 };
 
-use onecad_app::dto::SketchRegionDto;
+use onecad_app::dto::{FinishSketchDto, SketchRegionDto};
 use onecad_app::worker::manager::SupervisorConfig;
 use onecad_app::worker::wire::{sketch_wire, GestureTarget};
 use onecad_app::worker::{
@@ -69,9 +69,11 @@ include!("corpus_executor/plan.rs");
 include!("corpus_executor/geometry.rs");
 include!("corpus_executor/legacy.rs");
 include!("corpus_executor/regions.rs");
+include!("corpus_executor/planned_region.rs");
 include!("corpus_executor/boolean_fillet.rs");
 include!("corpus_executor/solver.rs");
 include!("corpus_executor/entry.rs");
 include!("corpus_executor/controls.rs");
 include!("corpus_executor/registry_controls.rs");
 include!("corpus_executor/region_controls.rs");
+include!("corpus_executor/lane_controls.rs");
