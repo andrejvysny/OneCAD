@@ -1537,6 +1537,12 @@ impl DocumentRuntime {
         self.validate_edit_import_identities(&mut cmd)?;
         let staged = self.staged_ids_in(std::slice::from_ref(&cmd));
         let repicked = accepted_inputs::repicked_inputs(std::slice::from_ref(&cmd));
+        let imported_inputs = match &mut cmd {
+            EditCommand::ImportProject { project } => {
+                Some(accepted_inputs::ImportedInputs::take(&mut project.records))
+            }
+            _ => None,
+        };
         let evidence = self.stored_evidence();
         let is_rollback = matches!(cmd, EditCommand::SetRollback { .. });
         let imported_elements = match &cmd {
@@ -1573,7 +1579,10 @@ impl DocumentRuntime {
             }
         }
         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
-        self.accept_authored(&evidence, &repicked);
+        match &imported_inputs {
+            Some(imported) => self.accept_imported(imported),
+            None => self.accept_authored(&evidence, &repicked),
+        }
         self.note_regen_request(outcome.regen != onecad_core::edit::RegenHint::None);
         Ok(outcome)
     }
@@ -2111,7 +2120,9 @@ impl DocumentRuntime {
         }
     }
 
-    /// The SCHEMA §7.2 `editedFrom` a plan for `request` must carry.
+    /// The floor of the edits a plan for `request` carries, from which
+    /// [`ShownSteps::claim`](accepted_inputs::ShownSteps::claim) derives its SCHEMA
+    /// §7.2 `editedFrom`.
     ///
     /// The request names only the edit that queued it. A regen that was
     /// cancelled or superseded never published, so its edit is still newer than
@@ -2354,8 +2365,8 @@ impl DocumentRuntime {
                                             // An unaccepted input at step 1 is claimed with `editedFrom: 0`, which the
                                             // executor drops from the replay that replaces an unrestorable checkpoint
                                             // (SCHEMA §7.2 `checkpointFallbackReplay`): such a plan starts from 0.
-        let unaccepted = self.unaccepted_steps();
-        let claims_from_start = unaccepted.claim(usize::MAX, &BTreeSet::new()) == Some(0);
+        let shown = self.shown_steps();
+        let claims_from_start = shown.claim(None, usize::MAX, &BTreeSet::new()) == Some(0);
         let checkpoint_metas = if claims_from_start || self.regen.elements.has_quarantined() {
             Vec::new()
         } else {
@@ -2426,12 +2437,12 @@ impl DocumentRuntime {
             }),
         };
         // `edited_from` comes from the REQUEST and the outstanding edits, not the plan
-        // (SCHEMA §7.2). An unaccepted input lowers it for this pass only.
+        // (SCHEMA §7.2). Which steps of this pass it outdated is decided per input.
         let edited_from = self.edit_claim(request);
-        let input_claim = unaccepted.claim(target_step, &BTreeSet::new());
+        let claim = shown.claim(edited_from, target_step, &BTreeSet::new());
         let mut plan_req = plan
             .into_request(job, plan_rev, epoch, PolicyVersions::default(), artifacts)
-            .with_edited_from(accepted_inputs::lower_claim(edited_from, input_claim));
+            .with_edited_from(claim);
         // Attach the selected checkpoint's stored artifacts so the executor's
         // RestoreCheckpoint reconstructs the base from them (review F3). A missing
         // stored checkpoint leaves them `None` ⇒ the worker reports `restored:false`
@@ -2672,9 +2683,9 @@ impl DocumentRuntime {
             return None;
         }
         let planning_started = std::time::Instant::now();
-        let input_claim = self
-            .unaccepted_steps()
-            .claim(driven.target_step, &scope.excluded);
+        let claim =
+            self.shown_steps()
+                .claim(driven.edited_from, driven.target_step, &scope.excluded);
         let job = self.next_job_id();
         let (plan_rev, epoch) = self.fencing.get();
         let plan_req = plan
@@ -2695,10 +2706,7 @@ impl DocumentRuntime {
             // excluded record is not one of the steps this pass runs. This is NOT
             // the F12 checkpoint fallback, so the §10 v5 clean-replay
             // reinforcement stays available to a pass without a claim.
-            .with_edited_from(accepted_inputs::lower_claim(
-                driven.edited_from,
-                input_claim,
-            ));
+            .with_edited_from(claim);
         self.last_regen_used_checkpoint = false;
         let excluded_steps = scope.excluded_steps.clone();
         tracing::info!(
@@ -3380,6 +3388,7 @@ impl DocumentRuntime {
         let adopted = self
             .session
             .sync_mate_evidence(&self.regen.timeline, executed);
+        self.note_adopted_mates(&adopted);
         for record in adopted {
             let label = self
                 .session

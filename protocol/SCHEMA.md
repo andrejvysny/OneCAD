@@ -659,7 +659,7 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   `editedFrom` is the edited op itself and Rust re-stamped its refs as part of the
   edit, so they are fresh.
   **ABSENT means "no claim", and absence is the safe default.** Every `ToEnd(from)`
-  regen claims its floor — including **`from == 0`** (since resolverVersion 4,
+  regen claims its floor, unless its edit outdated nothing (below) — including **`from == 0`** (since resolverVersion 4,
   2026-09-02): a base-sketch or variable edit is exactly the edit class the
   descriptor-tie veto exists for, and it can only be expressed as a from-0 regen.
   Open-time replay, crash recovery, a worker-restart replay and the first build of
@@ -674,6 +674,13 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   `RevertToEnd` (open, recovery, restart replay, new STEP document, undo, redo,
   rollback) and every `RegenToStep(k)` preview — they replay history the user did
   not just edit.
+  **Exception — an edit that outdated nothing.** The floor stands for the operations
+  above it that the edit outdated: those with an input not accepted (below) and those
+  whose history is not the one last published in this session (for the steps of an
+  inserted project, the one of its file). The plan claims from below the lowest of
+  them, and nothing when it reaches operations above its floor and all are current. So
+  a variable nothing uses, or the re-pick that answers a question after a suppression,
+  refuses no other input. A plan that reaches no operation above its floor claims it.
   **Exception — an edit no accepted publish has covered.** When the regen of a
   content edit was cancelled, superseded or lost to a worker crash, the edit is
   still newer than every stored anchor. The next `ToEnd` or `RevertToEnd` plan
@@ -689,11 +696,20 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   when
   - its operation was built on that history (of a step that halted as `needsRepair`,
     the inputs the ladder did not report);
-  - or it was authored on a published head that agrees with that history: of the
-    records below it and the records the head was built from, one list continues the
-    other. A pick made while an edit, an undo or a redo still waited for its publish
-    is not;
-  - or the opened file does not mark it.
+  - or it was authored on a published head that shows the input's body as that history
+    leaves it. The head may lack records below the operation on which nothing it was
+    built from stands, and may have the operation itself and records above it, but none
+    of these may move the body (a `TransformBody` that is no copy, an `OffsetFace`).
+    Every other record it was built from must still be there, unsuppressed and
+    unchanged. So a pick made while an edit, an undo or a redo still waited for its
+    publish is not accepted, and neither is one made while a Move below the operation
+    was hidden. Before the first publish there is no head to contradict;
+  - or the opened file, or the project file inserted into the document, does not mark
+    it. The steps of an inserted project count only up to the first one that this
+    document's variables make read differently.
+
+  What a build writes back on a mated `PlaceComponent` is no part of the key: its
+  `placement`, and a `targetAxis` and `targetSidedness` this session's build froze.
 
   Every plan, `RevertToEnd` and `RegenToStep` included, carries `editedFrom`
   ≤ `h − 1` for the lowest step `h ≥ 1` it reaches that has an input not accepted.
@@ -6808,9 +6824,14 @@ and back Invariant 5 and checkpoint drift detection.
   returned fix-required. A third independent review, also 2026-12-22, covered the
   second form of the op-input rule, which listed the outdated inputs; it returned
   fix-required (two major and three minor findings, each a sequence of edits the list
-  missed) and proposed to keep the accepted inputs instead. The rule as now written in
-  §7.2 follows that proposal. It was made after that review, and no review covers it
-  yet.
+  missed) and proposed to keep the accepted inputs instead. A fourth independent
+  review, also 2026-12-22, covered the first form of that accepted-inputs rule and
+  returned fix-required (four major and one minor finding: picks on a head without a
+  Move of their history or with one too many, a question no answer settled after a
+  suppression, an undo below a mated component, an inserted project, an unused
+  variable). A separate review accepted the fixtures with one minor finding, the
+  incomplete refusal in this fixture; it is now pinned in full. The rule as now written
+  in §7.2 answers the fourth review, was made after it, and no review covers it yet.
 
 - **2026-12-16 — §7.3 FeaturePattern instance displacement bound (ONECAD-538).**
   Additive refusal. A layout that displaces any instance more than `1e9` mm (or

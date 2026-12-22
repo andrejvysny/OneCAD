@@ -8,7 +8,7 @@
 use super::*;
 
 /// `(name, text, needsRepair items it pins)`.
-const FIXTURES: [(&str, &str, usize); 5] = [
+const FIXTURES: [(&str, &str, usize); 6] = [
     (
         "chamfer_reference_face_legacy_needsrepair",
         include_str!(
@@ -24,6 +24,11 @@ const FIXTURES: [(&str, &str, usize); 5] = [
     (
         "resolve_refs_snapshot_echo",
         include_str!("../../../../protocol/fixtures/resolve_refs_snapshot_echo.ndjson"),
+        1,
+    ),
+    (
+        "resolve_refs_edit_context",
+        include_str!("../../../../protocol/fixtures/resolve_refs_edit_context.ndjson"),
         1,
     ),
     (

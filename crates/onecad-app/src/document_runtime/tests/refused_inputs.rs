@@ -324,3 +324,54 @@ async fn a_pick_made_before_an_edit_is_published_is_not_an_accepted_one() {
         assert_eq!(last_step(&rt), Some(0), "{request:?}");
     }
 }
+
+/// An inserted project is accepted on the word of its file only as far as its steps
+/// read as they did there: a variable of this document may give them other values.
+#[tokio::test]
+async fn an_inserted_step_that_reads_differently_here_is_not_vouched_for() {
+    let variable = |value| onecad_core::document::variables::Variable {
+        id: onecad_core::ids::VariableId::new(),
+        name: "depth".into(),
+        value: Scalar::new(value),
+        unit: onecad_core::document::variables::Unit::Mm,
+    };
+    let mut source = runtime_with(Arc::new(FakeBackend::new()));
+    source
+        .apply(EditCommand::AddVariable {
+            variable: variable(25.0),
+        })
+        .unwrap();
+    let EditCommand::AddOperation { mut record, .. } = add_extrude(BODY, 25.0) else {
+        unreachable!()
+    };
+    let Operation::Known(KnownOperation::Extrude(params)) = &mut record.op else {
+        unreachable!()
+    };
+    params.distance = Scalar::with_expr(25.0, "depth");
+    source
+        .apply(EditCommand::AddOperation {
+            record,
+            at_cursor: true,
+        })
+        .unwrap();
+    source.apply(add_extrude(TWIN, 5.0)).unwrap();
+    published(&mut source, RegenRequest::ToEnd { from: 0 }).await;
+    let (_dir, path) = saved(&mut source);
+    for (value, last) in [(25.0, 1), (30.0, 0)] {
+        let backend = Arc::new(FakeBackend::new());
+        *backend.twin_step.lock().unwrap() = Some(1);
+        let mut rt = runtime_with(backend);
+        rt.apply(EditCommand::AddVariable {
+            variable: variable(value),
+        })
+        .unwrap();
+        rt.import_project(&path).unwrap();
+        for request in [
+            RegenRequest::ToEnd { from: 0 },
+            RegenRequest::RevertToEnd { from: 0 },
+        ] {
+            published(&mut rt, request).await;
+            assert_eq!(last_step(&rt), Some(last), "depth {value}, {request:?}");
+        }
+    }
+}

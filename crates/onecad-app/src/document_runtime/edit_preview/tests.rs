@@ -196,7 +196,7 @@ fn a_remembered_refusal_lowers_the_preview_claim_like_the_commit() {
     assert_eq!(job.request.plan.edited_from, Some(0));
     assert_eq!(job.edit_claim, Some(2), "the isolation pass starts from it");
     let excluded = BTreeSet::from([rec(0x11)]);
-    assert_eq!(job.unaccepted.claim(2, &excluded), None);
+    assert_eq!(job.shown.claim(None, 2, &excluded), None);
 
     rt.apply(EditCommand::UpdateOperationParams {
         record: rec(0x12),

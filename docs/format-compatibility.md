@@ -63,7 +63,8 @@ records the file holds (an empty array means the operation as a whole), so the
 replay after a reopen refuses a tie there instead of binding a congruent face
 (`protocol/SCHEMA.md` §7.2). It is written only while such an input stands, also for
 a rolled-back or suppressed operation and for an edit saved before its geometry was
-rebuilt. Null and every other type are refused. Older
+rebuilt. Inserting the file into another document honours it as well. Null and every
+other type are refused. Older
 builds keep unknown record keys verbatim: they open the file and preserve the key,
 but do not honour it.
 

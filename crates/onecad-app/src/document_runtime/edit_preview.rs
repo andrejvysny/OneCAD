@@ -199,7 +199,7 @@ pub struct EditPreviewJob {
     /// The commit's own claim, without what unaccepted inputs add to its halted pass.
     edit_claim: Option<usize>,
     /// The steps whose unaccepted inputs the commit's isolation pass would claim for.
-    unaccepted: accepted_inputs::UnacceptedSteps,
+    shown: accepted_inputs::ShownSteps,
     isolation_job: JobId,
     head_bodies: Vec<BodyId>,
 }
@@ -342,8 +342,8 @@ impl DocumentRuntime {
         let records = doc.timeline.records().to_vec();
         let graph = candidate.graph().clone();
         let edit_claim = self.edit_claim(request);
-        let unaccepted = self.unaccepted_steps_after(&mirror, &repicked);
-        let input_claim = unaccepted.claim(plan.target_step, &BTreeSet::new());
+        let shown = self.shown_steps_after(&mirror, &repicked);
+        let claim = shown.claim(edit_claim, plan.target_step, &BTreeSet::new());
         let job = self.next_job_id();
         let isolation_job = self.next_job_id();
         let (revision, epoch) = self.fencing.get();
@@ -357,7 +357,7 @@ impl DocumentRuntime {
             )
             // The same claim the commit will make, including edits no publish
             // has covered yet: the preview must veto exactly what the commit vetoes.
-            .with_edited_from(accepted_inputs::lower_claim(edit_claim, input_claim));
+            .with_edited_from(claim);
         let (seq, cancel) = self.edit_preview.install();
         Ok(EditPreviewPrep::Run(Box::new(EditPreviewJob {
             seq,
@@ -374,7 +374,7 @@ impl DocumentRuntime {
             graph,
             mirror,
             edit_claim,
-            unaccepted,
+            shown,
             isolation_job,
             head_bodies: self.head_body_ids(),
         })))

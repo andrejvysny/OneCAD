@@ -45,6 +45,8 @@ use onecad_core::regen::{
 };
 use onecad_core::sketch::{Constraint, CurvePosition, Sketch, SketchEntity, WorldPlane};
 
+#[path = "reference_lifecycle/accepted_histories.rs"]
+mod accepted_histories;
 #[path = "reference_lifecycle/edit_context.rs"]
 mod edit_context;
 #[path = "reference_lifecycle/refused_inputs.rs"]
