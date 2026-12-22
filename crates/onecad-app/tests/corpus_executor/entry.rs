@@ -52,28 +52,31 @@ fn run_rollback_timeline(case: &CorpusCase) -> Result<(), String> {
     Ok(())
 }
 
+/// Structure, provenance and the disk/manifest/registry agreement, all judged before
+/// any worker is spawned.
+fn structure_problems(
+    cases: &[CorpusCase],
+    manifest: &BTreeMap<String, String>,
+    registry: &[RegisteredCase],
+) -> Vec<String> {
+    let disk: Vec<&str> = cases.iter().map(|case| case.id.as_str()).collect();
+    let mut problems: Vec<String> = cases.iter().flat_map(check_case_shape).collect();
+    problems.extend(registry_problems(&disk, manifest, registry));
+    problems
+}
+
 fn load_cases() -> (Vec<PathBuf>, Vec<CorpusCase>) {
-    let classifications = manifest_classifications();
     let paths = case_paths();
     assert!(!paths.is_empty(), "corpus/cases must contain JSON files");
     let mut cases = Vec::new();
-    let mut problems = Vec::new();
     for path in &paths {
         let raw = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         let case: CorpusCase = serde_json::from_str(&raw)
             .unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()));
-        let classification = classifications.get(&case.id).cloned().unwrap_or_default();
-        problems.extend(check_case_shape(&case, &classification));
         cases.push(case);
     }
-    for id in classifications.keys() {
-        if !cases.iter().any(|c| &c.id == id) {
-            problems.push(format!(
-                "coverage manifest classifies {id}, which is not a corpus file"
-            ));
-        }
-    }
+    let problems = structure_problems(&cases, &manifest_classifications(), &CASE_REGISTRY);
     assert!(
         problems.is_empty(),
         "corpus structure/provenance problems:\n{}",
@@ -115,7 +118,11 @@ fn assert_complete(paths: &[PathBuf], executed: &[String], failures: &[String]) 
     );
     let seen: BTreeSet<&str> = executed.iter().map(String::as_str).collect();
     assert_eq!(seen.len(), paths.len(), "every case must be accounted for");
-    assert_eq!(executed.len(), 9, "the frozen corpus gate is 9/9");
+    assert_eq!(
+        executed.len(),
+        CASE_REGISTRY.len(),
+        "the frozen corpus gate is 9/9"
+    );
 }
 
 /// A connected real worker, or `None` where the environment does not require one.

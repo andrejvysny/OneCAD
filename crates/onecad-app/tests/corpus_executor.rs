@@ -10,8 +10,9 @@
 //!
 //! * **The classification was a hardcoded table in this file.** The coverage
 //!   manifest (`docs/qa/modeling-operation-coverage.json`) also classifies every
-//!   case, and the two could disagree without either failing. The manifest is now
-//!   the single source: this test READS it, and a case missing from it is an error.
+//!   case, and the two could disagree without either failing. `CASE_REGISTRY` now
+//!   binds each case to its runner and expected class, and the structure check
+//!   requires disk, manifest and registry to agree before a worker starts.
 //! * **The one executed case asserted its last volume and nothing else.** Region
 //!   counts, body events, solid counts and face counts sat in `expected` unread.
 //! * **`expected` was never checked for provenance.** WP4.4 requires the citations
@@ -54,6 +55,7 @@ use onecad_core::sketch::{
     Constraint, CurvePosition, Sketch, SketchAttachment, SketchEntity, WorldPlane,
 };
 
+use onecad_app::dto::SketchRegionDto;
 use onecad_app::worker::manager::SupervisorConfig;
 use onecad_app::worker::wire::{sketch_wire, GestureTarget};
 use onecad_app::worker::{
@@ -70,3 +72,5 @@ include!("corpus_executor/boolean_fillet.rs");
 include!("corpus_executor/solver.rs");
 include!("corpus_executor/entry.rs");
 include!("corpus_executor/controls.rs");
+include!("corpus_executor/registry_controls.rs");
+include!("corpus_executor/region_controls.rs");

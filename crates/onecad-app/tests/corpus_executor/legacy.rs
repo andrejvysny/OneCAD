@@ -341,7 +341,6 @@ async fn run_loop_detection(wm: &WorkerManager, case: &CorpusCase) -> Result<(),
             "regions_ellipse" => &expected.ellipse,
             _ => return Err(format!("no typed expected block for {}", op.op_id)),
         };
-        let claim = recorded.new_stack.as_deref().unwrap_or(recorded);
         let what = format!("{} / {}", case.id, op.op_id);
         let entities = op
             .sketch
@@ -359,35 +358,46 @@ async fn run_loop_detection(wm: &WorkerManager, case: &CorpusCase) -> Result<(),
             .await
             .map_err(|e| format!("{what}: SketchRegions failed: {e}"))?;
 
-        // `regions` is either an exact count or the ">=1" the C++ test asserts.
-        match &claim.regions {
-            CountClaim::Exact(want) => {
-                if detected.regions.len() as u64 != *want {
-                    return Err(format!(
-                        "{what}: expected {want} region(s), detected {}",
-                        detected.regions.len()
-                    ));
-                }
-            }
-            CountClaim::AtLeastOne(token) if token == ">=1" => {
-                if detected.regions.is_empty() {
-                    return Err(format!(
-                        "{what}: expected at least one region, detected none"
-                    ));
-                }
-            }
-            CountClaim::AtLeastOne(token) => {
-                return Err(format!("{what}: unreadable regions claim {token}"));
-            }
-        }
+        check_region_claim(&op.op_id, recorded, &detected.regions, &what)?;
+    }
+    Ok(())
+}
 
-        if let Some(holes) = claim.holes {
-            let detected_holes: usize = detected.regions.iter().map(|r| r.holes.len()).sum();
-            if detected_holes as u64 != holes {
+fn check_region_claim(
+    _op_id: &str,
+    recorded: &RegionClaim,
+    detected: &[SketchRegionDto],
+    what: &str,
+) -> Result<(), String> {
+    let claim = recorded.new_stack.as_deref().unwrap_or(recorded);
+    // `regions` is either an exact count or the ">=1" the C++ test asserts.
+    match &claim.regions {
+        CountClaim::Exact(want) => {
+            if detected.len() as u64 != *want {
                 return Err(format!(
-                    "{what}: expected {holes} hole(s), detected {detected_holes}"
+                    "{what}: expected {want} region(s), detected {}",
+                    detected.len()
                 ));
             }
+        }
+        CountClaim::AtLeastOne(token) if token == ">=1" => {
+            if detected.is_empty() {
+                return Err(format!(
+                    "{what}: expected at least one region, detected none"
+                ));
+            }
+        }
+        CountClaim::AtLeastOne(token) => {
+            return Err(format!("{what}: unreadable regions claim {token}"));
+        }
+    }
+
+    if let Some(holes) = claim.holes {
+        let detected_holes: usize = detected.iter().map(|r| r.holes.len()).sum();
+        if detected_holes as u64 != holes {
+            return Err(format!(
+                "{what}: expected {holes} hole(s), detected {detected_holes}"
+            ));
         }
     }
     Ok(())
