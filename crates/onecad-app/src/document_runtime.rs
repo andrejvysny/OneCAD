@@ -84,7 +84,7 @@ use onecad_core::regen::{
     ResolveRequest, Signature, SnapshotPublisher, StoppedReason, TessellateSpec,
     UnresolvedVariable,
 };
-use onecad_core::sketch::{CurveParams, Sketch, SketchAttachment, WorldPlane};
+use onecad_core::sketch::{Constraint, CurveParams, Sketch, SketchAttachment, WorldPlane};
 
 use crate::document_runtime::solver_lane::{Claim, LaneOwner, SolverLaneClaims};
 use crate::dto::variable_dtos;
@@ -1493,6 +1493,7 @@ impl DocumentRuntime {
             return Err(DomainError::ReadOnly);
         }
         self.reject_timeline_body_delete(&cmd)?;
+        self.reject_rename_in_open_sketch(&cmd)?;
         let mut cmd = self.hydrate_ref_intents(cmd);
         self.validate_edit_import_identities(&mut cmd)?;
         let staged = self.staged_ids_in(std::slice::from_ref(&cmd));
@@ -1587,6 +1588,7 @@ impl DocumentRuntime {
             {
                 self.reject_timeline_body_delete(&command)?;
             }
+            self.reject_rename_in_open_sketch(&command)?;
             let mut command = self.hydrate_ref_intents(command);
             self.validate_edit_import_identities(&mut command)?;
             hydrated.push(command);
@@ -1698,6 +1700,24 @@ impl DocumentRuntime {
                     "body {body} is produced by the timeline — delete its producing feature instead"
                 )));
             }
+        }
+        Ok(())
+    }
+
+    /// Refuses a variable rename while a sketch is open (ONECAD-372).
+    ///
+    /// A rename rewrites sketch dimensions, but the open visit holds snapshots with
+    /// the old name (its entry state, a drag's `before`) and can only squash or
+    /// discard a run of its own sketch edits. A rename in that run would leave
+    /// Cancel unable to discard, so the visit ends first.
+    fn reject_rename_in_open_sketch(&self, cmd: &EditCommand) -> Result<(), DomainError> {
+        let open = self.sketch_session.is_some()
+            || self.active_gesture.is_some()
+            || self.native_gesture.is_some();
+        if open && matches!(cmd, EditCommand::RenameVariable { .. }) {
+            return Err(DomainError::Validation(
+                "finish or cancel the open sketch before renaming a variable".into(),
+            ));
         }
         Ok(())
     }
@@ -4714,7 +4734,7 @@ impl DocumentRuntime {
             let solve = self
                 .sketch_solve
                 .get(id)
-                .filter(|solved| solved.token == geometry_token);
+                .filter(|solved| solved.token == sketch_solve_token(sk));
             sketches.insert(
                 id.to_string(),
                 SketchDto {
@@ -4723,7 +4743,7 @@ impl DocumentRuntime {
                     visible: doc.sketch_visible(*id),
                     dof: solve.map(|solved| solved.dof),
                     status: solve.map(|solved| solved.status.tree_status()),
-                    solve_geometry_token: solve.map(|solved| solved.token.clone()),
+                    solve_geometry_token: solve.map(|_| geometry_token.clone()),
                     geometry_token,
                     host_face: sketch_host_face(sk),
                 },
@@ -5257,7 +5277,7 @@ impl DocumentRuntime {
     pub fn get_sketch(&self, sketch_id: SketchId) -> Result<SketchSessionDto, EngineError> {
         let sketch = self.sketch_or_err(sketch_id, "getSketch")?;
         let (plane, entities, constraints) = crate::worker::wire::sketch_wire(&sketch);
-        let token = sketch_geometry_token(&sketch);
+        let token = sketch_solve_token(&sketch);
         let solved = self
             .sketch_solve
             .get(&sketch_id)
@@ -6893,7 +6913,7 @@ impl DocumentRuntime {
                 sketch_adoption::CachedSketchSolve {
                     dof: solved.dof,
                     status: solved.status,
-                    token: sketch_geometry_token(current),
+                    token: sketch_solve_token(current),
                     conflicting: solved.conflicting.clone(),
                     truth: solved.truth.clone(),
                 },
@@ -7880,12 +7900,26 @@ fn produced_bodies_of(
 /// changing those must not force a profile refetch. Authoritative ordered
 /// geometry and constraints are serde-stable and finite by domain invariant.
 fn sketch_geometry_token(sketch: &Sketch) -> String {
+    constrained_geometry_token(sketch, sketch.constraints())
+}
+
+/// What a cached solve is valid for: the geometry token without expression texts.
+/// The solver only ever saw the numbers, so renaming a variable keeps the solve.
+fn sketch_solve_token(sketch: &Sketch) -> String {
+    let mut constraints = sketch.constraints().to_vec();
+    for value in constraints.iter_mut().filter_map(Constraint::value_mut) {
+        value.expr = None;
+    }
+    constrained_geometry_token(sketch, &constraints)
+}
+
+fn constrained_geometry_token(sketch: &Sketch, constraints: &[Constraint]) -> String {
     let geometry = (
         "onecad-sketch-geometry-v1",
         &sketch.plane,
         &sketch.attachment,
         sketch.entities(),
-        sketch.constraints(),
+        constraints,
     );
     let bytes = serde_json::to_vec(&geometry)
         .expect("validated sketch geometry must serialize deterministically");

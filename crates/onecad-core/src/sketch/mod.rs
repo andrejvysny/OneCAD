@@ -490,6 +490,16 @@ impl Sketch {
         &self.constraints
     }
 
+    /// The dimensional values, in constraint order. Ids and references stay out of
+    /// reach, so the lookup indexes cannot go stale.
+    pub(crate) fn dimensions_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut crate::document::variables::Scalar> {
+        self.constraints
+            .iter_mut()
+            .filter_map(Constraint::value_mut)
+    }
+
     /// Looks up an entity by id (via the rebuilt index).
     #[must_use]
     pub fn get_entity(&self, id: EntityId) -> Option<&SketchEntity> {

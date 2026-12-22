@@ -55,6 +55,9 @@ use onecad_app::worker::{
     resolve_worker_path, ElementQuery, MeshProvider, SolverEngine, WorkerManager,
 };
 
+#[path = "variable_driven_ops/rename.rs"]
+mod rename;
+
 // Fixed ids.
 const SKETCH_REC: u128 = 0xBE0;
 const EXTRUDE_REC: u128 = 0xBE1;

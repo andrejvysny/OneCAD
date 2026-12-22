@@ -2042,8 +2042,8 @@ impl DocumentSession {
     /// undoable step.
     ///
     /// Refused as a whole — nothing written — when the new name is illegal, is
-    /// already taken, or when ANY expression that would have to be rewritten
-    /// cannot be parsed. A partial rename is a document whose numbers silently
+    /// already taken, or when ANY variable, op or sketch-dimension expression
+    /// cannot be parsed (it might be a reference). A partial rename is a document whose numbers silently
     /// stop tracking their variable, which is the failure mode this whole pass
     /// exists to remove.
     fn rename_variable(
@@ -2123,19 +2123,54 @@ impl DocumentSession {
             }
         }
 
-        // 3. Commit both halves together (every refusal above happened first).
+        // 3. The rewritten sketch dimensions.
+        let sketches = self.renamed_sketches(&old_name, new_name)?;
+
+        // 4. Commit all three together (every refusal above happened first).
+        let mut outcome = self.variable_outcome();
+        outcome.projection_delta.timeline_changed = true;
+        for sketch in sketches {
+            let id = sketch.id;
+            outcome.projection_delta.sketches.push(id);
+            let prior = self.document.sketches.insert(id, sketch).map(Box::new);
+            restores.push(Inverse::RestoreSketch { id, prior });
+        }
         self.document.variables = next_vars;
         let cursor = self.document.timeline.cursor();
         self.document.timeline = Timeline::from_records(records);
         self.document.timeline.set_cursor(cursor);
         self.rebuild_graph();
-
-        let mut outcome = self.variable_outcome();
-        outcome.projection_delta.timeline_changed = true;
         restores.push(Inverse::RestoreVariables {
             table: Box::new(prior_vars),
         });
         Ok((outcome, Inverse::Composite(restores)))
+    }
+
+    /// The sketches whose dimensions reference `old`, with those texts rewritten.
+    ///
+    /// Text only: the cached values, an angle's radians included, still hold, since
+    /// a rename evaluates nothing. A `Sketch` record needs no rewrite: its wire
+    /// snapshot carries resolved numbers without their expressions.
+    fn renamed_sketches(&self, old: &str, new: &str) -> Result<Vec<Sketch>, DomainError> {
+        let mut renamed = Vec::new();
+        for sketch in self.document.sketches.values() {
+            let mut next = sketch.clone();
+            let site = format!("a dimension of sketch `{}`", sketch.name);
+            let mut changed = false;
+            for value in next.dimensions_mut() {
+                let Some(text) = value.expr.as_deref() else {
+                    continue;
+                };
+                if let Some(rewritten) = rename_in(text, old, new, &site)? {
+                    value.expr = Some(rewritten);
+                    changed = true;
+                }
+            }
+            if changed {
+                renamed.push(next);
+            }
+        }
+        Ok(renamed)
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

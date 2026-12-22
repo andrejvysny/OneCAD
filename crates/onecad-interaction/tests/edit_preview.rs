@@ -167,7 +167,7 @@ fn a_kernel_refusal_keeps_its_diagnostics() {
         assert!(!tool.ready());
         assert!(
             matches!(&tool.preview, PreviewStatus::Refused { diagnostics, .. }
-                if diagnostics == &[named.clone()]),
+                if diagnostics == std::slice::from_ref(&named)),
             "{:?}",
             tool.preview
         );

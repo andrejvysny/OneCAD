@@ -454,6 +454,19 @@ impl Constraint {
             _ => None,
         }
     }
+
+    /// Mutable [`value`](Self::value), for the same six dimensional kinds.
+    pub fn value_mut(&mut self) -> Option<&mut Scalar> {
+        match self {
+            Self::Distance { value, .. }
+            | Self::HorizontalDistance { value, .. }
+            | Self::VerticalDistance { value, .. }
+            | Self::Angle { value, .. }
+            | Self::Radius { value, .. }
+            | Self::Diameter { value, .. } => Some(value),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
