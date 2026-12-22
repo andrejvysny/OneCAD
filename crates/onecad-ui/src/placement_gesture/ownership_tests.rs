@@ -167,9 +167,11 @@ fn refusal(host: &mut Headless, body: BodyId) -> Option<String> {
 #[test]
 fn hover_and_commit_agree_on_the_edited_instances_own_bodies() {
     let mut host = Headless::with_document();
-    let (own, other) = (RecordId::new(), RecordId::new());
+    // The bodies coincide and a pick breaks the tie by the lowest id, so both own outputs
+    // sort before the lookalike: only skipping them can reach it.
+    let outputs = [1, 2].map(|n| BodyId(uuid::Uuid::from_u128(n)));
+    let [own, other] = [3, 4].map(|n| RecordId(uuid::Uuid::from_u128(n)));
     // Ids are no evidence of the producer, in either direction.
-    let outputs = [BodyId::new(), BodyId::new()];
     let lookalike = BodyId(own.0);
     show(
         &mut host,
@@ -179,6 +181,9 @@ fn hover_and_commit_agree_on_the_edited_instances_own_bodies() {
             (lookalike, Some(other)),
         ],
     );
+    edit(&mut host, other);
+    assert_eq!(hovered(&mut host), Some(outputs[0]), "nearest to others");
+    host.app.dispatch(Action::Cancel);
     edit(&mut host, own);
     assert_eq!(hovered(&mut host), Some(lookalike), "falls through its own");
     for body in outputs {
