@@ -118,26 +118,31 @@ fn assert_complete(paths: &[PathBuf], executed: &[String], failures: &[String]) 
     assert_eq!(executed.len(), 9, "the frozen corpus gate is 9/9");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn corpus_cases_execute_9_of_9() {
-    let (paths, cases) = load_cases();
+/// A connected real worker, or `None` where the environment does not require one.
+async fn connected_worker() -> Option<WorkerManager> {
     let Some(bin) = real_worker() else {
         assert!(
             std::env::var("ONECAD_REQUIRE_WORKER").as_deref() != Ok("1"),
             "ONECAD_REQUIRE_WORKER=1 but no worker binary resolved"
         );
-        eprintln!(
-            "skip (execution half): no worker binary; {} cases shape-checked",
-            cases.len()
-        );
-        return;
+        eprintln!("skip (execution half): no worker binary");
+        return None;
     };
-
     let wm = WorkerManager::spawn(SupervisorConfig::production(bin));
     assert!(
         wm.wait_ready(Duration::from_secs(10)).await,
         "worker must connect"
     );
+    Some(wm)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corpus_cases_execute_9_of_9() {
+    let (paths, cases) = load_cases();
+    let Some(wm) = connected_worker().await else {
+        eprintln!("{} cases shape-checked only", cases.len());
+        return;
+    };
 
     let mut epoch = WorkerEpoch(1);
     let mut executed: Vec<String> = Vec::new();

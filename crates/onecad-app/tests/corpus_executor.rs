@@ -46,7 +46,7 @@ use onecad_core::ids::{
 };
 use onecad_core::math::{Vec2, Vec3};
 use onecad_core::regen::{
-    Fencing, GeometryEngine, Lod, OpenSessionRequest, PlanArtifacts, PlanContext, PlanEvent,
+    EngineError, Fencing, GeometryEngine, HistoryPrefixHash, Lod, OpenSessionRequest, PlanArtifacts, PlanContext, PlanEvent,
     PlanPrepared, PlanRequest, PolicyVersions, RegenPlanner, RegenRequest, ResolveOutcome,
     ResolveRef, ResolveRequest, SessionMode, StoppedReason,
 };
@@ -69,3 +69,4 @@ include!("corpus_executor/legacy.rs");
 include!("corpus_executor/boolean_fillet.rs");
 include!("corpus_executor/solver.rs");
 include!("corpus_executor/entry.rs");
+include!("corpus_executor/controls.rs");

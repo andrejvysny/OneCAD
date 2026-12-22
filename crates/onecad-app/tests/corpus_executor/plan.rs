@@ -172,24 +172,49 @@ fn plan_request_from(tl: &Timeline, job: u128, epoch: WorkerEpoch, from: usize) 
 async fn run_plan(
     wm: &WorkerManager,
     plan: PlanRequest,
-) -> Result<(PlanPrepared, BTreeMap<usize, Vec<BodyLifecycleEvent>>), String> {
+) -> Result<PlanOutcome, String> {
     let mut rx = wm.execute_plan(plan).await;
-    let mut prepared = None;
-    let mut failed = None;
-    let mut events: BTreeMap<usize, Vec<BodyLifecycleEvent>> = BTreeMap::new();
+    let mut stream = Vec::new();
     while let Some(ev) = rx.recv().await {
+        stream.push(ev);
+    }
+    outcome_of(stream)
+}
+
+type PlanOutcome = (PlanPrepared, BTreeMap<usize, Vec<BodyLifecycleEvent>>);
+
+/// Judges a complete plan stream. `PlanEvent` promises exactly one terminal, so a
+/// second one of either kind is a contradiction, not a tie the last event wins.
+fn outcome_of(stream: Vec<PlanEvent>) -> Result<PlanOutcome, String> {
+    let mut terminals = Vec::new();
+    let mut events: BTreeMap<usize, Vec<BodyLifecycleEvent>> = BTreeMap::new();
+    for ev in stream {
         match ev {
-            PlanEvent::Prepared(p) => prepared = Some(p),
-            PlanEvent::Failed(e) => failed = Some(e),
+            PlanEvent::Prepared(p) => terminals.push(Ok(p)),
+            PlanEvent::Failed(e) => terminals.push(Err(e)),
             PlanEvent::Step(step) => {
                 events.insert(step.step_index, step.body_events);
             }
         }
     }
-    match (prepared, failed) {
-        (Some(p), _) => Ok((p, events)),
-        (None, Some(e)) => Err(format!("plan failed: {e}")),
-        (None, None) => Err("plan produced no terminal event".into()),
+    if terminals.len() > 1 {
+        let seen: Vec<String> = terminals
+            .iter()
+            .map(|terminal| match terminal {
+                Ok(p) => format!("Prepared({:?})", p.stopped_reason),
+                Err(e) => format!("Failed({e})"),
+            })
+            .collect();
+        return Err(format!(
+            "plan produced {} terminal events: {}",
+            seen.len(),
+            seen.join(", ")
+        ));
+    }
+    match terminals.pop() {
+        Some(Ok(p)) => Ok((p, events)),
+        Some(Err(e)) => Err(format!("plan failed: {e}")),
+        None => Err("plan produced no terminal event".into()),
     }
 }
 

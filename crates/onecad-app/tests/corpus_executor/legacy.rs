@@ -212,6 +212,65 @@ async fn run_sketch_extrude_blind(
     Ok(())
 }
 
+async fn run_and_accept(
+    wm: &WorkerManager,
+    plan: PlanRequest,
+    job: u128,
+    epoch: WorkerEpoch,
+    what: &str,
+) -> Result<PlanOutcome, String> {
+    let (prepared, events) = run_plan(wm, plan).await?;
+    if prepared.stopped_reason != StoppedReason::Completed {
+        return Err(format!("{what}: plan stopped: {:?}", prepared.stopped_reason));
+    }
+    accept(wm, job, epoch).await?;
+    Ok((prepared, events))
+}
+
+/// The through-all cut, planned in TWO stages because its two volumes never exist on
+/// the same head: the base box is accepted and measured first, then the cut runs on
+/// it. Measured only at the end, a wrong base whose cut compensates looks correct.
+async fn run_through_all_cut(
+    wm: &WorkerManager,
+    case: &CorpusCase,
+    claim: &ThroughAllClaim,
+    epoch: WorkerEpoch,
+) -> Result<(), String> {
+    let what = format!("{} / throughAllCut", case.id);
+    let (full, mut labels) = timeline_of(case, Some("throughAllCut"))?;
+    let base_record = RecordId(labels.uuid("op_base_box"));
+    let body = body_of_record(base_record);
+    let cut_from = full
+        .index_of(base_record)
+        .ok_or_else(|| format!("{what}: no base box step"))?
+        + 1;
+
+    let base = timeline(full.records().iter().take(cut_from).cloned());
+    let base_what = format!("{what} baseBox");
+    run_and_accept(wm, plan_request(&base, 0xB1, epoch), 0xB1, epoch, &base_what).await?;
+    check_volume_claim(&claim.base_box, volume_of(wm, body).await?, &base_what)?;
+
+    let cut_plan = plan_request_from(&full, 0xB4, epoch, cut_from);
+    let (prepared, events) = run_and_accept(wm, cut_plan, 0xB4, epoch, &what).await?;
+    check_lifecycle_claims(
+        &claim.body_events,
+        events.values().next_back().map_or(&[], Vec::as_slice),
+        &what,
+    )?;
+    let outputs = prepared.per_step.last().map(|step| step.body_ids.as_slice());
+    if (outputs == Some(&[body])) != claim.target_body_preserved {
+        return Err(format!(
+            "{what}: targetBodyPreserved is {}, base body {body}, cut produced {outputs:?}",
+            claim.target_body_preserved
+        ));
+    }
+    check_volume_claim(
+        &claim.after_cut,
+        volume_of(wm, body).await?,
+        &format!("{what} afterCut"),
+    )
+}
+
 /// `b_extrude_throughall_symmetric_twodir` — three INDEPENDENT scenarios (the C++
 /// oracles are separate documents), each its own plan against a reset session.
 async fn run_extrude_end_conditions(
@@ -221,56 +280,29 @@ async fn run_extrude_end_conditions(
 ) -> Result<WorkerEpoch, String> {
     let expected: EndConditionExpected = serde_json::from_value(case.expected.clone())
         .map_err(|e| format!("{} expected schema: {e}", case.id))?;
-    let scenarios: [(&str, &VolumeClaim, u128, &str); 3] = [
-        (
-            "throughAllCut",
-            &expected.through_all_cut,
-            0xB1,
-            "op_base_box",
-        ),
+    epoch = reset_document(wm, "throughAllCut", epoch).await?;
+    run_through_all_cut(wm, case, &expected.through_all_cut, epoch).await?;
+
+    let scenarios: [(&str, &VolumeClaim, u128, &str); 2] = [
         ("twoDirection", &expected.two_direction, 0xB2, "op_twodir"),
         ("symmetric", &expected.symmetric, 0xB3, "op_symmetric"),
     ];
     for (scenario, claim, job, body_op) in scenarios {
         epoch = reset_document(wm, scenario, epoch).await?;
-        let (tl, mut labels) = timeline_of(case, Some(scenario))?;
-        let (prepared, events) = run_plan(wm, plan_request(&tl, job, epoch)).await?;
-        if prepared.stopped_reason != StoppedReason::Completed {
-            return Err(format!(
-                "{scenario}: plan stopped: {:?}",
-                prepared.stopped_reason
-            ));
-        }
-        accept(wm, job, epoch).await?;
-
         let what = format!("{} / {scenario}", case.id);
+        let (tl, mut labels) = timeline_of(case, Some(scenario))?;
+        let plan = plan_request(&tl, job, epoch);
+        let (_, events) = run_and_accept(wm, plan, job, epoch, &what).await?;
         let body = body_of_record(RecordId(labels.uuid(body_op)));
-
-        // The through-all case claims BOTH volumes: the base box before the cut and
-        // the result after it. Only the second is measurable on the final head, so
-        // the first is asserted through the step that produced it.
-        if let Some(after) = &claim.after_cut {
+        // `symmetric` states no body events: the C++ suite never captured any.
+        if !claim.body_events.is_empty() {
             check_lifecycle_claims(
                 &claim.body_events,
-                events.values().last().map_or(&[], Vec::as_slice),
+                events.values().next_back().map_or(&[], Vec::as_slice),
                 &what,
             )?;
-            check_volume_claim(
-                after,
-                volume_of(wm, body).await?,
-                &format!("{what} afterCut"),
-            )?;
-        } else {
-            let last_step = events.keys().copied().next_back().unwrap_or(0);
-            if !claim.body_events.is_empty() {
-                check_lifecycle_claims(
-                    &claim.body_events,
-                    events.get(&last_step).map_or(&[], Vec::as_slice),
-                    &what,
-                )?;
-            }
-            check_volume_claim(claim, volume_of(wm, body).await?, &what)?;
         }
+        check_volume_claim(claim, volume_of(wm, body).await?, &what)?;
     }
     Ok(epoch)
 }

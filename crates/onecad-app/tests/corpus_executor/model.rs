@@ -127,8 +127,16 @@ struct VolumeClaim {
     tol: Option<f64>,
     #[serde(rename = "bodyEvents", default)]
     body_events: Vec<LifecycleClaim>,
-    #[serde(rename = "afterCut")]
-    after_cut: Option<Box<VolumeClaim>>,
+}
+
+/// The through-all case claims BOTH volumes, and that one body carries them.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThroughAllClaim {
+    base_box: VolumeClaim,
+    after_cut: VolumeClaim,
+    body_events: Vec<LifecycleClaim>,
+    target_body_preserved: bool,
 }
 
 impl VolumeClaim {
@@ -167,7 +175,7 @@ struct DerivedCount {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EndConditionExpected {
-    through_all_cut: VolumeClaim,
+    through_all_cut: ThroughAllClaim,
     two_direction: VolumeClaim,
     symmetric: VolumeClaim,
 }
