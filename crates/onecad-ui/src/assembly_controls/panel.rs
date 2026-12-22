@@ -453,15 +453,26 @@ fn joints(app: &mut App, ui: &mut egui::Ui, projection: &AssemblyProjectionDto) 
             unbound: Vec::new(),
         });
     }
-    if let Some(report) = &state.report {
-        ui.label(format!(
-            "Last solve — remaining DOF: {} · residual {:.3e} · redundant {}",
-            report.remaining_dof, report.max_residual, report.redundant_constraints
-        ));
-    }
+    last_solve(app, ui);
     if let Some(action) = action {
         submit(app, action);
     }
+}
+
+fn last_solve(app: &App, ui: &mut egui::Ui) {
+    let (Some(solved), Some(display)) = (&app.doc.assembly_controls.report, &app.doc.display)
+    else {
+        return;
+    };
+    if !solved.describes(display) {
+        ui.label("The last solve is out of date. Solve again to see the remaining DOF.");
+        return;
+    }
+    let report = &solved.report;
+    ui.label(format!(
+        "Last solve — remaining DOF: {} · residual {:.3e} · redundant {}",
+        report.remaining_dof, report.max_residual, report.redundant_constraints
+    ));
 }
 
 fn origin_binding_buttons(

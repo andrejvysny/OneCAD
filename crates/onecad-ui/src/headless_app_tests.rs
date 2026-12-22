@@ -7,10 +7,9 @@ use std::sync::Arc;
 pub(crate) struct Headless {
     pub app: App,
     pub ctx: egui::Context,
+    pub size: egui::Vec2,
     _root: tempfile::TempDir,
 }
-
-pub(crate) const SCREEN: egui::Vec2 = egui::vec2(1200.0, 800.0);
 
 impl Headless {
     /// An app on Desktop's render profile with one new, empty document.
@@ -46,7 +45,7 @@ impl Headless {
     /// One host frame, as eframe drives it.
     pub(crate) fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
             focused: true,
             events,
             ..Default::default()
@@ -54,6 +53,23 @@ impl Headless {
         let mut output = self.app.frame(&self.ctx, raw);
         output.textures_delta.clear();
         output
+    }
+
+    /// Every text painted by a frame without input.
+    pub(crate) fn texts(&mut self) -> Vec<String> {
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts)),
+                _ => {}
+            }
+        }
+        let output = self.frame(vec![]);
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
     }
 
     /// Frames until `done`, which must happen within ten seconds.
@@ -115,6 +131,7 @@ pub(crate) fn app(profile: onecad_render::RenderProfile) -> Headless {
     Headless {
         app,
         ctx,
+        size: egui::vec2(1200.0, 800.0),
         _root: root,
     }
 }

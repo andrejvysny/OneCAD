@@ -19,7 +19,7 @@ pub(super) struct Request {
 pub(super) async fn solve(
     backend: &Backend,
     mut request: Request,
-) -> Result<(Option<joint_execution::JointSolveReport>, bool), String> {
+) -> Result<(Option<Solved>, bool), String> {
     let mut bindings =
         api::get_joint_bindings(&backend.state, &request.session, request.generation)
             .await
@@ -55,12 +55,7 @@ pub(super) async fn solve(
     )
     .await
     .map_err(|error| error.to_string())?;
-    let changed = api::get_assembly_projection(&backend.state, &request.session)
-        .await
-        .map_or(true, |projection| {
-            projection.persisted_generation != request.generation
-        });
-    Ok((Some(report), changed))
+    Ok(super::solved(backend, request.session, request.generation, report).await)
 }
 
 async fn resolve_pick(

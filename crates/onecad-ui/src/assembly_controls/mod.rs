@@ -39,9 +39,26 @@ pub(crate) struct State {
     pub draft_scene: Option<onecad_scene::SceneIdentity>,
     pub draft: Option<Joint>,
     pub drive: bool,
-    pub report: Option<onecad_app::joint_execution::JointSolveReport>,
+    pub report: Option<Solved>,
     pub origin_picks: Vec<OriginPick>,
     pub unbound_sides: Vec<onecad_core::document::component::JointSide>,
+}
+
+/// A committed solve and the exact assembly it left behind.
+#[derive(Debug, Clone)]
+pub(crate) struct Solved {
+    pub report: onecad_app::joint_execution::JointSolveReport,
+    pub session: String,
+    pub generation: u64,
+}
+
+impl Solved {
+    /// Whether the numbers describe the displayed assembly. Every accepted edit, Undo and
+    /// Redo advances the generation, so an older solve never matches again.
+    pub(crate) fn describes(&self, display: &crate::bridge::Display) -> bool {
+        self.session == display.context.runtime_session
+            && self.generation == display.assembly.persisted_generation
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -78,7 +95,7 @@ pub(crate) struct Request {
 
 #[derive(Debug)]
 pub(crate) struct Reply {
-    pub report: Option<onecad_app::joint_execution::JointSolveReport>,
+    pub report: Option<Solved>,
     pub session: String,
     pub capture_error: Option<String>,
     pub changed: bool,
@@ -115,6 +132,10 @@ pub(crate) fn submit(app: &mut App, action: Action) {
             state.sequence = sequence;
             state.pending = true;
             state.pending_session = Some(display.context.runtime_session.clone());
+            if cancellation.is_some() {
+                // However this solve ends, the previous one is no longer the last.
+                state.report = None;
+            }
             state.cancellation = cancellation;
             app.doc.status = "Applying assembly change…".into();
             app.doc
@@ -146,7 +167,7 @@ pub(crate) fn receive(app: &mut App, sequence: u64, session: &str, result: Resul
     }
     state.pending = false;
     state.pending_session = None;
-    state.cancellation = None;
+    let solve = state.cancellation.take().is_some();
     let diagnostic_message = result.as_ref().err().cloned();
     let diagnostic_state = match &result {
         Ok(reply) if reply.capture_error.is_some() => DiagnosticState::Failed,
@@ -176,7 +197,12 @@ pub(crate) fn receive(app: &mut App, sequence: u64, session: &str, result: Resul
                 app.doc.status = "Assembly updated".into();
             }
         }
-        Err(error) => app.doc.status = format!("Assembly: {error}"),
+        Err(error) => {
+            if solve {
+                state.report = None;
+            }
+            app.doc.status = format!("Assembly: {error}");
+        }
     }
     app.doc.diagnostics.record(
         Source::Assembly,

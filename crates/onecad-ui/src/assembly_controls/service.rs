@@ -1,4 +1,4 @@
-use super::{Action, Reply, Request};
+use super::{Action, Reply, Request, Solved};
 use crate::bridge::{Backend, Message};
 use onecad_app::{api, joint_execution};
 use std::sync::mpsc;
@@ -76,7 +76,7 @@ pub(crate) async fn run(backend: &mut Backend, request: Request) -> Result<Reply
 async fn execute_action(
     backend: &Backend,
     request: Request,
-) -> Result<(Option<joint_execution::JointSolveReport>, bool), String> {
+) -> Result<(Option<Solved>, bool), String> {
     let session = request.session.clone();
     match request.action {
         Action::Edit(edit) => {
@@ -105,12 +105,7 @@ async fn execute_action(
             )
             .await
             .map_err(|error| error.to_string())?;
-            let changed = api::get_assembly_projection(&backend.state, &session)
-                .await
-                .map_or(true, |projection| {
-                    projection.persisted_generation != request.generation
-                });
-            Ok((Some(report), changed))
+            Ok(solved(backend, session, request.generation, report).await)
         }
         Action::SolveBound {
             joints,
@@ -134,6 +129,29 @@ async fn execute_action(
             ))
             .await
         }
+    }
+}
+
+/// The solve with the generation it committed, read before anything else can edit the
+/// document, and whether it changed the document at all. A solve whose result cannot be
+/// attributed is not reported.
+async fn solved(
+    backend: &Backend,
+    session: String,
+    before: u64,
+    report: joint_execution::JointSolveReport,
+) -> (Option<Solved>, bool) {
+    match api::get_assembly_projection(&backend.state, &session).await {
+        Ok(projection) => {
+            let generation = projection.persisted_generation;
+            let solved = Solved {
+                report,
+                session,
+                generation,
+            };
+            (Some(solved), generation != before)
+        }
+        Err(_) => (None, true),
     }
 }
 

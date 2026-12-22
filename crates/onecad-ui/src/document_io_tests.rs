@@ -1166,7 +1166,8 @@ async fn native_assembly_controls_author_solve_undo_save_reopen() {
     .await
     .unwrap()
     .report
-    .unwrap();
+    .unwrap()
+    .report;
     assert_eq!(report.remaining_dof, 0);
     assert_eq!(
         api::get_assembly_projection(&backend.state, &session)

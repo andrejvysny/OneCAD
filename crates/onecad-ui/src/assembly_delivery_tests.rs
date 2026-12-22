@@ -16,12 +16,16 @@ fn permit() -> tokio::sync::OwnedSemaphorePermit {
         .unwrap()
 }
 
-fn report() -> onecad_app::joint_execution::JointSolveReport {
-    onecad_app::joint_execution::JointSolveReport {
-        iterations: 1,
-        max_residual: 0.0,
-        remaining_dof: 7,
-        redundant_constraints: 0,
+fn report(session: &str) -> crate::assembly_controls::Solved {
+    crate::assembly_controls::Solved {
+        report: onecad_app::joint_execution::JointSolveReport {
+            iterations: 1,
+            max_residual: 0.0,
+            remaining_dof: 7,
+            redundant_constraints: 0,
+        },
+        session: session.into(),
+        generation: 0,
     }
 }
 
@@ -48,7 +52,7 @@ async fn replacement_fences_queued_assembly_success_failure_and_prior_report() {
     state.pending = true;
     state.pending_session = Some(old.clone());
     state.cancellation = Some(cancellation.clone());
-    state.report = Some(report());
+    state.report = Some(report(&old));
     app.doc
         .bridge
         .submit(Command::Document(Request::New))
@@ -82,7 +86,7 @@ async fn replacement_fences_queued_assembly_success_failure_and_prior_report() {
     app.doc.status = "Current document".into();
     for result in [
         Ok(Reply {
-            report: Some(report()),
+            report: Some(report(&old)),
             session: old.clone(),
             capture_error: None,
             changed: true,
