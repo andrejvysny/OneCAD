@@ -152,3 +152,24 @@ async fn a_save_before_the_undo_is_published_carries_no_refusal() {
     published(&mut cold, RegenRequest::RevertToEnd { from: 0 }).await;
     assert_eq!(last_step(&cold), Some(1));
 }
+
+/// ONECAD-536: an edit that plans nothing carries the restart replay. That replay
+/// is claim-free, like the hook's own, and must keep the refusal.
+#[tokio::test]
+async fn a_restart_replay_carried_by_an_empty_plan_keeps_the_refusal() {
+    let (backend, mut rt) = refused_after_edit().await;
+    rt.apply(add_extrude(0x12, 5.0)).unwrap();
+    published(&mut rt, RegenRequest::ToEnd { from: 2 }).await;
+    let removed = rt
+        .apply(EditCommand::RemoveOperation {
+            record: RecordId(Uuid::from_u128(0x12)),
+        })
+        .unwrap();
+    assert_eq!(removed.dirty.unwrap().from, 2, "past the applied end");
+    assert_eq!(rt.on_worker_restart(WorkerEpoch(2)), None);
+    backend.plan_claims.lock().unwrap().clear();
+    published(&mut rt, RegenRequest::ToEnd { from: 2 }).await;
+    assert_eq!(last_step(&rt), Some(0));
+    assert_eq!(rt.repair_items().len(), 1);
+    assert_eq!(*backend.plan_claims.lock().unwrap(), vec![Some(0)]);
+}

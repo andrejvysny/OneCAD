@@ -113,6 +113,13 @@ pub fn regen_driver_with_started(
                     {
                         return Outcome::Superseded;
                     }
+                    // ONECAD-547: overtaken while it waited for the lock. Beginning
+                    // now would prepare at the successor's revision and absorb the
+                    // debt the successor must carry. It has no terminal: whoever
+                    // awaits this request ends on the successor's.
+                    if directive.cancel.is_cancelled() {
+                        return Outcome::Superseded;
+                    }
                     match rt.begin_regen(directive.request) {
                         Some(prepared) => prepared,
                         None => {
@@ -159,14 +166,12 @@ pub fn regen_driver_with_started(
                     let mut report = rt.finish_regen(driven);
                     let stranded = rt.take_stranded_regen();
                     let ready_retry = rt.take_ready_retry();
-                    // A re-prepared attempt (stranded or ready retry) that the
-                    // scheduler then cancelled was overtaken by a newer request.
-                    // That request owns the terminal; a `cancelled` here would
-                    // settle its awaiter early and could roll back the very
-                    // feature it is waiting on.
-                    if (attempts > 0 || ready_retried)
-                        && matches!(report.outcome, Outcome::Cancelled)
-                    {
+                    // The scheduler fires the token only for a newer request (or
+                    // at shutdown, which drops this future), so a successor owns
+                    // the terminal. This job may have begun at the revision of the
+                    // very commit that request belongs to (ONECAD-547): `cancelled`
+                    // here would settle that commit's awaiter and roll it back.
+                    if cancel.is_cancelled() && matches!(report.outcome, Outcome::Cancelled) {
                         report.outcome = Outcome::Superseded;
                     }
                     let projection = rt.projection();

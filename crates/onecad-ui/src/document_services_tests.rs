@@ -302,6 +302,8 @@ mod document_io_tests;
 
 #[path = "home_lifecycle_tests.rs"]
 mod home_lifecycle_tests;
+#[path = "regen_wait_tests.rs"]
+mod regen_wait_tests;
 
 #[tokio::test]
 async fn ordinary_startup_and_recovery_fallback_leave_no_document_but_new_is_real() {

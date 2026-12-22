@@ -169,6 +169,7 @@ impl DocumentRuntime {
         let dirty_floor = outcome.dirty_floor;
         let report = self.revert_report(outcome);
         self.after_mutation(dirty_floor);
+        self.note_regen_request(report.regen.is_some());
         if let Some(session) = &mut self.sketch_session {
             session.history_redo = match prepared.direction {
                 HistoryDirection::Undo => redo + 1,

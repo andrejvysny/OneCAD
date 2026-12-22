@@ -25,6 +25,7 @@ use onecad_core::math::{Vec2, Vec3};
 use onecad_core::regen::{CancelToken, RegenDirective, RegenScheduler, SchedulerStatus};
 use onecad_core::sketch::{Sketch, SketchEntity, WorldPlane};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::sync::{Notify, Semaphore};
@@ -33,8 +34,8 @@ use uuid::Uuid;
 /// Bound on every wait: a broken replay fails the test instead of hanging it.
 const WAIT: Duration = Duration::from_secs(60);
 
-/// Holds every launch until the test releases one, and lets the test end the
-/// current life on demand (the supervisor then sees an ordinary exit).
+/// Holds every launch until the test releases one, and lets the test kill the
+/// current worker process on demand (the supervisor then sees an ordinary exit).
 #[derive(Debug)]
 struct GatedHost {
     inner: SidecarHost,
@@ -66,7 +67,10 @@ impl WorkerInstance for Killable {
     async fn exited(&mut self) {
         tokio::select! {
             () = self.inner.exited() => {}
-            () = self.kill.notified() => {}
+            // SIGKILLs and reaps the real child.
+            () = self.kill.notified() => {
+                self.inner.force_kill().await;
+            }
         }
     }
 
@@ -88,6 +92,9 @@ struct Finished {
     changed: usize,
 }
 
+/// Runs once, synchronously, right after the next job began and released the lock.
+type OnBegin = Box<dyn FnOnce() + Send>;
+
 struct Harness {
     state: AppState,
     wm: WorkerManager,
@@ -95,8 +102,12 @@ struct Harness {
     kill: Arc<Notify>,
     reports: UnboundedReceiver<Finished>,
     /// Every job the scheduler handed the production driver.
-    jobs: UnboundedReceiver<RegenRequest>,
+    jobs: UnboundedReceiver<(RegenRequest, CancelToken)>,
     status: watch::Receiver<SchedulerStatus>,
+    on_begin: Arc<StdMutex<Option<OnBegin>>>,
+    /// Jobs that began (got a prepared plan).
+    begun: Arc<AtomicUsize>,
+    scheduler_task: tokio::task::JoinHandle<()>,
 }
 
 fn real_worker() -> Option<PathBuf> {
@@ -135,20 +146,29 @@ async fn harness(binary: PathBuf) -> Harness {
             changed: report.changed.len(),
         });
     });
+    let on_begin: Arc<StdMutex<Option<OnBegin>>> = Arc::default();
+    let begun = Arc::new(AtomicUsize::new(0));
+    let (hook, counted) = (on_begin.clone(), begun.clone());
     let driver = regen_driver_with_started(
         state.runtime.clone(),
         emit,
-        Arc::new(|_| {}),
+        Arc::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let hook = hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }),
         Arc::new(|_: CancelToken| Box::pin(async {})),
         state.autosave_tick.clone(),
     );
     let (job_tx, jobs) = unbounded_channel();
     let (scheduler, handle) = RegenScheduler::new(move |directive: RegenDirective| -> BoxFut {
-        let _ = job_tx.send(directive.request);
+        let _ = job_tx.send((directive.request, directive.cancel.clone()));
         driver(directive)
     });
     let status = handle.subscribe_status();
-    tokio::spawn(scheduler.run());
+    let scheduler_task = tokio::spawn(scheduler.run());
     assert!(state.scheduler.set(handle).is_ok());
     let (engine, meshes, solver, ..) = bundle_from(wm.clone());
     {
@@ -164,6 +184,9 @@ async fn harness(binary: PathBuf) -> Harness {
         reports,
         jobs,
         status,
+        on_begin,
+        begun,
+        scheduler_task,
     }
 }
 
@@ -241,10 +264,24 @@ async fn accept_feature(
     seed: u128,
     x: f64,
 ) -> (RecordId, u64, onecad_core::edit::CommandOutcome) {
+    let mut guard = h.state.runtime.lock().await;
+    let accepted = accept_on(guard.as_mut().unwrap(), seed, x);
+    (accepted.extrude, accepted.revision, accepted.outcome)
+}
+
+/// A feature commit whose regen is not requested yet.
+struct Accepted {
+    extrude: RecordId,
+    revision: u64,
+    outcome: onecad_core::edit::CommandOutcome,
+    /// The receipt the native host rolls a failed commit back with.
+    receipt: String,
+}
+
+fn accept_on(rt: &mut DocumentRuntime, seed: u128, x: f64) -> Accepted {
     let sketch_id = SketchId(Uuid::from_u128(seed));
     let extrude = RecordId(Uuid::from_u128(seed + 4));
-    let mut guard = h.state.runtime.lock().await;
-    let rt = guard.as_mut().unwrap();
+    let undo_position = rt.undo_position();
     let outcome = rt
         .apply_transaction(
             "Extrude",
@@ -270,8 +307,14 @@ async fn accept_feature(
             ],
         )
         .unwrap();
-    let revision = rt.fencing().get().0 .0;
-    (extrude, revision, outcome)
+    Accepted {
+        extrude,
+        revision: rt.fencing().get().0 .0,
+        outcome,
+        receipt: rt
+            .arm_operation_rollback(vec![extrude], undo_position)
+            .unwrap(),
+    }
 }
 
 async fn next_report(h: &mut Harness) -> Finished {
@@ -299,26 +342,85 @@ async fn drained_jobs(h: &mut Harness) -> Vec<RegenRequest> {
     .expect("the scheduler drains within the bound")
     .expect("the scheduler stays alive");
     let mut jobs = Vec::new();
-    while let Ok(job) = h.jobs.try_recv() {
+    while let Ok((job, _)) = h.jobs.try_recv() {
         jobs.push(job);
     }
     jobs
 }
 
-/// The quiet window [`assert_settled`] holds open after the pipeline drained.
-const SETTLE: Duration = Duration::from_millis(300);
+/// Hook and gate deliveries whose locked section ran on the open runtime. Each
+/// one enqueues inside that section, so a counted delivery has already sent
+/// whatever it was going to send.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Deliveries {
+    ready: usize,
+    restart: usize,
+    gate: usize,
+}
 
-/// After [`drained_jobs`]: holds a bounded quiet window, then asserts nothing
-/// arrived late — no job, no terminal — and the scheduler is still idle. A
-/// duplicate replay from a hook task scheduled behind the observed one would
-/// land inside the window instead of after the test.
-async fn assert_settled(h: &mut Harness) {
-    tokio::time::sleep(SETTLE).await;
-    assert_eq!(h.jobs.try_recv().ok(), None, "no late job");
+async fn deliveries(runtime: &Mutex<Option<DocumentRuntime>>) -> Deliveries {
+    let guard = runtime.lock().await;
+    let rt = guard.as_ref().unwrap();
+    Deliveries {
+        ready: rt.ready_hooks_delivered(),
+        restart: rt.restart_hooks_delivered(),
+        gate: rt.initial_claims_seen(),
+    }
+}
+
+/// Waits until at least `expected` was delivered.
+async fn wait_for_deliveries(h: &Harness, expected: Deliveries) {
+    let reached = tokio::time::timeout(WAIT, async {
+        loop {
+            let seen = deliveries(&h.state.runtime).await;
+            if seen.ready >= expected.ready
+                && seen.restart >= expected.restart
+                && seen.gate >= expected.gate
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "{expected:?} never reached the runtime");
+}
+
+const READY_ONCE: Deliveries = Deliveries {
+    ready: 1,
+    restart: 0,
+    gate: 0,
+};
+const READY_AND_GATE: Deliveries = Deliveries {
+    gate: 1,
+    ..READY_ONCE
+};
+const READY_THEN_RESTART: Deliveries = Deliveries {
+    restart: 1,
+    ..READY_ONCE
+};
+
+/// A request no document owns: the driver drops it before `begin_regen`.
+const SENTINEL: RegenRequest = RegenRequest::ToEnd { from: usize::MAX };
+
+/// After [`drained_jobs`]: asserts nothing else was ever going to arrive.
+///
+/// Every expected delivery has run, and each one enqueues before it is counted.
+/// The request queue is FIFO and an idle scheduler starts a request before it
+/// reads the next one, so a duplicate replay would be handed to the driver
+/// before the sentinel, and its terminal emitted before the sentinel starts.
+async fn assert_settled(h: &mut Harness, expected: Deliveries) {
+    wait_for_deliveries(h, expected).await;
+    h.state
+        .scheduler
+        .get()
+        .unwrap()
+        .request_for_runtime(SENTINEL, Some("no such runtime".into()));
+    assert_eq!(next_job(h).await.0, SENTINEL, "no late job");
     if let Ok(late) = h.reports.try_recv() {
         panic!("no late terminal, got {late:?}");
     }
-    assert_eq!(*h.status.borrow(), SchedulerStatus::Idle, "still idle");
+    assert_eq!(deliveries(&h.state.runtime).await, expected);
     assert!(!h
         .state
         .runtime
@@ -329,41 +431,12 @@ async fn assert_settled(h: &mut Harness) {
         .owes_geometry());
 }
 
-/// Waits until a ready hook's locked section has run on the open runtime.
-async fn wait_for_ready_hook(h: &Harness) {
-    let reached = tokio::time::timeout(WAIT, async {
-        loop {
-            {
-                let guard = h.state.runtime.lock().await;
-                if guard.as_ref().unwrap().ready_hooks_delivered() > 0 {
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    assert!(reached.is_ok(), "the ready hook never reached the runtime");
-}
-
-/// Waits until the gated first build's locked section has run.
-async fn wait_for_initial_claim(h: &Harness) {
-    let reached = tokio::time::timeout(WAIT, async {
-        loop {
-            {
-                let guard = h.state.runtime.lock().await;
-                if guard.as_ref().unwrap().initial_claims_seen() > 0 {
-                    return;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    assert!(
-        reached.is_ok(),
-        "the gated first build never reached the runtime"
-    );
+/// The next job handed to the driver, with its cancel token.
+async fn next_job(h: &mut Harness) -> (RegenRequest, CancelToken) {
+    tokio::time::timeout(WAIT, h.jobs.recv())
+        .await
+        .expect("a job within the bound")
+        .expect("the scheduler stays alive")
 }
 
 async fn wait_for_state(wm: &WorkerManager, wanted: WorkerState) {
@@ -434,7 +507,7 @@ async fn a_commit_that_failed_before_the_first_ready_publishes_once_ready() {
         vec![RegenRequest::RevertToEnd { from: 0 }],
         "exactly one replay, without further input"
     );
-    assert_settled(&mut h).await;
+    assert_settled(&mut h, READY_ONCE).await;
     assert_kept(&h, &[extrude], 1).await;
     h.wm.retire();
 }
@@ -482,10 +555,8 @@ async fn commit_races_the_first_ready(binary: PathBuf, gated: bool) {
     // gate) run.
     let (second, revision, outcome) = accept_feature(&h, 0x5366_0000, 20.).await;
     h.launches.add_permits(1);
-    wait_for_ready_hook(&h).await;
-    if gated {
-        wait_for_initial_claim(&h).await;
-    }
+    let delivered = if gated { READY_AND_GATE } else { READY_ONCE };
+    wait_for_deliveries(&h, delivered).await;
     h.state.scheduler.get().unwrap().handle(&outcome);
 
     let finished = next_report(&mut h).await;
@@ -496,7 +567,7 @@ async fn commit_races_the_first_ready(binary: PathBuf, gated: bool) {
         vec![RegenRequest::ToEnd { from: 2 }],
         "the commit's own regen is the only one, and it covers the debt"
     );
-    assert_settled(&mut h).await;
+    assert_settled(&mut h, delivered).await;
     assert_kept(&h, &[first, second], 2).await;
     h.wm.retire();
 }
@@ -529,7 +600,7 @@ async fn the_gated_first_build_and_the_ready_hook_enqueue_one_replay() {
         vec![RegenRequest::RevertToEnd { from: 0 }],
         "one replay between the gate and the hook"
     );
-    assert_settled(&mut h).await;
+    assert_settled(&mut h, READY_AND_GATE).await;
     assert_kept(&h, &[extrude], 1).await;
     h.wm.retire();
 }
@@ -569,7 +640,7 @@ async fn a_restart_replays_a_not_connected_commit_exactly_once() {
         vec![RegenRequest::RevertToEnd { from: 0 }],
         "the restart replay is the only one"
     );
-    assert_settled(&mut h).await;
+    assert_settled(&mut h, READY_THEN_RESTART).await;
     assert_kept(&h, &[first, second], 2).await;
     h.wm.retire();
 }
@@ -701,7 +772,17 @@ async fn the_ready_hook_reaches_only_the_runtime_bound_to_its_manager() {
             .ready_hooks_delivered()
     };
 
-    foreign.invoke_ready_hook(onecad_core::ids::WorkerEpoch(1));
+    let hook_of = |wm: &WorkerManager| {
+        ReadyTarget::bound_to(
+            wm,
+            state.runtime.clone(),
+            state.scheduler.clone(),
+            state.restart_owner.clone(),
+        )
+        .deliver(DocumentRuntime::on_worker_ready)
+    };
+    assert!(!hook_of(&foreign).await.unwrap(), "not the bound manager");
+    assert_eq!(delivered().await, 0, "a foreign manager's Ready never does");
     owner.invoke_ready_hook(onecad_core::ids::WorkerEpoch(1));
     let reached = tokio::time::timeout(WAIT, async {
         while delivered().await == 0 {
@@ -710,8 +791,6 @@ async fn the_ready_hook_reaches_only_the_runtime_bound_to_its_manager() {
     })
     .await;
     assert!(reached.is_ok(), "the bound manager's Ready reaches it");
-    tokio::time::sleep(SETTLE).await;
-    assert_eq!(delivered().await, 1, "a foreign manager's Ready never does");
     let guard = state.runtime.lock().await;
     assert!(
         guard.as_ref().unwrap().owes_geometry(),
@@ -840,7 +919,8 @@ async fn the_driver_re_prepares_once_when_ready_lands_mid_plan() {
     .await
     .unwrap()
     .unwrap();
-    tokio::time::sleep(SETTLE).await;
+    // `LastError` is published only after the driver's future returned, so no
+    // further attempt can start.
     assert_eq!(jobs.try_recv(), Ok(RegenRequest::ToEnd { from: 0 }));
     assert!(
         jobs.try_recv().is_err(),
@@ -855,3 +935,10 @@ async fn the_driver_re_prepares_once_when_ready_lands_mid_plan() {
     handle.shutdown();
     wm.retire();
 }
+
+#[path = "state_ready_replay_tests/owed_debt.rs"]
+mod owed_debt;
+#[path = "state_ready_replay_tests/restart_drills.rs"]
+mod restart_drills;
+#[path = "state_ready_replay_tests/superseded_jobs.rs"]
+mod superseded_jobs;

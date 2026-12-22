@@ -858,7 +858,7 @@ pub struct DocumentRuntime {
     /// The content edits no accepted publish has covered yet (SCHEMA §7.2
     /// `editedFrom`). See [`edit_claim`](Self::edit_claim).
     unaccepted_edit: Option<UnacceptedEdit>,
-    /// Revision of the newest mutation whose caller queues a regen of its own.
+    /// Revision of the newest mutation whose outcome asked its caller for a regen.
     regen_requested_at: u64,
     /// Set by `finish_regen` when a superseded job left geometry owed with no
     /// successor on the way. See [`take_stranded_regen`](Self::take_stranded_regen).
@@ -1327,11 +1327,13 @@ impl DocumentRuntime {
     /// new epoch so subsequent plans fence against it, and mark the document dirty
     /// so the caller's replay recomputes geometry. Called by the WorkerManager's
     /// restart hook (under the runtime lock).
-    pub fn on_worker_restart(&mut self, epoch: WorkerEpoch) {
+    ///
+    /// Returns the from-0 replay the caller must enqueue, or `None` when an
+    /// accepted edit's own regen, not begun yet, will carry it (ONECAD-536).
+    pub fn on_worker_restart(&mut self, epoch: WorkerEpoch) -> Option<RegenRequest> {
         self.fencing.set_epoch(epoch.0);
         self.dirty = true;
-        // The hook's from-0 replay covers whatever a worker-less regen owed.
-        self.owed_geometry.note_restart();
+        self.replay_after_restart()
     }
 
     /// Re-reads the engine's live epoch into the fencing cell.
@@ -1525,9 +1527,7 @@ impl DocumentRuntime {
         }
         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
         self.accept_repicked_inputs(&repicked);
-        if !matches!(outcome.regen, onecad_core::edit::RegenHint::None) {
-            self.regen_requested_at = self.fencing.revision().0;
-        }
+        self.note_regen_request(outcome.regen != onecad_core::edit::RegenHint::None);
         Ok(outcome)
     }
 
@@ -1604,6 +1604,7 @@ impl DocumentRuntime {
         }
         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
         self.accept_repicked_inputs(&repicked);
+        self.note_regen_request(outcome.regen != onecad_core::edit::RegenHint::None);
         Ok(outcome)
     }
 
@@ -1857,6 +1858,7 @@ impl DocumentRuntime {
         }
         let report = self.revert_report(outcome);
         self.after_mutation(dirty_floor);
+        self.note_regen_request(report.regen.is_some());
         self.drop_stale_sketch_session();
         Some(report)
     }
@@ -1890,6 +1892,7 @@ impl DocumentRuntime {
         }
         let report = self.revert_report(outcome);
         self.after_mutation(dirty_floor);
+        self.note_regen_request(report.regen.is_some());
         self.drop_stale_sketch_session();
         Ok(Some(report))
     }
@@ -2079,15 +2082,22 @@ impl DocumentRuntime {
         // it reverts. Insert-only — user-authored name/visible survive.
         self.session.adopt_regen_bodies(&self.regen.bodies);
         self.fencing.bump_revision();
-        // A mutation that dirtied the timeline has a caller that queues its regen.
-        if dirty_floor.is_some() {
-            self.regen_requested_at = self.fencing.revision().0;
-        }
         self.persisted_generation = self
             .persisted_generation
             .checked_add(1)
             .expect("persisted generation exhausted");
         self.dirty = true;
+    }
+
+    /// Records that the mutation just applied asked its caller for a regen.
+    ///
+    /// A dirty timeline alone is not that: a draft added behind the cursor and a
+    /// correction made while opening dirty it and queue nothing. Recording those
+    /// would leave the hooks waiting for a job that never comes.
+    fn note_regen_request(&mut self, requested: bool) {
+        if requested {
+            self.regen_requested_at = self.fencing.revision().0;
+        }
     }
 
     /// Whether the job just finished was superseded ONLY by mutations that queue
@@ -5420,6 +5430,7 @@ impl DocumentRuntime {
                     self.session.clear_redo();
                 }
                 self.after_mutation(dirty_floor);
+                self.note_regen_request(revert.regen.is_some());
                 Ok(CancelSketchOutcome {
                     discarded: true,
                     kept_reason: None,
@@ -5435,6 +5446,7 @@ impl DocumentRuntime {
                     let revert = self.revert_report(outcome);
                     self.session.clear_redo();
                     self.after_mutation(dirty_floor);
+                    self.note_regen_request(revert.regen.is_some());
                     Some(revert)
                 } else {
                     None
@@ -5626,6 +5638,9 @@ impl DocumentRuntime {
                             self.checkpoints.invalidate_from(dirty.from);
                         }
                         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
+                        self.note_regen_request(
+                            outcome.regen != onecad_core::edit::RegenHint::None,
+                        );
                         return Ok(Some(outcome));
                     }
                 }

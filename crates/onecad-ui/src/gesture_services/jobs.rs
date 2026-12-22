@@ -116,7 +116,7 @@ pub(super) async fn end(
     })
 }
 
-async fn wait(
+pub(super) async fn wait(
     state: &AppState,
     shared: &crate::bridge::Shared,
     events: &crate::event_mailbox::EventMailbox,
@@ -135,7 +135,7 @@ async fn wait(
                 _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
                 event = events.next() => match event {
                     crate::bridge::BackendEvent::WorkerFailed if crate::services::current_worker_failed(state) => return Err("Geometry worker failed; accepted history was preserved".into()),
-                    crate::bridge::BackendEvent::Regen(result) if result.runtime_session == session && result.source_revision == revision => {
+                    crate::bridge::BackendEvent::Regen(result) if result.runtime_session == session && result.source_revision == revision && result.outcome != "superseded" => {
                         return crate::sketch_completion::completion_error(&result).map_or(Ok(()), Err);
                     }
                     crate::bridge::BackendEvent::Regen(result) if result.runtime_session != session || result.source_revision > revision => return Err("Gesture regeneration was superseded; accepted history was preserved".into()),

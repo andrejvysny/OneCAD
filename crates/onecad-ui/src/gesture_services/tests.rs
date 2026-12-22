@@ -212,3 +212,40 @@ async fn aborting_pending_end_wait_removes_its_completion_observer() {
     assert!(task.await.unwrap_err().is_cancelled());
     assert!(slot.lock().unwrap().is_none());
 }
+
+/// ONECAD-547: a replay that cancels the gesture's own regen makes it end
+/// `superseded` at the gesture's revision; the replay's terminal is the answer.
+#[tokio::test]
+async fn a_superseded_gesture_regen_waits_for_its_successor() {
+    let terminal = |outcome: &str| {
+        crate::bridge::BackendEvent::Regen(onecad_app::dto::RegenFinished {
+            runtime_session: "open".into(),
+            revision: 8,
+            source_revision: 8,
+            worker_unavailable: false,
+            outcome: outcome.into(),
+            message: None,
+            diagnostics: vec![],
+            failed_steps: vec![],
+            repair_steps: vec![],
+            affected_bodies: Default::default(),
+        })
+    };
+    let state = onecad_app::state::AppState::default();
+    let shared = crate::bridge::Shared::new(
+        egui::Context::default(),
+        onecad_render::PreparationBudget::cpu_validation(),
+    );
+    let events = crate::event_mailbox::EventMailbox::default();
+    events.begin(crate::event_mailbox::Expected::Known {
+        session: "open".into(),
+        revision: 8,
+    });
+    events.emit(terminal("superseded")).unwrap();
+    let successor = async {
+        tokio::task::yield_now().await;
+        events.emit(terminal("published")).unwrap();
+    };
+    let (ended, ()) = tokio::join!(jobs::wait(&state, &shared, &events, "open", 8), successor);
+    assert_eq!(ended, Ok(()));
+}

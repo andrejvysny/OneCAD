@@ -26,11 +26,17 @@
 //!   request would cancel the replay (or the replay would begin at the edit's
 //!   revision and be cancelled there, with the same rollback). The edit's job
 //!   absorbs the debt when it begins. If its own plan is empty (it deleted the
-//!   last feature), that begin runs the replay the hook deferred instead. A
+//!   last feature), that begin runs the from-0 replay instead; so does an empty
+//!   plan that replaced a queued replay or a carrier that published nothing. A
 //!   preview is left a preview: it shows the rolled-back prefix, and the debt
 //!   waits for the next covering regen.
-//! * a restart: the restart hook's from-0 replay covers the debt, so it is
-//!   dropped there and the ready hook (not fired for that Ready) never repeats it.
+//! * a restart: the new worker has no head, so the whole head is owed again. The
+//!   restart hook enqueues its from-0 replay, or stands down for an accepted edit
+//!   whose regen has not begun, exactly like the ready hook (not fired for that
+//!   Ready). Recording the debt in both cases is what lets a successor inherit
+//!   the replay when something cancels it.
+//! * a job the scheduler cancelled before it began (ONECAD-547): the driver skips
+//!   it without calling `begin_regen`, so none of this state moves.
 //! * the readiness-gated first build (`api::schedule_initial_regen`) resolves on
 //!   the same first Ready as the ready hook. Whichever takes the lock first
 //!   enqueues the from-0 replay; a replay queued by either makes the other stand
@@ -58,14 +64,15 @@ pub(super) struct OwedGeometry {
     ready_since_begin: bool,
     /// The last `NotConnected` finish came after that ready hook.
     retry_now: bool,
-    /// The ready hook enqueued a head replay on this runtime.
-    ready_replayed: bool,
+    /// The ready or the restart hook enqueued a head replay on this runtime.
+    hook_replayed: bool,
     /// The ready hook or the gated first build enqueued a from-0 replay that
     /// has not begun; the other one stands down.
     replay_queued: bool,
-    /// The ready hook (or the gate) left the debt to an accepted edit whose
-    /// regen had not begun. Held until a job that carried the debt settles, so
-    /// the edit's successor inherits it when that job is cancelled.
+    /// No later Ready is due for the debt: a hook (or the gate) left it to an
+    /// accepted edit's regen or to a queued replay, or its carrier published
+    /// nothing. The next covering begin then pays it even if its own plan is
+    /// empty. Held until a job that carried the debt settles.
     deferred: bool,
     /// Fencing revision of the last `begin_regen`.
     begun_at: u64,
@@ -75,6 +82,9 @@ pub(super) struct OwedGeometry {
     /// Ready hooks delivered to this runtime (tests wait on it).
     #[cfg(test)]
     ready_hooks: usize,
+    /// Restart hooks delivered to this runtime (tests wait on it).
+    #[cfg(test)]
+    restart_hooks: usize,
     /// Gated first-build claims that reached this runtime (tests wait on it).
     #[cfg(test)]
     initial_claims: usize,
@@ -91,7 +101,10 @@ impl OwedGeometry {
         // Either this is the queued replay, or a newer request replaced it.
         self.replay_queued = false;
         // A job that absorbed the debt and never reached `finish_regen`.
-        self.owed |= self.carried_by.take().is_some();
+        if self.carried_by.take().is_some() {
+            self.owed = true;
+            self.deferred = true;
+        }
         if covers_head && std::mem::take(&mut self.owed) {
             self.carried_by = Some(revision);
         }
@@ -114,9 +127,10 @@ impl OwedGeometry {
             && matches!(outcome, Outcome::Cancelled | Outcome::Superseded)
         {
             // Nothing was published: whoever cancelled or superseded it (a
-            // newer regen, a preview, the stranded retry) now carries the debt,
-            // and a deferral with it.
+            // newer regen, a preview, the stranded retry) now carries the debt.
+            // No later Ready is due, so even an empty plan must pay it.
             self.owed = true;
+            self.deferred = true;
             return;
         }
         if carried {
@@ -128,19 +142,44 @@ impl OwedGeometry {
         }
     }
 
-    pub(super) fn note_restart(&mut self) {
-        self.owed = false;
-        self.deferred = false;
+    /// The restarted worker holds no head, so the whole head is owed again,
+    /// whatever was owed or carried before.
+    fn note_restart(&mut self) {
+        #[cfg(test)]
+        {
+            self.restart_hooks += 1;
+        }
+        self.owed = true;
+        self.deferred = true;
+        // A job begun in the previous life can neither pay nor hand back this debt.
+        self.carried_by = None;
     }
 
-    /// Whether a begin whose own plan came out empty runs the replay the ready
-    /// hook deferred to it.
+    /// Whether a begin whose own plan came out empty runs the from-0 replay
+    /// instead. A carrier still marked here was abandoned by the scheduler
+    /// (cancel grace): one job runs at a time.
     pub(super) fn replays_deferred_debt(&self) -> bool {
-        self.deferred && self.owed
+        (self.deferred && self.owed) || self.carried_by.is_some()
     }
 }
 
 impl DocumentRuntime {
+    /// The restart hook reached this runtime: the replay to enqueue, unless an
+    /// accepted edit's regen has not begun. That request would cancel the replay,
+    /// so its job carries the debt instead; the planner starts it at step 0 (or at
+    /// a checkpoint it restores), because the new worker has no head.
+    pub(super) fn replay_after_restart(&mut self) -> Option<RegenRequest> {
+        let edit_awaiting_regen = self.edit_awaiting_regen();
+        let state = &mut self.owed_geometry;
+        state.note_restart();
+        if edit_awaiting_regen {
+            return None;
+        }
+        state.replay_queued = true;
+        state.hook_replayed = true;
+        Some(RegenRequest::RevertToEnd { from: 0 })
+    }
+
     /// The manager's ready hook (a Ready no death preceded) reached this runtime:
     /// the replay to enqueue, if a worker-less regen owed one and no queued job
     /// will pay it.
@@ -159,13 +198,14 @@ impl DocumentRuntime {
         if !state.owed || state.replay_queued {
             return None;
         }
+        state.deferred = true;
         state.replay_queued = true;
-        state.ready_replayed = true;
+        state.hook_replayed = true;
         Some(RegenRequest::RevertToEnd { from: 0 })
     }
 
     /// Whether the readiness-gated first build may enqueue its from-0 replay:
-    /// `false` when the ready hook already enqueued one, or when geometry is
+    /// `false` when a hook already enqueued one, or when geometry is
     /// owed and an accepted edit's regen (which pays it) has not begun. Its
     /// replay covers any owed geometry, so the hook will not enqueue a second.
     pub fn claim_initial_regen(&mut self) -> bool {
@@ -175,11 +215,11 @@ impl DocumentRuntime {
         {
             state.initial_claims += 1;
         }
-        if state.ready_replayed {
+        if state.hook_replayed {
             return false;
         }
+        state.deferred |= state.owed;
         if state.owed && edit_awaiting_regen {
-            state.deferred = true;
             return false;
         }
         state.replay_queued = true;
@@ -211,6 +251,12 @@ impl DocumentRuntime {
         self.owed_geometry.initial_claims
     }
 
+    /// Restart hooks delivered so far (see [`Self::ready_hooks_delivered`]).
+    #[cfg(test)]
+    pub(crate) fn restart_hooks_delivered(&self) -> usize {
+        self.owed_geometry.restart_hooks
+    }
+
     /// Ready hooks delivered so far: the test's proof that a hook's locked
     /// section (and any enqueue in it) has run.
     #[cfg(test)]
@@ -222,7 +268,7 @@ impl DocumentRuntime {
 #[cfg(test)]
 mod tests {
     use super::OwedGeometry;
-    use onecad_core::regen::Outcome;
+    use onecad_core::regen::{EngineError, Outcome};
 
     fn owing() -> OwedGeometry {
         OwedGeometry {
@@ -239,6 +285,10 @@ mod tests {
             assert!(!state.owed, "the covering job absorbed it");
             state.note_finish(5, &unpublished, false);
             assert!(state.owed, "{unpublished:?} published nothing");
+            assert!(
+                state.replays_deferred_debt(),
+                "an empty-plan successor pays it"
+            );
         }
     }
 
@@ -273,6 +323,18 @@ mod tests {
         state.note_begin(6, true);
         state.note_finish(6, &Outcome::NoOp, false);
         assert!(!state.deferred, "settled by the job that carried it");
+    }
+
+    #[test]
+    fn a_job_of_the_previous_life_does_not_settle_a_restart_debt() {
+        let mut state = owing();
+        state.note_begin(5, true);
+        state.note_restart();
+        let crashed = Outcome::EngineFailed(EngineError::Crashed {
+            message: "worker died".into(),
+        });
+        state.note_finish(5, &crashed, false);
+        assert!(state.replays_deferred_debt());
     }
 
     #[test]

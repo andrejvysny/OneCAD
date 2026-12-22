@@ -1006,19 +1006,10 @@ fn install_restart_hook(
     scheduler: SharedScheduler,
     owner: Arc<StdMutex<Option<(u64, String)>>>,
 ) {
-    let manager_identity = wm.identity_token();
-    let ready = ReadyTarget {
-        runtime,
-        scheduler,
-        owner,
-        manager_identity,
-    };
+    let ready = ReadyTarget::bound_to(wm, runtime, scheduler, owner);
     let restart = ready.clone();
     wm.set_restart_hook(Arc::new(move |epoch| {
-        restart.deliver(move |doc| {
-            doc.on_worker_restart(epoch);
-            Some(RegenRequest::RevertToEnd { from: 0 })
-        });
+        restart.deliver(move |doc| doc.on_worker_restart(epoch));
     }));
     wm.set_ready_hook(Arc::new(move |_epoch| {
         ready.deliver(DocumentRuntime::on_worker_ready);
@@ -1036,8 +1027,23 @@ struct ReadyTarget {
 }
 
 impl ReadyTarget {
+    fn bound_to(
+        wm: &WorkerManager,
+        runtime: Arc<Mutex<Option<DocumentRuntime>>>,
+        scheduler: SharedScheduler,
+        owner: Arc<StdMutex<Option<(u64, String)>>>,
+    ) -> Self {
+        Self {
+            runtime,
+            scheduler,
+            owner,
+            manager_identity: wm.identity_token(),
+        }
+    }
+
     /// Runs `on_ready` on the owned runtime and enqueues the replay it returns.
-    fn deliver<F>(&self, on_ready: F)
+    /// The task resolves to whether the open runtime was this manager's.
+    fn deliver<F>(&self, on_ready: F) -> tokio::task::JoinHandle<bool>
     where
         F: FnOnce(&mut DocumentRuntime) -> Option<RegenRequest> + Send + 'static,
     {
@@ -1063,7 +1069,8 @@ impl ReadyTarget {
                     handle.request_for_runtime(request, Some(runtime_session));
                 }
             }
-        });
+            owned
+        })
     }
 }
 

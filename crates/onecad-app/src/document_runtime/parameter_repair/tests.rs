@@ -207,3 +207,25 @@ async fn embedded_generic_update_and_detach_refuse_before_history_changes() {
         );
     }
 }
+
+/// ONECAD-536: correcting parameters while opening queues no regen of its own (the
+/// opening gate does), so a restart hook must not wait for one.
+#[tokio::test]
+async fn a_correction_while_opening_does_not_hold_back_the_restart_replay() {
+    let (mut runtime, _, _) = invalid_loaded();
+    runtime
+        .commit_parameter_repairs(vec![EditCommand::AddOperation {
+            record: OperationRecord::new(
+                RecordId::new(),
+                0,
+                "Corrected",
+                Operation::Known(KnownOperation::PlaceComponent(placed())),
+            ),
+            at_cursor: true,
+        }])
+        .unwrap();
+    assert_eq!(
+        runtime.on_worker_restart(onecad_core::ids::WorkerEpoch(2)),
+        Some(RegenRequest::RevertToEnd { from: 0 })
+    );
+}
