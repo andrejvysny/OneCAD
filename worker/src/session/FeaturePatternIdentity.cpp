@@ -3,9 +3,11 @@
 #include <cmath>
 #include <charconv>
 
+#include <BRepTools.hxx>
 #include <gp_XYZ.hxx>
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopoDS.hxx>
 
 #include "elementmap/ElementMapPartition.h"
 #include "elementmap/Ladder.h"
@@ -35,6 +37,14 @@ bool is_live_body_member(const ScratchJob& job, const em::PartitionEntry& entry,
     for (int i = 1; i <= current.Extent(); ++i)
         if (entry.shape.IsSame(current(i))) return true;
     return false;
+}
+// Whether a face of revolution wraps its whole period. Only then does its UV-centre
+// normal depend on where the parametrization starts; an OPEN patch has one middle,
+// and its outward side there moves rigidly with the face.
+bool wraps_full_period(const TopoDS_Shape& face) {
+    double umin = 0.0, umax = 0.0, vmin = 0.0, vmax = 0.0;
+    BRepTools::UVBounds(TopoDS::Face(face), umin, umax, vmin, vmax);
+    return umax - umin >= 2.0 * M_PI - 1e-6;
 }
 }  // namespace
 
@@ -302,7 +312,11 @@ int match_feature_pattern_produced_ref(
             : actual.surfaceType == target_desc.surfaceType &&
                   (rotational_face || !actual.hasNormal || !target_desc.hasNormal ||
                    std::abs(actual.normal.Dot(target_desc.normal)) >= 1.0 - 1e-9);
-        const bool sidedness = rotational_edge || rotational_face ||
+        // Two arcs over one chord extrude to walls with equal boxes and areas; only
+        // the side they face separates them, so an open patch must prove it. Without
+        // that, a trimmed wall's twin is the sole match and binds (ONECAD-201).
+        const bool sidedness = rotational_edge ||
+            (rotational_face && wraps_full_period(shape)) ||
             (actual.hasOutward == target_desc.hasOutward &&
              (!actual.hasOutward || actual.outward.Dot(target_desc.outward) >= 1.0 - 1e-9));
         // Only Hole -> Chamfer uses the rotational branch. Its circles/cylinders

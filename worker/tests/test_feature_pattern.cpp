@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRep_Tool.hxx>
@@ -22,6 +24,9 @@
 #include "session/Session.h"
 #include "session/ShapeMetrics.h"
 #include "session/Signatures.h"
+#include "loop/LoopDetector.h"
+#include "loop/RegionTable.h"
+#include "sketch/WireSketch.h"
 #include "util/Cancel.h"
 
 using nlohmann::json;
@@ -1353,6 +1358,170 @@ void test_solid_pattern_plane_frames() {
         "partial custom frame uses XY defaults under off-origin rotation", true);
 }
 
+// ONECAD-201. A lens (two quarter arcs over one chord) gives an Extrude two walls
+// whose bounding box, area and surface type are all equal, so only their
+// SIDEDNESS tells them apart. A host feature beside instance 1 can trim one wall
+// out of the match and leave its congruent twin as the only candidate: binding
+// that twin turns an asymmetric Chamfer around without a word.
+json lens_sketch(bool swapped) {
+    json upper = {{"id", "upper"}, {"type", "Arc"}, {"center", {10.0, 0.0}},
+                  {"radius", 10.0}, {"startAngle", M_PI / 2}, {"endAngle", M_PI}};
+    json lower = {{"id", "lower"}, {"type", "Arc"}, {"center", {0.0, 10.0}},
+                  {"radius", 10.0}, {"startAngle", -M_PI / 2}, {"endAngle", 0.0}};
+    json entities = swapped ? json::array({lower, upper}) : json::array({upper, lower});
+    return {{"opType", "Sketch"}, {"opId", "lens_sketch"},
+        {"params", {{"sketchId", "lens"},
+                    {"plane", {{"kind", "custom"}, {"origin", {0, 0, 0}}, {"xAxis", {1, 0, 0}},
+                               {"yAxis", {0, 1, 0}}, {"normal", {0, 0, 1}}}},
+                    {"entities", std::move(entities)}, {"constraints", json::array()}}}};
+}
+
+// Only a v3 region keeps an arc an arc; a legacy profile polygonizes it.
+std::string lens_region(const json& params) {
+    namespace loop = onecad::core::loop;
+    namespace sk = onecad::core::sketch;
+    onecad::wire::TranslateResult translated = onecad::wire::translate(params);
+    if (!translated.ok || !translated.sketch->solve().success) return {};
+    loop::LoopDetectorConfig config = loop::makeRegionDetectionConfig();
+    config.curveRefinementPolicy = loop::CurveRefinementPolicy::V3PhysicalProximity;
+    loop::LoopDetector detector;
+    detector.setConfig(config);
+    const auto wire_id = [&](const sk::EntityID& internal) {
+        const auto it = translated.index.internal_edge_to_wire.find(internal);
+        return it == translated.index.internal_edge_to_wire.end() ? internal : it->second;
+    };
+    const loop::RegionTable table = loop::buildRegionTable(
+        detector.detect(*translated.sketch), wire_id, sk::constants::COINCIDENCE_TOLERANCE,
+        loop::RegionIdentityVersion::V3);
+    return table.success && table.regions.size() == 1 ? table.regions[0].id : std::string();
+}
+
+// The lens wall bulging towards +y - x ("upper") or away from it.
+TopoDS_Shape lens_wall(const TopoDS_Shape& body, bool upper) {
+    for (TopExp_Explorer it(body, TopAbs_FACE); it.More(); it.Next()) {
+        const auto d = em::ElementMapPartition::describe(it.Current(), body);
+        if (d.surfaceType != GeomAbs_Cylinder || !d.hasOutward ||
+            d.center.Distance(gp_Pnt(5, 5, 7.5)) > 1e-6) continue;
+        if ((d.outward.Y() - d.outward.X() > 0.0) == upper) return it.Current();
+    }
+    return {};
+}
+
+void test_congruent_twin_is_never_bound_for_a_trimmed_face() {
+    constexpr double kSpacing = 40.0;
+    enum class Obstacle { None, OnReferenced, OnTwin };
+    const auto run = [&](Obstacle obstacle, bool reference_upper, bool swapped,
+                         const char* label) {
+        const std::string name(label);
+        const auto verify = [&](bool value, const std::string& what) {
+            check(value, (name + ": " + what).c_str());
+        };
+        session::ScratchJob job; std::string last; onecad::CancelToken cancel;
+        TopoDS_Shape host = BRepPrimAPI_MakeBox(gp_Pnt(-100, -100, 0), 200, 200, 5).Shape();
+        if (obstacle != Obstacle::None) {
+            const bool at_upper = (obstacle == Obstacle::OnReferenced) == reference_upper;
+            const double x = at_upper ? 2.0 : 6.0, y = at_upper ? 6.0 : 2.0;
+            host = BRepAlgoAPI_Fuse(host, BRepPrimAPI_MakeBox(
+                gp_Pnt(kSpacing + x, y, 5), 2, 2, 3).Shape()).Shape();
+        }
+        job.bodies.create("body_host", "host", host);
+        json sketch = lens_sketch(swapped);
+        json add = {{"opType", "Extrude"}, {"opId", "lens_add"},
+            {"params", {{"sketchId", "lens"}, {"distance", 10.0},
+                        {"regionId", lens_region(sketch["params"])},
+                        {"regionIdentityVersion", 3},
+                        {"extrudeMode", "Blind"}, {"booleanMode", "Add"},
+                        {"targetBodyId", "body_host"}}}};
+        verify(execute(job, sketch, last, cancel).status == session::CandidateResult::Status::Ok &&
+                   execute(job, add, last, cancel).status == session::CandidateResult::Status::Ok,
+               "lens Add seed succeeds");
+        const TopoDS_Shape added = job.bodies.get("body_host")->geom;
+        const TopoDS_Shape edge = straight_edge(added, 10, 10, 7.5);
+        const TopoDS_Shape wall = lens_wall(added, reference_upper);
+        verify(!wall.IsNull() && !lens_wall(added, !reference_upper).IsNull(),
+               "the seed has two congruent walls");
+        if (wall.IsNull()) return;
+        const json edge_ref = ref("body_host", "lens_edge", "edge", edge, added, 10, 10, 7.5);
+        const json wall_ref = ref("body_host", "lens_wall", "face", wall, added, 5, 5, 7.5);
+        job.partition.mint("body_host", "lens_edge", km::ElementKind::Edge, edge, added,
+                           edge_ref["anchor"]);
+        job.partition.mint("body_host", "lens_wall", km::ElementKind::Face, wall, added,
+                           wall_ref["anchor"]);
+        json chamfer = {{"opType", "Chamfer"}, {"opId", "lens_chamfer"},
+            {"inputs", json::array({edge_ref, wall_ref})},
+            {"params", {{"mode", "Chamfer"}, {"radius", 0.5}, {"distance2", 1.5},
+                        {"edgeIds", json::array({"lens_edge"})},
+                        {"referenceFaces", json::array({
+                            {{"edgeId", "lens_edge"}, {"faceId", "lens_wall"}}})},
+                        {"chainTangentEdges", false}, {"tangentClosureVersion", 1}}}};
+        verify(execute(job, chamfer, last, cancel).status ==
+                   session::CandidateResult::Status::Ok, "asymmetric Chamfer seed succeeds");
+        std::vector<gp_Pnt> seed_edges;
+        for (const TopoDS_Shape& born : new_topology_for_fixture(
+                 added, job.bodies.get("body_host")->geom))
+            seed_edges.push_back(em::ElementMapPartition::describe(born).center);
+        verify(!seed_edges.empty(), "the seed Chamfer leaves new edges to compare");
+        for (json* source : {&sketch, &add, &chamfer})
+            (*source)["sourceRecordId"] = (*source)["opId"];
+        const json pattern = {{"opType", "FeaturePattern"}, {"opId", "lens_pattern"},
+            {"params", {{"semanticsVersion", 1}, {"count", 2},
+                {"sourceRecordIds", {"lens_sketch", "lens_add", "lens_chamfer"}},
+                {"layout", {{"kind", "Linear"}, {"direction", {1, 0, 0}},
+                            {"spacing", kSpacing}}},
+                {"sourceOps", json::array({sketch, add, chamfer})}}}};
+        // Twice from one state: a replay must reach the same verdict.
+        const session::ScratchJob before = job;
+        const std::string before_last = last;
+        for (int replay = 0; replay < 2; ++replay) {
+            job = before;
+            last = before_last;
+            const auto result = execute(job, pattern, last, cancel);
+            if (obstacle == Obstacle::OnReferenced) {
+                verify(result.status == session::CandidateResult::Status::NeedsRepair,
+                       "a trimmed reference wall never binds its twin");
+                verify(result.needs_repair.size() == 1 &&
+                           result.needs_repair[0].value("instance", 0) == 1 &&
+                           result.needs_repair[0].value("sourceRecordId", std::string()) ==
+                               "lens_chamfer" &&
+                           result.needs_repair[0].value("inputIndex", 0) == 1,
+                       "the repair names instance, source and input");
+                verify(same_bodies(job.bodies, before.bodies) &&
+                           same_partition_body(job.partition, before.partition, "body_host") &&
+                           same_owner_ledger(job.topology_owners, before.topology_owners) &&
+                           same_evidence(job.resolved_input_evidence,
+                                         before.resolved_input_evidence) &&
+                           job.sketches.size() == before.sketches.size() && last == before_last,
+                       "the refusal restores the whole step");
+                continue;
+            }
+            verify(result.status == session::CandidateResult::Status::Ok,
+                   "an intact reference wall binds");
+            const TopoDS_Shape after = job.bodies.get("body_host")->geom;
+            int compared = 0;
+            // Edges at the top corner only: an obstacle may split the ones below.
+            for (const gp_Pnt& p : seed_edges) {
+                if (p.X() < 8.0 || p.Y() < 8.0) continue;
+                double nearest = 1e100;
+                for (TopExp_Explorer it(after, TopAbs_EDGE); it.More(); it.Next())
+                    nearest = std::min(nearest,
+                        em::ElementMapPartition::describe(it.Current()).center.Distance(
+                            gp_Pnt(p.X() + kSpacing, p.Y(), p.Z())));
+                ++compared;
+                verify(nearest <= 1e-6, "the instance Chamfer has the handedness of its seed");
+            }
+            verify(compared >= 4, "the handedness check compared the chamfer edges");
+        }
+    };
+    for (const bool upper : {true, false})
+        for (const bool swapped : {false, true}) {
+            const std::string side = std::string(upper ? "upper" : "lower") +
+                (swapped ? " swapped" : "");
+            run(Obstacle::OnReferenced, upper, swapped, (side + " trimmed").c_str());
+            run(Obstacle::OnTwin, upper, swapped, (side + " twin trimmed").c_str());
+            run(Obstacle::None, upper, swapped, (side + " both intact").c_str());
+        }
+}
+
 void test_evidence_survives_head_and_checkpoint_clones() {
     session::Session worker;
     worker.open("doc", 1, 7, "determinism");
@@ -1397,6 +1566,7 @@ int main() {
     test_sketch_revolve_new_body_pattern();
     test_shared_host_extrude_add_pattern();
     test_shared_add_hole_chamfer_pattern();
+    test_congruent_twin_is_never_bound_for_a_trimmed_face();
     test_evidence_survives_head_and_checkpoint_clones();
     return failures == 0 ? 0 : 1;
 }

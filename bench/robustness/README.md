@@ -169,6 +169,11 @@ support's width when neither is curved). Measured against OCCT 8.0.1: every pair
 blends at 0.20 of that throat, and the cylinder↔cylinder lens refuses at 0.40.
 Supported cases sit at 0.04–0.16.
 
+`g1BoundaryTangency` judges a plane/cylinder pair by two separate quantities:
+the tilt between plane and axis (radians, limit 1e-7) and the radial error
+`|axis distance - radius|` (mm, limit 1e-7). Neither limit widens beside an
+approximated blend, and a non-finite measurement fails.
+
 Not every validator is recipe-agnostic. `cylindricalRadius` counts EVERY
 cylindrical face in the output against the requested radius, so a cylindrical
 support reads as a blend of the wrong radius, and `g1BoundaryTangency` only
