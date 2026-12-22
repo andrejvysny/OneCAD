@@ -188,10 +188,7 @@ fn plan_request_from(tl: &Timeline, job: u128, epoch: WorkerEpoch, from: usize) 
 
 /// Runs a plan and returns the prepare plus the per-step body events, which are
 /// the only channel the lifecycle claims (`created` / `modified`) can be read from.
-async fn run_plan(
-    wm: &WorkerManager,
-    plan: PlanRequest,
-) -> Result<PlanOutcome, String> {
+async fn run_plan(wm: &WorkerManager, plan: PlanRequest) -> Result<PlanOutcome, String> {
     let mut rx = wm.execute_plan(plan).await;
     let mut stream = Vec::new();
     while let Some(ev) = rx.recv().await {

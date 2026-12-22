@@ -13,9 +13,7 @@ fn check_lifecycle_claims(
         ));
     }
     for (claim, event) in claims.iter().zip(actual) {
-        let want = claim
-            .resolve(bodies)
-            .map_err(|e| format!("{what}: {e}"))?;
+        let want = claim.resolve(bodies).map_err(|e| format!("{what}: {e}"))?;
         if want != *event {
             return Err(format!(
                 "{what}: claim {claim:?} expects {want:?}, got {event:?}"
@@ -61,6 +59,7 @@ async fn run_feature_boolean_scenario(
     }
     accept(wm, job_base + 5, epoch).await?;
     let final_events = events.values().next_back().map_or(&[][..], Vec::as_slice);
+    // The case has no `bodyLabels`: its `body_1` is the box this runner built.
     let bodies = BTreeMap::from([("body_1".to_string(), base.body)]);
     check_lifecycle_claims(&expected.body_events, final_events, &bodies, label)?;
     check_boolean_direction(wm, base.body, boolean_mode, expected, label).await
@@ -237,6 +236,7 @@ async fn run_fillet_selected_edge(
         return Err(format!("fillet stopped: {:?}", prepared.stopped_reason));
     }
     let actual = events.values().next_back().map_or(&[][..], Vec::as_slice);
+    // The case has no `bodyLabels`: op_extrude_1 "produces body_1", built here.
     let bodies = BTreeMap::from([("body_1".to_string(), body)]);
     check_lifecycle_claims(
         &expected.fillet_result.body_events,

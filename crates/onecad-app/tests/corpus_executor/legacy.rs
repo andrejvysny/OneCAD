@@ -227,7 +227,10 @@ async fn run_and_accept(
 ) -> Result<PlanOutcome, String> {
     let (prepared, events) = run_plan(wm, plan).await?;
     if prepared.stopped_reason != StoppedReason::Completed {
-        return Err(format!("{what}: plan stopped: {:?}", prepared.stopped_reason));
+        return Err(format!(
+            "{what}: plan stopped: {:?}",
+            prepared.stopped_reason
+        ));
     }
     accept(wm, job, epoch).await?;
     Ok((prepared, events))
@@ -253,7 +256,14 @@ async fn run_through_all_cut(
 
     let base = timeline(full.records().iter().take(cut_from).cloned());
     let base_what = format!("{what} baseBox");
-    run_and_accept(wm, plan_request(&base, 0xB1, epoch), 0xB1, epoch, &base_what).await?;
+    run_and_accept(
+        wm,
+        plan_request(&base, 0xB1, epoch),
+        0xB1,
+        epoch,
+        &base_what,
+    )
+    .await?;
     check_volume_claim(&claim.base_box, volume_of(wm, body).await?, &base_what)?;
 
     let cut_plan = plan_request_from(&full, 0xB4, epoch, cut_from);
@@ -264,7 +274,10 @@ async fn run_through_all_cut(
         &scenario_bodies(case, Some("throughAllCut"), &mut labels),
         &what,
     )?;
-    let outputs = prepared.per_step.last().map(|step| step.body_ids.as_slice());
+    let outputs = prepared
+        .per_step
+        .last()
+        .map(|step| step.body_ids.as_slice());
     if (outputs == Some(&[body])) != claim.target_body_preserved {
         return Err(format!(
             "{what}: targetBodyPreserved is {}, base body {body}, cut produced {outputs:?}",

@@ -23,10 +23,7 @@ fn failed_terminal(message: &str) -> PlanEvent {
 #[test]
 fn a_plan_stream_needs_exactly_one_terminal() {
     let accepted = outcome_of(vec![prepared_terminal(7)]).expect("one Prepared is a success");
-    assert_eq!(
-        accepted.0.prepared_snapshot_id,
-        SnapshotId(7)
-    );
+    assert_eq!(accepted.0.prepared_snapshot_id, SnapshotId(7));
     let failed = outcome_of(vec![failed_terminal("boom")]).expect_err("one Failed is a failure");
     assert!(failed.contains("boom"), "{failed}");
 
@@ -88,6 +85,9 @@ fn rectangle_entities(x: [f64; 2], y: [f64; 2]) -> Value {
     ])
 }
 
+/// Turns a frozen case into one its runner must reject.
+type Falsify = fn(&mut CorpusCase);
+
 /// A 20x20x12 base (4800) whose cut column (8.75x10x12 = 1050) compensates, so the
 /// final volume is still 3750 and only the pre-cut measurement can object.
 fn compensated_base(case: &mut CorpusCase) {
@@ -105,7 +105,7 @@ async fn end_condition_controls_reject_a_wrong_base_and_an_ineffective_cut() {
     let Some(wm) = connected_worker().await else {
         return;
     };
-    let controls: [(&str, fn(&mut CorpusCase), &str); 2] = [
+    let controls: [(&str, Falsify, &str); 2] = [
         ("compensated base", compensated_base, "baseBox"),
         ("ineffective cut", ineffective_cut, "afterCut"),
     ];
@@ -124,7 +124,11 @@ async fn end_condition_controls_reject_a_wrong_base_and_an_ineffective_cut() {
         }
     }
     wm.shutdown().await;
-    assert!(wrong.is_empty(), "controls not caught:\n{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "controls not caught:\n{}",
+        wrong.join("\n")
+    );
 }
 
 fn claim_verdict(claim: Value, actual: BodyLifecycleEvent) -> Result<(), String> {
@@ -143,8 +147,7 @@ fn a_lifecycle_claim_with_the_wrong_body_fails_and_names_both() {
     let modified = json!({ "kind": "modified", "bodyId": "body_1" });
     let deleted = json!({ "kind": "deleted", "bodyId": "body_1" });
     let split = json!({ "kind": "split", "parent": "body_1", "children": ["body_1", "body_2"] });
-    let merged =
-        json!({ "kind": "merged", "inputs": ["body_1", "body_2"], "winner": "body_1" });
+    let merged = json!({ "kind": "merged", "inputs": ["body_1", "body_2"], "winner": "body_1" });
     let split_event = |parent, children: [BodyId; 2]| BodyLifecycleEvent::Split {
         parent,
         children: children.to_vec(),
@@ -167,14 +170,62 @@ fn a_lifecycle_claim_with_the_wrong_body_fails_and_names_both() {
 
     // Same kind, valid ids, wrong one: (what is wrong, claim, event, wanted, got).
     let swapped = [
-        ("created body", &created, BodyLifecycleEvent::Created { body: two }, one, two),
-        ("modified body", &modified, BodyLifecycleEvent::Modified { body: two }, one, two),
-        ("deleted body", &deleted, BodyLifecycleEvent::Deleted { body: two }, one, two),
-        ("split parent", &split, split_event(two, [one, two]), one, two),
-        ("split survivor", &split, split_event(one, [two, one]), one, two),
-        ("split child", &split, split_event(one, [one, three]), two, three),
-        ("merged input", &merged, merged_event([one, three], one), two, three),
-        ("merged winner", &merged, merged_event([one, two], two), one, two),
+        (
+            "created body",
+            &created,
+            BodyLifecycleEvent::Created { body: two },
+            one,
+            two,
+        ),
+        (
+            "modified body",
+            &modified,
+            BodyLifecycleEvent::Modified { body: two },
+            one,
+            two,
+        ),
+        (
+            "deleted body",
+            &deleted,
+            BodyLifecycleEvent::Deleted { body: two },
+            one,
+            two,
+        ),
+        (
+            "split parent",
+            &split,
+            split_event(two, [one, two]),
+            one,
+            two,
+        ),
+        (
+            "split survivor",
+            &split,
+            split_event(one, [two, one]),
+            one,
+            two,
+        ),
+        (
+            "split child",
+            &split,
+            split_event(one, [one, three]),
+            two,
+            three,
+        ),
+        (
+            "merged input",
+            &merged,
+            merged_event([one, three], one),
+            two,
+            three,
+        ),
+        (
+            "merged winner",
+            &merged,
+            merged_event([one, two], two),
+            one,
+            two,
+        ),
     ];
     let mut wrong = Vec::new();
     for (name, claim, event, want, got) in swapped {
@@ -195,7 +246,11 @@ fn a_lifecycle_claim_that_cannot_be_compared_is_an_error() {
         children: vec![body],
     };
     let unusable = [
-        (json!({ "kind": "modified", "bodyId": "body_9" }), modified(), "body_9"),
+        (
+            json!({ "kind": "modified", "bodyId": "body_9" }),
+            modified(),
+            "body_9",
+        ),
         (json!({ "kind": "modified" }), modified(), "bodyId"),
         (
             json!({ "kind": "modified", "bodyId": "body_1", "volume": 1 }),
@@ -207,7 +262,11 @@ fn a_lifecycle_claim_that_cannot_be_compared_is_an_error() {
             split(),
             "body_9",
         ),
-        (json!({ "kind": "split", "parent": "body_1" }), split(), "children"),
+        (
+            json!({ "kind": "split", "parent": "body_1" }),
+            split(),
+            "children",
+        ),
     ];
     let mut wrong = Vec::new();
     for (claim, event, names) in unusable {
@@ -233,5 +292,8 @@ async fn a_real_cut_does_not_satisfy_a_claim_about_another_body() {
     let verdict = run_extrude_end_conditions(&wm, &case, wm.epoch()).await;
     wm.shutdown().await;
     let error = verdict.expect_err("a claim about another body must fail");
-    assert!(error.contains("body_cut") && error.contains("Modified"), "{error}");
+    assert!(
+        error.contains("body_cut") && error.contains("Modified"),
+        "{error}"
+    );
 }
