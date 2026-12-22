@@ -301,3 +301,97 @@ fn picking_still_takes_viewport_clicks_and_its_own_escape() {
     assert_eq!(wizard.phase, Phase::Editing);
     assert_eq!(model(&host.app), before);
 }
+
+#[test]
+fn a_document_prompt_takes_the_keys_from_the_component_dialog_beneath() {
+    for kind in [Kind::Review, Kind::Detach] {
+        for answer in [egui::Key::Escape, egui::Key::Enter] {
+            let mut host = host();
+            open(&mut host.app, kind);
+            settle(&mut host);
+            host.app.close_prompt = true;
+            settle(&mut host);
+            assert!(host.app.doc.documents.confirm.is_some());
+            host.frame(plain(answer));
+            assert!(
+                host.app.doc.documents.confirm.is_none(),
+                "{kind:?} {answer:?}: the prompt never got the key"
+            );
+            assert!(is_open(&host.app, kind), "{kind:?} {answer:?}");
+            // Enter saves; without a chosen file that ends like a cancelled prompt.
+            host.until("the end of the save", |app| !app.doc.documents.running);
+            settle(&mut host);
+            let title = match kind {
+                Kind::Review => "Review component updates",
+                _ => "Detach component?",
+            };
+            assert!(host.texts().iter().any(|text| text == title), "{kind:?}");
+            host.frame(plain(egui::Key::Escape));
+            assert!(!is_open(&host.app, kind), "{kind:?} {answer:?}");
+        }
+    }
+}
+
+#[test]
+fn escape_keeps_the_review_until_its_running_update_answers() {
+    let mut host = host();
+    let scope = component_instances::scope(&host.app).unwrap();
+    open(&mut host.app, Kind::Review);
+    settle(&mut host);
+    let update = component_instances::Op::Upgrade { approved: vec![] };
+    let instances = &mut host.app.doc.instances;
+    assert!(instances.mutate(&scope, "Update components", update));
+    // Held back from the service, so the update runs until the reply below.
+    let sent = instances.take_outbox();
+    assert_eq!(sent.len(), 1);
+    settle(&mut host);
+    host.frame(plain(egui::Key::Escape));
+    settle(&mut host);
+    assert!(host.app.doc.instances.blocks());
+    assert!(is_open(&host.app, Kind::Review), "Escape hid the update");
+    let stale = Err("upgrade plan is stale".into());
+    component_instances::receive(&mut host.app, sent[0].sequence, stale);
+    let review = host.app.doc.instances.review.as_ref().unwrap();
+    assert_eq!(
+        review.notice.as_deref(),
+        Some("The document changed; review the updated plan")
+    );
+    settle(&mut host);
+    host.frame(plain(egui::Key::Escape));
+    assert!(!is_open(&host.app, Kind::Review));
+}
+
+#[test]
+fn history_waits_while_the_wizard_picks() {
+    let mut host = host();
+    open(&mut host.app, Kind::Wizard);
+    let wizard = host.app.doc.wizard.as_mut().unwrap();
+    wizard.begin_pick().unwrap();
+    settle(&mut host);
+    let before = model(&host.app);
+    let command = egui::Modifiers {
+        command: true,
+        ..Default::default()
+    };
+    host.frame(key(egui::Key::Z, command));
+    // Long enough for an admitted undo to come back from the service.
+    for _ in 0..100 {
+        host.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let after = model(&host.app);
+    assert_eq!(after.status, "Finish the current operation first");
+    assert_eq!(
+        after,
+        Model {
+            status: after.status.clone(),
+            ..before
+        }
+    );
+    assert!(component_wizard::picking(&host.app));
+    // Cancelling the wizard gives history back.
+    host.app.doc.wizard = None;
+    let undone = after.revision;
+    host.frame(key(egui::Key::Z, command));
+    host.until("the undo", |app| model(app).revision > undone);
+}

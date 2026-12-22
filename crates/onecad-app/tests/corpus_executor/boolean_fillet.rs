@@ -32,7 +32,7 @@ async fn run_feature_boolean_scenario(
     distance: f64,
     expected: &BooleanDirectionClaim,
 ) -> Result<(), String> {
-    let base = prepare_boolean_base(wm, label, epoch, job_base).await?;
+    let base = prepare_boolean_base(wm, label, epoch, job_base, expected).await?;
     let hosted = hosted_rectangle_sketch(
         &format!("{label}:hosted"),
         [-2.0, -2.0, 4.0, 4.0],
@@ -62,12 +62,14 @@ async fn run_feature_boolean_scenario(
     // The case has no `bodyLabels`: its `body_1` is the box this runner built.
     let bodies = BTreeMap::from([("body_1".to_string(), base.body)]);
     check_lifecycle_claims(&expected.body_events, final_events, &bodies, label)?;
-    check_boolean_direction(wm, base.body, boolean_mode, expected, label).await
+    check_boolean_direction(wm, (base.body, base.volume), boolean_mode, label).await
 }
 
 struct BooleanBase {
     records: Vec<OperationRecord>,
     body: BodyId,
+    /// Measured before the feature runs, never the claimed constant.
+    volume: f64,
     face: ElementId,
     anchor: Vec3,
 }
@@ -77,6 +79,7 @@ async fn prepare_boolean_base(
     label: &str,
     epoch: WorkerEpoch,
     job_base: u128,
+    expected: &BooleanDirectionClaim,
 ) -> Result<BooleanBase, String> {
     let base_sketch = rectangle_sketch(&format!("{label}:base"), -10.0, -10.0, 20.0, 20.0);
     let base_record = job_base + 1;
@@ -97,12 +100,20 @@ async fn prepare_boolean_base(
         return Err(format!("{label}: base stopped: {:?}", base.stopped_reason));
     }
     accept(wm, job_base + 2, epoch).await?;
+    let volume = volume_of(wm, body).await?;
+    check_measured_volume(
+        expected.base_volume_mm3,
+        1e-6,
+        volume,
+        &format!("{label} base"),
+    )?;
     let mesh = mesh_for(wm, body, base.prepared_snapshot_id).await?;
     let view = validate_mesh_blob(&mesh).map_err(|e| format!("{label}: invalid MESH1: {e}"))?;
     let (face, anchor) = top_face(&view, &mesh)?;
     Ok(BooleanBase {
         records: base_records,
         body,
+        volume,
         face,
         anchor,
     })
@@ -110,21 +121,19 @@ async fn prepare_boolean_base(
 
 async fn check_boolean_direction(
     wm: &WorkerManager,
-    body: BodyId,
+    (body, base_volume): (BodyId, f64),
     boolean_mode: BooleanMode,
-    expected: &BooleanDirectionClaim,
     label: &str,
 ) -> Result<(), String> {
     let volume = volume_of(wm, body).await?;
     let changed = match boolean_mode {
-        BooleanMode::Add => volume > expected.base_volume_mm3 + 1.0,
-        BooleanMode::Cut => volume < expected.base_volume_mm3 - 1.0,
+        BooleanMode::Add => volume > base_volume + 1.0,
+        BooleanMode::Cut => volume < base_volume - 1.0,
         _ => false,
     };
     if !changed {
         return Err(format!(
-            "{label}: boolean volume {volume} did not change from {} in expected direction",
-            expected.base_volume_mm3
+            "{label}: boolean volume {volume} did not change from {base_volume} in expected direction"
         ));
     }
     Ok(())

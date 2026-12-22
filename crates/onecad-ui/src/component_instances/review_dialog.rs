@@ -45,7 +45,8 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     } else {
         None
     };
-    if out.secondary || out.dismissed {
+    // A running update answers here: a stale plan is reported only by the open review.
+    if (out.secondary || out.dismissed) && !busy {
         return;
     }
     app.doc.instances.review = Some(review);

@@ -131,6 +131,35 @@ async fn end_condition_controls_reject_a_wrong_base_and_an_ineffective_cut() {
     );
 }
 
+/// The direction checks alone accept both: a larger Add base "grew" and a smaller Cut
+/// base "shrank" against a claim the runner never measured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boolean_controls_reject_a_base_that_does_not_match_its_claim() {
+    let Some(wm) = connected_worker().await else {
+        return;
+    };
+    let mut wrong = Vec::new();
+    for (scenario, claimed) in [("add_fuse", 3500.0), ("cut", 4500.0)] {
+        let epoch = reset_document(&wm, scenario, wm.epoch())
+            .await
+            .expect("fresh session");
+        let mut case = frozen_case("c_boolean_cut_fuse_bodyid");
+        case.expected[scenario]["baseVolume_mm3"] = json!(claimed);
+        match run_boolean_body_identity(&wm, &case, epoch).await {
+            Err(error) if error.contains("base") && error.contains("not within") => {
+                eprintln!("{scenario}: {error}");
+            }
+            other => wrong.push(format!("{scenario}: {other:?}")),
+        }
+    }
+    wm.shutdown().await;
+    assert!(
+        wrong.is_empty(),
+        "controls not caught:\n{}",
+        wrong.join("\n")
+    );
+}
+
 fn claim_verdict(claim: Value, actual: BodyLifecycleEvent) -> Result<(), String> {
     let bodies: BTreeMap<String, BodyId> = (1..=3)
         .map(|n| (format!("body_{n}"), BodyId(Uuid::from_u128(0xB0D0 + n))))

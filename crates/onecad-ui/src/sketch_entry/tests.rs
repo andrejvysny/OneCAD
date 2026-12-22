@@ -115,8 +115,21 @@ fn box_at_patch(
     onecad_scene::SceneSnapshot,
     onecad_scene::DVec2,
 ) {
+    box_at_patch_from(DVec3::Z * 400.0, projection, gap, pixels)
+}
+
+fn box_at_patch_from(
+    offset: DVec3,
+    projection: Projection,
+    gap: f64,
+    pixels: f64,
+) -> (
+    onecad_scene::ViewSnapshot,
+    onecad_scene::SceneSnapshot,
+    onecad_scene::DVec2,
+) {
     use onecad_scene::{BodyId, MeshLimits, SceneBody, SceneLimits, SceneSnapshot};
-    let view = oblique(DVec3::Z * 400.0, projection);
+    let view = oblique(offset, projection);
     let extent = picking::patch_extent(&view);
     let (sx, sy) = picking::facing(&view, WorldPlane::XY);
     let target = world(WorldPlane::XY, sx * 0.5 * extent, sy * 0.5 * extent);
@@ -181,6 +194,60 @@ fn an_origin_patch_nearer_than_the_body_or_clear_of_it_still_wins() {
                 picking::nearest(&view, &scene, pointer),
                 Some(Candidate::Named(WorldPlane::XY)),
                 "{projection:?} {gap} {pixels}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_face_behind_the_origin_patch_is_not_picked_past_a_nearer_edge() {
+    use onecad_scene::{SceneLimits, SceneSnapshot};
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        let (view, near, pointer) = box_at_patch(projection, 100.0, 4.0);
+        let nearest = |bodies: &[&SceneSnapshot]| {
+            let bodies = bodies.iter().map(|s| s.bodies()[0].clone()).collect();
+            let identity = view.identity().scene;
+            let scene = SceneSnapshot::new(identity, bodies, SceneLimits::default()).unwrap();
+            picking::nearest(&view, &scene, pointer)
+        };
+        // Edge, patch, face: the face is seen through the patch the edge hides.
+        let (_, behind, _) = box_at_patch(projection, -100.0, -5.0);
+        let patch = Some(Candidate::Named(WorldPlane::XY));
+        assert_eq!(nearest(&[&behind]), patch, "{projection:?}");
+        assert_eq!(nearest(&[&near, &behind]), None, "{projection:?}");
+        // Edge, face, patch: nothing covers the face.
+        let (_, between, _) = box_at_patch(projection, 50.0, -5.0);
+        let body = between.bodies()[0].body_id();
+        let candidate = nearest(&[&near, &between]);
+        assert!(
+            matches!(&candidate, Some(Candidate::Face(id, _)) if *id == body),
+            "{projection:?}: {candidate:?}"
+        );
+    }
+}
+
+/// Rounding decides which of two coincident planes is nearer; the face stays pickable
+/// right up to its edges.
+#[test]
+fn a_face_in_the_plane_of_the_origin_patch_is_picked_beside_its_edge() {
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        for gap in [-1e-6, 0.0, 1e-6] {
+            let offset = DVec3::new(400.0, -330.0, 270.0);
+            let (view, scene, pointer) = box_at_patch_from(offset, projection, gap, -4.0);
+            let hit = |policy| {
+                let capture = view.identity();
+                onecad_scene::pick_with_policy(&scene, &view, capture, pointer, policy)
+                    .unwrap()
+                    .unwrap()
+            };
+            let edge = hit(onecad_scene::PickPolicy::FacesAndEdges);
+            let face = hit(onecad_scene::PickPolicy::FacesOnly);
+            assert_eq!(edge.kind, onecad_render::HighlightKind::Edge);
+            assert!(edge.ray_distance < face.ray_distance - 0.1);
+            let candidate = picking::nearest(&view, &scene, pointer);
+            assert!(
+                matches!(&candidate, Some(Candidate::Face(_, _))),
+                "{projection:?} {gap}: {candidate:?}"
             );
         }
     }

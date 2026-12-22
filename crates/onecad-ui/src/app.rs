@@ -387,6 +387,12 @@ impl App {
             return;
         }
         self.doc.command_status = true;
+        // History could remove the body the wizard is making a component from.
+        if matches!(command, Command::Undo | Command::Redo) && crate::component_wizard::blocks(self)
+        {
+            self.doc.status = "Finish the current operation first".into();
+            return;
+        }
         self.doc.status = format!("{} pending…", crate::bridge::command_name(&command));
         if matches!(command, Command::Undo | Command::Redo) && self.sketch_active() {
             self.doc.status =

@@ -1,5 +1,7 @@
 use super::{App, Candidate, WorldPlane};
-use onecad_scene::{DVec2, DVec3, SceneSnapshot, ViewSnapshot};
+use onecad_scene::{
+    DVec2, DVec3, EDGE_DEPTH_SLACK_LOGICAL_PIXELS, PickHit, SceneSnapshot, ViewSnapshot,
+};
 
 pub(super) fn candidate_at(
     painter: &egui::Painter,
@@ -28,49 +30,59 @@ pub(super) fn patch_extent(view: &ViewSnapshot) -> f64 {
 }
 
 /// The nearest support under the pointer. A body hides the patches behind it even where
-/// only its edge is under the pointer, and an edge itself is never a support.
+/// only its edge is under the pointer, and an edge itself is never a support. A face seen
+/// only through such a hidden patch is none either: the patch is what lies in front of it.
 pub(super) fn nearest(
     view: &ViewSnapshot,
     scene: &SceneSnapshot,
     point: DVec2,
 ) -> Option<Candidate> {
     let extent = patch_extent(view);
-    let (mut depth, mut candidate) = body_hit(view, scene, point).unwrap_or((f64::INFINITY, None));
-    for (_, plane) in PATCHES {
-        if let Some(distance) = patch_distance(view, point, plane, extent)
-            && distance < depth
-        {
-            (depth, candidate) = (distance, Some(Candidate::Named(plane)));
-        }
+    let patch = PATCHES
+        .into_iter()
+        .filter_map(|(_, plane)| Some((patch_distance(view, point, plane, extent)?, plane)))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let hit = body_hit(view, scene, point);
+    let face = hit.face.map(|face| {
+        let candidate = Candidate::Face(face.body_id, face.topology_id.to_owned());
+        (face.ray_distance, candidate)
+    });
+    let Some((distance, plane)) = patch else {
+        return face.map(|(_, candidate)| candidate);
+    };
+    if distance < hit.occlusion {
+        return Some(Candidate::Named(plane));
     }
-    candidate
+    // Coincident planes differ by rounding alone; the patch is then not in front.
+    let slack = |depth| EDGE_DEPTH_SLACK_LOGICAL_PIXELS * view.world_per_pixel(depth);
+    face.filter(|(depth, _)| *depth <= distance + slack(*depth))
+        .map(|(_, candidate)| candidate)
 }
 
-/// The distance at which bodies start to hide patches, with the face visible under the pointer.
-fn body_hit(
-    view: &ViewSnapshot,
-    scene: &SceneSnapshot,
-    point: DVec2,
-) -> Option<(f64, Option<Candidate>)> {
+struct BodyHit<'a> {
+    /// The distance at which bodies start to hide patches: the nearer of edge and face.
+    occlusion: f64,
+    /// The face exactly under the pointer, which may be another body's and far behind.
+    face: Option<PickHit<'a>>,
+}
+
+fn body_hit<'a>(view: &ViewSnapshot, scene: &'a SceneSnapshot, point: DVec2) -> BodyHit<'a> {
     use onecad_scene::PickPolicy::{FacesAndEdges, FacesOnly};
     let pick = |policy| {
         onecad_scene::pick_with_policy(scene, view, view.identity(), point, policy)
             .ok()
             .flatten()
     };
-    let hit = pick(FacesAndEdges)?;
-    let face = if hit.kind == onecad_render::HighlightKind::Face {
-        Some(hit)
-    } else {
-        pick(FacesOnly)
+    let hit = pick(FacesAndEdges);
+    let face = match hit {
+        Some(hit) if hit.kind == onecad_render::HighlightKind::Edge => pick(FacesOnly),
+        other => other,
     };
-    let depth = face.map_or(hit.ray_distance, |face| {
-        face.ray_distance.min(hit.ray_distance)
-    });
-    Some((
-        depth,
-        face.map(|face| Candidate::Face(face.body_id, face.topology_id.to_owned())),
-    ))
+    let distance = |hit: Option<PickHit>| hit.map_or(f64::INFINITY, |hit| hit.ray_distance);
+    BodyHit {
+        occlusion: distance(hit).min(distance(face)),
+        face,
+    }
 }
 
 fn paint_patch(

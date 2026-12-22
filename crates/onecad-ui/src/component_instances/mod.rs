@@ -121,8 +121,11 @@ pub(crate) fn unavailable(app: &App) -> Option<&'static str> {
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     refresh(app);
     flush(app, ctx);
-    review_dialog::show(app, ctx);
-    panel::detach_dialog(app, ctx);
+    // A document prompt asks alone: a modal beneath it would take its keys and clicks.
+    if app.doc.documents.confirm.is_none() {
+        review_dialog::show(app, ctx);
+        panel::detach_dialog(app, ctx);
+    }
 }
 
 fn refresh(app: &mut App) {
