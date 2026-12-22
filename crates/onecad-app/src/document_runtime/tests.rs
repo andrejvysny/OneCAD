@@ -4347,6 +4347,9 @@ async fn a_mate_axis_reversed_ref_is_answered_locally_never_from_the_ladder() {
             resolved_axis: Some(Vec3::new_unchecked(0.0, 0.0, -1.0)),
             frozen_axis: Some(Vec3::new_unchecked(0.0, 0.0, 1.0)),
             resolved_sidedness: Some(MateSidedness::Hole),
+            instance: None,
+            source_record_id: None,
+            input_index: None,
         }],
     );
 
@@ -4467,6 +4470,9 @@ async fn needs_repair_items_name_the_operated_body() {
         resolved_axis: None,
         frozen_axis: None,
         resolved_sidedness: None,
+        instance: None,
+        source_record_id: None,
+        input_index: None,
     };
     rt.regen.repair.set_step(0, vec![item(0, "op.input0")]);
     rt.regen.repair.set_step(1, vec![item(1, "op.input1")]);
@@ -6186,6 +6192,9 @@ fn legacy_chamfer_runtime_with_seed_outcome(
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
+            instance: None,
+            source_record_id: None,
+            input_index: None,
         }],
     );
     let faces = FakeFaces {
@@ -6370,6 +6379,9 @@ async fn a_seed_edge_the_ladder_cannot_bind_yields_no_candidates_without_asking(
         resolved_axis: None,
         frozen_axis: None,
         resolved_sidedness: None,
+        instance: None,
+        source_record_id: None,
+        input_index: None,
     });
     let (rt, record_id, _, faces) =
         legacy_chamfer_runtime_with_seed_outcome(answer, Some(unresolvable));

@@ -2009,6 +2009,16 @@ pub struct ResolveRefDto {
     /// stored sidedness rather than clearing it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_sidedness: Option<String>,
+    /// The 1-based FeaturePattern instance whose replay raised the item, the source
+    /// record whose input failed and that input's `inputs[]` slot (SCHEMA §9,
+    /// ONECAD-30). `refId` then usually names a virtual op, so these identify what
+    /// the user can repair. `None` on every other item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_record_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_index: Option<u32>,
 }
 
 impl ResolveRefDto {
@@ -2047,6 +2057,9 @@ impl ResolveRefDto {
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
+            instance: None,
+            source_record_id: None,
+            input_index: None,
         };
         match r.outcome {
             ResolveOutcome::AutoBind {
@@ -2083,6 +2096,9 @@ impl ResolveRefDto {
                 resolved_axis: item.resolved_axis.map(Into::into),
                 frozen_axis: item.frozen_axis.map(Into::into),
                 resolved_sidedness: item.resolved_sidedness.map(mate_sidedness_str),
+                instance: item.instance,
+                source_record_id: item.source_record_id,
+                input_index: item.input_index,
                 ..base(r.ref_id, "needsRepair")
             },
         }
@@ -2120,6 +2136,10 @@ fn repair_reason_str(r: onecad_core::document::repair::RepairReason) -> &'static
         RepairReason::SketchFrameIllConditioned => "sketchFrameIllConditioned",
         RepairReason::SketchFrameInvalid => "sketchFrameInvalid",
         RepairReason::SketchSeatUnmeasurable => "sketchSeatUnmeasurable",
+        // ONECAD-30, FeaturePattern producer binding (SCHEMA §9).
+        RepairReason::UnknownOrigin => "unknown-origin",
+        RepairReason::AmbiguousOrigin => "ambiguous-origin",
+        RepairReason::OwnershipMismatch => "ownership-mismatch",
         RepairReason::Unknown => "unknown",
     }
 }
@@ -2272,6 +2292,16 @@ pub struct NeedsRepairItemDto {
     /// it is never cleared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_sidedness: Option<String>,
+    /// The 1-based FeaturePattern instance whose replay raised the item, the source
+    /// record whose input failed and that input's `inputs[]` slot (SCHEMA §9,
+    /// ONECAD-30). `refId` then usually names a virtual op, so these identify what
+    /// the user can repair. `None` on every other item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_record_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_index: Option<u32>,
 }
 
 /// The `needs-repair` event payload (`{revision, items}`). Emitted after **every**
@@ -2338,6 +2368,9 @@ pub fn needs_repair_item_dto(
         resolved_axis: item.resolved_axis.map(Into::into),
         frozen_axis: item.frozen_axis.map(Into::into),
         resolved_sidedness: item.resolved_sidedness.map(mate_sidedness_str),
+        instance: item.instance,
+        source_record_id: item.source_record_id.clone(),
+        input_index: item.input_index,
     }
 }
 
@@ -3640,6 +3673,9 @@ mod tests {
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
+            instance: None,
+            source_record_id: None,
+            input_index: None,
         };
         let dto = ResolveRefDto::from_resolution(
             RefResolution {
@@ -3693,6 +3729,9 @@ mod tests {
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
+            instance: None,
+            source_record_id: None,
+            input_index: None,
         };
         let dto = needs_repair_item_dto("rec-1".into(), Some("body-7".into()), &item);
         let v = serde_json::to_value(&dto).unwrap();
@@ -3749,6 +3788,9 @@ mod tests {
             resolved_axis: Some(Vec3::new_unchecked(0.0, 0.0, -1.0)),
             frozen_axis: Some(Vec3::new_unchecked(0.0, 0.0, 1.0)),
             resolved_sidedness: Some(MateSidedness::Hole),
+            instance: None,
+            source_record_id: None,
+            input_index: None,
         };
 
         let lean =
@@ -3779,6 +3821,56 @@ mod tests {
             full["candidates"][0]["label"],
             "Keep the component's direction"
         );
+    }
+
+    /// ONECAD-30: the producer-binding causes and their source context cross both
+    /// repair DTOs. The item's own `refId` names a virtual op no document holds, so
+    /// a dropped key leaves the user with nothing to repair. Absent stays absent.
+    #[test]
+    fn producer_binding_context_crosses_both_repair_dtos() {
+        use onecad_core::document::repair::RepairItem;
+        let dtos = |item: &RepairItem| {
+            let full = ResolveRefDto::from_resolution(
+                onecad_core::regen::RefResolution {
+                    ref_id: item.ref_id.clone(),
+                    outcome: onecad_core::regen::ResolveOutcome::NeedsRepair(item.clone()),
+                    snapshot_id: onecad_core::ids::SnapshotId(9),
+                    revision: 3,
+                    body_id: None,
+                },
+                9,
+                3,
+                None,
+            );
+            [
+                serde_json::to_value(needs_repair_item_dto("rec".into(), None, item)).unwrap(),
+                serde_json::to_value(full).unwrap(),
+            ]
+        };
+        for token in ["unknown-origin", "ambiguous-origin", "ownership-mismatch"] {
+            let item: RepairItem = serde_json::from_value(serde_json::json!({
+                "stepIndex": 4, "refId": "virtual.input1", "ladderFailed": "descriptor",
+                "reason": token, "instance": 2, "sourceRecordId": "source_chamfer",
+                "inputIndex": 1
+            }))
+            .unwrap();
+            for dto in dtos(&item) {
+                assert_eq!(dto["reason"], token);
+                assert_eq!(dto["instance"], 2);
+                assert_eq!(dto["sourceRecordId"], "source_chamfer");
+                assert_eq!(dto["inputIndex"], 1);
+            }
+        }
+        let plain: RepairItem = serde_json::from_value(serde_json::json!({
+            "stepIndex": 4, "refId": "op.input1", "ladderFailed": "descriptor",
+            "reason": "ambiguous"
+        }))
+        .unwrap();
+        for dto in dtos(&plain) {
+            for key in ["instance", "sourceRecordId", "inputIndex"] {
+                assert!(dto.get(key).is_none(), "{key} must be omitted: {dto}");
+            }
+        }
     }
 
     /// H10: the wire shape a delete/suppress confirm and the inspector's

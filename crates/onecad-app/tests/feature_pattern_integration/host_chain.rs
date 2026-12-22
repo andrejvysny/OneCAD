@@ -2,11 +2,16 @@ use super::super::*;
 
 use onecad_core::document::record::{ChamferParams, ChamferReferenceFace, HoleParams, HoleType};
 
-const HOLE: u128 = 0xF201;
-const CHAMFER: u128 = 0xF202;
-const HOST_PATTERN: u128 = 0xF203;
+pub(super) const HOLE: u128 = 0xF201;
+pub(super) const CHAMFER: u128 = 0xF202;
+pub(super) const HOST_PATTERN: u128 = 0xF203;
 
-fn element_ref(body: BodyId, element: ElementId, kind: ElementKind, at: Vec3) -> ElementRef {
+pub(super) fn element_ref(
+    body: BodyId,
+    element: ElementId,
+    kind: ElementKind,
+    at: Vec3,
+) -> ElementRef {
     ElementRef {
         import_source_identity: None,
         primary: Some(PrimaryRef {
@@ -27,7 +32,7 @@ fn element_ref(body: BodyId, element: ElementId, kind: ElementKind, at: Vec3) ->
     }
 }
 
-async fn promote_kind(
+pub(super) async fn promote_kind(
     rt: &mut DocumentRuntime,
     worker: &WorkerManager,
     snapshot: SnapshotId,
@@ -71,7 +76,12 @@ async fn promote_kind(
     panic!("no matching {kind}")
 }
 
-fn hole_record(body: BodyId, face: ElementId, face_at: Vec3, point: Vec3) -> OperationRecord {
+pub(super) fn hole_record(
+    body: BodyId,
+    face: ElementId,
+    face_at: Vec3,
+    point: Vec3,
+) -> OperationRecord {
     OperationRecord::new(
         rid(HOLE),
         0,

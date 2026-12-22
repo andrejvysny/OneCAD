@@ -67,6 +67,23 @@ rebuilt. Null and every other type are refused. Older
 builds keep unknown record keys verbatim: they open the file and preserve the key,
 but do not honour it.
 
+A stored repair item may carry `instance`, `sourceRecordId` and `inputIndex`, and
+its `reason` may be `unknown-origin`, `ambiguous-origin` or `ownership-mismatch`
+(`protocol/SCHEMA.md` §9). All are additive within schema 5, with no schema bump. The
+keys are written only for a FeaturePattern instance that could not be rebuilt, and are
+omitted otherwise, so every other file is unchanged and older files load as before.
+A build that predates them reads the two parts differently:
+
+- the keys are unsupported fields to it, so it refuses a file that carries them and
+  never opens it with the source context lost;
+- a `reason` token it does not know, on its own, opens as `unknown`. Saving there
+  writes `unknown`; the next rebuild in a current build restores the cause.
+
+A worker item of these three reasons always carries the keys, so in practice an older
+build refuses the file. A schema bump would only widen that refusal to every document
+saved by this build. The refusal ends when the pattern is repaired, removed or
+suppressed and the document is saved again.
+
 Automatic reservation currently requires an actual, complete worker
 `NeedsRepair` answer and a closed consumer proof for the whole batch. The
 implemented proof admits native Sketch/Extrude/Hole histories and Revolve

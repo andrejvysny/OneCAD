@@ -116,6 +116,41 @@ mod tests {
         assert_eq!(back.schema_version, doc.schema_version);
     }
 
+    /// ONECAD-30: a stored producer-binding repair reopens with its cause and its
+    /// source context. The field validation above refuses a file whose keys the
+    /// typed model would drop, so this is also what a build that lacks the fields
+    /// does with such a file.
+    #[test]
+    fn producer_binding_repair_survives_save_and_reopen() {
+        let saved = |extra: Value| {
+            let doc = Document::new(DocumentId(Uuid::from_u128(43)));
+            let mut value = parse_value(&serialize_document(&doc).unwrap()).unwrap();
+            let mut item = serde_json::json!({
+                "stepIndex": 5, "refId": "virtual.input0", "ladderFailed": "descriptor",
+                "reason": "ownership-mismatch", "uiLabel": "pattern input"
+            });
+            item.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            value["rootDefinition"]["repair"] = serde_json::json!([item]);
+            value
+        };
+        let context = serde_json::json!({
+            "instance": 2, "sourceRecordId": "source_chamfer", "inputIndex": 1
+        });
+        for source in [saved(context), saved(serde_json::json!({}))] {
+            let opened = document_from_value(source.clone()).expect("the file opens");
+            let resaved = parse_value(&serialize_document(&opened).unwrap()).unwrap();
+            assert_eq!(
+                resaved["rootDefinition"]["repair"],
+                source["rootDefinition"]["repair"]
+            );
+        }
+        // A field no build knows is still refused, never dropped.
+        let unknown = saved(serde_json::json!({"futureContext": 1}));
+        assert!(document_from_value(unknown).is_err());
+    }
+
     #[test]
     fn garbage_bytes_are_corrupt_not_panic() {
         assert!(matches!(

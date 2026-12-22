@@ -8886,10 +8886,9 @@ mod body_wire_tests {
 
     #[test]
     fn feature_pattern_ownership_mismatch_repair_parses_with_a_closed_ladder_level() {
-        // The worker's `FEATURE_PATTERN_PRODUCER_BIND` items carry FeaturePattern
-        // extras and a `reason` outside the documented set; both must degrade, and
-        // `ladderFailed` must stay inside the closed enum or the whole planStep
-        // fails to parse (SCHEMA §9, 2026-09-13).
+        // The worker's `FEATURE_PATTERN_PRODUCER_BIND` items carry their own cause
+        // and FeaturePattern context (ONECAD-30); `ladderFailed` must stay inside
+        // the closed enum or the whole planStep fails to parse (SCHEMA §9).
         let items = parse_needs_repair(
             Some(&json!([{
                 "refId": "3f2a9c1e-5b7d-5c1a-8e2f-0a1b2c3d4e5f.input1",
@@ -8911,16 +8910,38 @@ mod body_wire_tests {
             items[0].ladder_failed,
             onecad_core::document::repair::LadderLevel::Descriptor
         );
-        assert_eq!(
-            items[0].reason,
-            onecad_core::document::repair::RepairReason::Unknown,
-            "an unlisted reason token degrades instead of failing the payload"
-        );
+        let item = serde_json::to_value(&items[0]).unwrap();
+        assert_eq!(item["reason"], "ownership-mismatch");
+        assert_eq!(item["instance"], 2);
+        assert_eq!(item["sourceRecordId"], "source_chamfer");
+        assert_eq!(item["inputIndex"], 1);
         assert!(parse_needs_repair(
             Some(&json!([{ "refId": "r.input0", "ladderFailed": "identity", "reason": "ownership-mismatch" }])),
             3
         )
         .is_err(), "a level outside the closed enum is still a hard error");
+    }
+
+    /// ONECAD-30: the canonical producer-binding refusal reaches the repair DTO with
+    /// the worker's cause and context. The C++ lane replays the same fixture.
+    #[test]
+    fn producer_binding_fixture_reaches_the_repair_dto_unflattened() {
+        let fixture =
+            include_str!("../../../../protocol/fixtures/feature_pattern_unknown_origin.ndjson");
+        let expected = fixture
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| serde_json::from_str::<Value>(line).expect("directive"))
+            .find_map(|line| line["expect"]["payload"].get("needsRepair").cloned())
+            .expect("the fixture pins a needsRepair payload");
+        let items = parse_needs_repair(Some(&expected), 5).expect("strict read");
+        assert_eq!(items.len(), 1);
+        let dto = crate::dto::needs_repair_item_dto("pattern".into(), None, &items[0]);
+        let dto = serde_json::to_value(dto).unwrap();
+        for key in ["reason", "instance", "sourceRecordId", "inputIndex"] {
+            assert_eq!(dto[key], expected[0][key], "{key}");
+        }
+        assert_eq!(dto["reason"], "unknown-origin");
     }
 
     #[test]

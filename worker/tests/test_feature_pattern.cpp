@@ -214,6 +214,57 @@ session::CandidateResult execute(session::ScratchJob& job, const json& op,
     return session::execute_candidate_op(job, op, op.value("opId", "pattern"), last, cancel);
 }
 
+// SCHEMA §9: a producer-binding refusal is one item that names its cause and the
+// instance, source record and input slot (ONECAD-30).
+bool names_producer_refusal(const session::CandidateResult& result, const std::string& reason,
+                            const std::string& source, int input) {
+    if (result.status != session::CandidateResult::Status::NeedsRepair ||
+        result.needs_repair.size() != 1) return false;
+    const json& item = result.needs_repair[0];
+    return item.value("reason", "") == reason && item.value("ladderFailed", "") == "descriptor" &&
+        item.value("instance", 0) == 1 && item.value("sourceRecordId", "") == source &&
+        item.value("inputIndex", -1) == input && item["candidates"].empty();
+}
+
+// A Chamfer measured from the host's top face, which no selected source created.
+// The recorded evidence knows that face's owner; the live ledger does not.
+void test_stale_host_face_owner_is_ownership_mismatch() {
+    session::ScratchJob job; std::string last; onecad::CancelToken cancel;
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(40, 40, 10).Shape();
+    job.bodies.create("body_1", "box", box);
+    json source_hole = hole(box, 30, 20);
+    source_hole["opId"] = source_hole["sourceRecordId"] = "record_hole";
+    check(execute(job, source_hole, last, cancel).status == session::CandidateResult::Status::Ok,
+          "stale-owner seed hole succeeds");
+    const TopoDS_Shape holed = job.bodies.get("body_1")->geom;
+    const json rim = ref("body_1", "edge_rim", "edge", circular_edge(holed, 30, 20, 10), holed,
+                         30, 20, 10);
+    const json top = ref("body_1", "face_top", "face", nearest_face(holed, 20, 20, 10), holed,
+                         20, 20, 10);
+    json source_chamfer = {{"opType", "Chamfer"}, {"opId", "record_chamfer"},
+        {"sourceRecordId", "record_chamfer"}, {"inputs", json::array({rim, top})},
+        {"params", {{"mode", "Chamfer"}, {"radius", 0.5}, {"distance2", 0.5},
+                    {"edgeIds", json::array({"edge_rim"})},
+                    {"referenceFaces", json::array({{{"edgeId", "edge_rim"},
+                                                        {"faceId", "face_top"}}})},
+                    {"chainTangentEdges", false}, {"tangentClosureVersion", 1}}}};
+    check(execute(job, source_chamfer, last, cancel).status ==
+              session::CandidateResult::Status::Ok, "stale-owner seed chamfer succeeds");
+    session::ResolvedInputEvidence& face =
+        job.resolved_input_evidence["record_chamfer"].inputs[1];
+    face.origin_state = session::OriginState::Known;
+    face.producer_record_id = "record_host";
+    const json pattern = {{"opType", "FeaturePattern"}, {"opId", "pattern_stale_owner"},
+        {"inputs", json::array()},
+        {"params", {{"semanticsVersion", 1}, {"count", 2},
+            {"sourceRecordIds", json::array({"record_hole", "record_chamfer"})},
+            {"layout", {{"kind", "Linear"}, {"direction", {1.0, 0.0, 0.0}}, {"spacing", -15.0}}},
+            {"sourceOps", json::array({source_hole, source_chamfer})}}}};
+    check(names_producer_refusal(execute(job, pattern, last, cancel), "ownership-mismatch",
+                                 "record_chamfer", 1),
+          "a host face whose live owner is gone names an ownership mismatch");
+}
+
 void test_hole_chamfer_circular() {
     session::ScratchJob job; std::string last; onecad::CancelToken cancel;
     const TopoDS_Shape box = BRepPrimAPI_MakeBox(40, 40, 10).Shape();
@@ -813,6 +864,14 @@ void test_shared_host_extrude_add_pattern() {
         execute(unknown_origin_job, modifier_pattern, last, cancel);
     check(unknown_origin.status == session::CandidateResult::Status::NeedsRepair,
           "shared-host modifier refuses unknown source ownership");
+    check(names_producer_refusal(unknown_origin, "unknown-origin", "record_modifier", 0),
+          "unknown source ownership names its cause and source input");
+    session::ScratchJob ambiguous_origin_job = modifier_seed_job;
+    ambiguous_origin_job.resolved_input_evidence["record_modifier"].inputs[0].origin_state =
+        session::OriginState::Ambiguous;
+    check(names_producer_refusal(execute(ambiguous_origin_job, modifier_pattern, last, cancel),
+                                 "ambiguous-origin", "record_modifier", 0),
+          "ambiguous source ownership names its cause and source input");
     session::ScratchJob missing_producer_job = modifier_seed_job;
     missing_producer_job.resolved_input_evidence["record_modifier"]
         .inputs[0].producer_record_id = "record_modifier";
@@ -1329,6 +1388,7 @@ void test_evidence_survives_head_and_checkpoint_clones() {
 
 int main() {
     test_hole_chamfer_circular();
+    test_stale_host_face_owner_is_ownership_mismatch();
     test_mid_instance_failure_rolls_back();
     test_malformed_source_is_recoverable();
     test_sketch_extrude_fillet_linear();

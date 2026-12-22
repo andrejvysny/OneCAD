@@ -4,6 +4,7 @@ mod feature_pattern_integration {
     mod host_chain;
     mod independent;
     pub(super) mod persistence;
+    mod producer_refusal;
     mod revolve;
     mod shared_host;
 }

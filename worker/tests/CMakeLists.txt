@@ -901,6 +901,14 @@ add_test(
             --worker $<TARGET_FILE:onecad-worker>
             --fixture ${PROTOCOL_FIXTURES}/publication_refusal.ndjson
 )
+# ONECAD-30 (SCHEMA §9): a FeaturePattern producer-binding refusal — the cause and
+# the instance / source record / input slot it names.
+add_test(
+    NAME canonical_feature_pattern_unknown_origin
+    COMMAND worker_harness
+            --worker $<TARGET_FILE:onecad-worker>
+            --fixture ${PROTOCOL_FIXTURES}/feature_pattern_unknown_origin.ndjson
+)
 # SCHEMA §7.5 — every ResolveRefs resolution echoes {snapshotId, revision, refId,
 # bodyId}. Rust validates that echo fail-closed; this is the worker-side half.
 add_test(

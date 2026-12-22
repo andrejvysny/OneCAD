@@ -111,5 +111,8 @@ fn quarantine_item(ref_id: &str, id: &ElementId, entry: &ElementEntry) -> Repair
         resolved_axis: None,
         frozen_axis: None,
         resolved_sidedness: None,
+        instance: None,
+        source_record_id: None,
+        input_index: None,
     }
 }

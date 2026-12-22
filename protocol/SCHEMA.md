@@ -6262,11 +6262,16 @@ STATE (see [§8](#8-error-taxonomy)).
                                          //   | "sketchHostNonPlanar" | "sketchSeatOffFace"
                                          //   | "sketchFrameIllConditioned" | "sketchFrameInvalid"
                                          //   | "sketchSeatUnmeasurable" (op-built, Sketch only)
+                                         //   | "unknown-origin" | "ambiguous-origin"
+                                         //   | "ownership-mismatch" (FeaturePattern only)
   "scoringVersion": 6,                   // = resolverVersion the scores were computed under
   "seedEdgeId": "el_…e14",               // OPTIONAL — only with reason "legacyReferenceFace"
   "resolvedAxis": [0, 0, -1],            // OPTIONAL — only with reason "mateAxisReversed"
   "frozenAxis": [0, 0, 1],               // OPTIONAL — only with reason "mateAxisReversed"
   "resolvedSidedness": "hole",           // OPTIONAL — only with reason "mateAxisReversed", when measured
+  "instance": 1,                         // OPTIONAL — FeaturePattern only, 1-based non-seed instance
+  "sourceRecordId": "op_4",              // OPTIONAL — FeaturePattern only
+  "inputIndex": 0,                       // OPTIONAL — FeaturePattern only, slot of the source's inputs[]
   "candidates": [
     {
       "topoKey": "f:31",
@@ -6310,15 +6315,20 @@ STATE (see [§8](#8-error-taxonomy)).
   `ambiguous-origin` (the ledger cannot name the input's producer) and
   `ownership-mismatch` (an existing partition entry whose effective owner is not the
   expected selected producer, or a retained host face whose live claim no longer
-  matches its evidence); readers without those variants degrade them per the
-  tolerance rule below, and the Rust reader currently drops the three extras (no
-  typed fields on `RepairItem`; the same asymmetry §9 records for
-  `resolvedAxis`/`frozenAxis`). `ladderFailed` stays inside the closed enum on
-  every one of these items. Executable coverage: `fixtures/feature_pattern_repair.ndjson`
-  pins the pre-instantiation form with `no-candidates`; the producer-binding
-  tokens are pinned by worker unit tests (`worker/tests/test_feature_pattern.cpp`)
-  and a Rust parse test, not yet by an NDJSON fixture.
-- `reason`: the five tokens above. `ambiguous` / `no-candidates` / `low-confidence`
+  matches its evidence). None of the three is a ladder outcome and none carries
+  candidates. The Rust reader keeps each token as its own variant and the three
+  extras as typed OPTIONAL fields (ONECAD-30), omitted when absent, through the
+  stored repair state and the repair DTOs; `sourceRecordId` is read as an opaque
+  string. A reader without the variants degrades them per the tolerance rule below.
+  In the `<instance-virtual-opId>` form `refId` and `elementId` name nothing a
+  document holds, so a client MUST use the extras to say what to repair.
+  `ladderFailed` stays inside the closed enum on every one of these items.
+  Executable coverage: `fixtures/feature_pattern_repair.ndjson` pins the
+  pre-instantiation form with `no-candidates`,
+  `fixtures/feature_pattern_unknown_origin.ndjson` the virtual form with
+  `unknown-origin`; `ambiguous-origin` and `ownership-mismatch` are pinned by the
+  worker unit test `worker/tests/test_feature_pattern.cpp` and by Rust parse tests.
+- `reason`: the tokens above. `ambiguous` / `no-candidates` / `low-confidence`
   are ladder outcomes a **worker** may emit. **`legacyReferenceFace` is
   worker-emitted but OP-BUILT, not a ladder outcome** (kernel-hardening WP-F,
   2026-09-03): a Chamfer carrying `distance2`/`angleDeg` without
@@ -6729,6 +6739,15 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-22 — §9 FeaturePattern producer-binding causes and context are typed in
+  Rust (ONECAD-30).** No wire change: the worker already emitted `unknown-origin`,
+  `ambiguous-origin`, `ownership-mismatch` and `instance` / `sourceRecordId` /
+  `inputIndex`. Rust read the tokens as `unknown` and dropped the three keys; it now
+  keeps both. Repair state is stored in the document, so
+  `docs/format-compatibility.md` records what an older build does with such a file.
+  Fixture: `protocol/fixtures/feature_pattern_unknown_origin.ndjson` (CTest
+  `canonical_feature_pattern_unknown_origin`). Cross-track review pending.
 
 - **2026-12-22 — §7.7 `SaveCheckpoint` gains OPTIONAL `retainSteps` and a worker cap
   (ONECAD-374).** Additive request key. The worker kept a full head per distinct saved

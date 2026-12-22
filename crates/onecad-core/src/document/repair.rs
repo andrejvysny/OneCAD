@@ -146,6 +146,16 @@ pub enum RepairReason {
     /// no usable anchor to witness with. "Unmeasurable" is never "seated".
     #[serde(rename = "sketchSeatUnmeasurable")]
     SketchSeatUnmeasurable,
+    /// **Worker-emitted, FeaturePattern producer binding** (SCHEMA §9, ONECAD-30),
+    /// like the two below; no ladder ran and there are no candidates. The worker
+    /// has no record of which feature created the input a patterned source uses,
+    /// so it cannot find that input's copy in the instance.
+    UnknownOrigin,
+    /// The input's topology descends from more than one feature.
+    AmbiguousOrigin,
+    /// The instance's input exists but does not belong to the feature it was
+    /// recorded against.
+    OwnershipMismatch,
 }
 
 impl<'de> Deserialize<'de> for RepairReason {
@@ -163,6 +173,9 @@ impl<'de> Deserialize<'de> for RepairReason {
             "sketchFrameIllConditioned" => Self::SketchFrameIllConditioned,
             "sketchFrameInvalid" => Self::SketchFrameInvalid,
             "sketchSeatUnmeasurable" => Self::SketchSeatUnmeasurable,
+            "unknown-origin" => Self::UnknownOrigin,
+            "ambiguous-origin" => Self::AmbiguousOrigin,
+            "ownership-mismatch" => Self::OwnershipMismatch,
             _ => Self::Unknown,
         })
     }
@@ -339,6 +352,23 @@ pub struct RepairItem {
     /// [`RepairItem`] has no catch-all flatten, so an untyped key is dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_sidedness: Option<crate::document::record::MateSidedness>,
+    /// The 1-based non-seed FeaturePattern instance whose replay raised this item
+    /// (SCHEMA §9 `instance`, ONECAD-30). `None` outside a FeaturePattern, and
+    /// skipped on the wire, like the two fields below.
+    ///
+    /// `ref_id` and `element_id` of such an item usually name the instance's
+    /// VIRTUAL op and element, which no document holds: these three are the only
+    /// route back to an input the user authored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<u32>,
+    /// The selected source record whose input failed (SCHEMA §9
+    /// `sourceRecordId`). A string like `ref_id`, which embeds the same id: a
+    /// malformed one is evidence to show, not a reason to fail the payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_record_id: Option<String>,
+    /// The failing slot of that source's `inputs[]` (SCHEMA §9 `inputIndex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_index: Option<u32>,
 }
 
 /// `skip_serializing_if` predicate for a `false` flag (keeps the wire byte-stable).
@@ -609,6 +639,9 @@ mod tests {
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
+            instance: None,
+            source_record_id: None,
+            input_index: None,
         }
     }
 
@@ -747,6 +780,31 @@ mod tests {
         assert_eq!(from("sketchHostNonplanar"), RepairReason::Unknown);
         assert_eq!(from("sketch-host-non-planar"), RepairReason::Unknown);
         assert_eq!(from("no-candidates"), RepairReason::NoCandidates);
+    }
+
+    /// ONECAD-30: each FeaturePattern producer-binding cause keeps its own token
+    /// and its source context through a round trip, and an item without that
+    /// context does not gain the keys.
+    #[test]
+    fn producer_binding_repairs_round_trip_with_their_source_context() {
+        let plain = serde_json::to_value(item(3, "virtual_op.input1")).unwrap();
+        for key in ["instance", "sourceRecordId", "inputIndex"] {
+            assert!(plain.get(key).is_none(), "{key} must be omitted: {plain}");
+        }
+        for token in ["unknown-origin", "ambiguous-origin", "ownership-mismatch"] {
+            let mut wire = plain.clone();
+            wire["reason"] = serde_json::json!(token);
+            wire["instance"] = serde_json::json!(2);
+            wire["sourceRecordId"] = serde_json::json!("source_chamfer");
+            wire["inputIndex"] = serde_json::json!(1);
+            let back: RepairItem = serde_json::from_value(wire.clone()).expect("item parses");
+            assert_eq!(serde_json::to_value(&back).unwrap(), wire, "{token}");
+        }
+        // Near misses and later inventions still degrade instead of failing.
+        for token in ["unknownOrigin", "stale-origin"] {
+            let reason: RepairReason = serde_json::from_value(serde_json::json!(token)).unwrap();
+            assert_eq!(reason, RepairReason::Unknown, "{token}");
+        }
     }
 
     /// WP-I: the two op-built `PlaceComponent` reasons are camelCase on the wire

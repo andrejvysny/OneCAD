@@ -321,6 +321,9 @@ fn repair_reason_token(item: &RepairItem) -> &'static str {
         RepairReason::SketchFrameIllConditioned => "sketchFrameIllConditioned",
         RepairReason::SketchFrameInvalid => "sketchFrameInvalid",
         RepairReason::SketchSeatUnmeasurable => "sketchSeatUnmeasurable",
+        RepairReason::UnknownOrigin => "unknown-origin",
+        RepairReason::AmbiguousOrigin => "ambiguous-origin",
+        RepairReason::OwnershipMismatch => "ownership-mismatch",
         RepairReason::Unknown => "unknown",
     }
 }
