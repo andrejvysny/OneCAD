@@ -207,3 +207,5 @@ mod document_display_tests;
 #[cfg(all(test, feature = "desktop"))]
 mod headless_app_tests;
 mod sketch_candidates;
+#[cfg(all(test, feature = "desktop"))]
+mod step_omission_tests;

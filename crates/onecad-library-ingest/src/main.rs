@@ -209,6 +209,7 @@ fn print_inspect(plan: &IngestPlan, inspected: &[InspectedPart]) {
                         r.index, r.volume_mm3, pct, r.face_count, r.name
                     );
                 }
+                print_notes(got.diagnostics.iter().map(|d| (&d.code, &d.message)));
             }
         }
     }
@@ -222,6 +223,7 @@ fn inspect_json(inspected: &[InspectedPart]) -> String {
                 "path": p.path.to_string_lossy(),
                 "importMs": p.import_ms,
                 "error": p.solids.as_ref().err(),
+                "diagnostics": p.diagnostics,
                 "solids": p.solids.as_ref().ok().map(|rows| rows.iter().map(|r| serde_json::json!({
                     "index": r.index,
                     "name": r.name,
@@ -235,6 +237,13 @@ fn inspect_json(inspected: &[InspectedPart]) -> String {
         })
         .collect();
     serde_json::to_string_pretty(&rows).unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}"))
+}
+
+/// What the STEP read reported about a part it could still import.
+fn print_notes<'a>(notes: impl Iterator<Item = (&'a String, &'a String)>) {
+    for (code, message) in notes {
+        println!("           ! {code}: {message}");
+    }
 }
 
 fn print_report(parts: &[IngestPartResultDto], root: &str) {
@@ -269,5 +278,6 @@ fn print_report(parts: &[IngestPartResultDto], root: &str) {
         if let Some(m) = &p.message {
             println!("           ↳ {m}");
         }
+        print_notes(p.diagnostics.iter().map(|d| (&d.code, &d.message)));
     }
 }

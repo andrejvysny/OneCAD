@@ -8,6 +8,7 @@ pub(crate) struct Headless {
     pub app: App,
     pub ctx: egui::Context,
     pub size: egui::Vec2,
+    pub dialogs: Arc<Dialogs>,
     _root: tempfile::TempDir,
 }
 
@@ -87,12 +88,14 @@ impl Headless {
     }
 }
 
-struct NoDialogs;
+/// Answers each file dialog with the path queued in it, else cancels.
+#[derive(Default)]
+pub(crate) struct Dialogs(pub std::sync::Mutex<Option<String>>);
 
 #[async_trait::async_trait]
-impl onecad_app::host::DialogPort for NoDialogs {
+impl onecad_app::host::DialogPort for Dialogs {
     async fn pick(&self, _request: onecad_app::host::FileDialog) -> Vec<String> {
-        Vec::new()
+        self.0.lock().unwrap().take().into_iter().collect()
     }
 }
 
@@ -119,11 +122,12 @@ pub(crate) fn app(profile: onecad_render::RenderProfile) -> Headless {
     .unwrap();
     assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Noop);
     let ctx = egui::Context::default();
+    let dialogs = Arc::new(Dialogs::default());
     let app = App::new_with(
         &ctx,
         gpu,
         paths,
-        Arc::new(NoDialogs),
+        dialogs.clone(),
         onecad_app::worker::WorkerBackend::default(),
         profile,
     )
@@ -132,6 +136,7 @@ pub(crate) fn app(profile: onecad_render::RenderProfile) -> Headless {
         app,
         ctx,
         size: egui::vec2(1200.0, 800.0),
+        dialogs,
         _root: root,
     }
 }

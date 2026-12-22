@@ -889,6 +889,10 @@ pub struct DocumentRuntime {
     /// them (see [`apply_import_body_names`](Self::apply_import_body_names)) — the
     /// ids are not known until then.
     import_names: HashMap<RecordId, Vec<String>>,
+    /// What each `ImportStep` record's source read reported (ONECAD-540), for this
+    /// session. Replay reads the converted solids, so no regen can report it again.
+    /// Kept across undo, so a redone import still names what its file lost.
+    import_diagnostics: HashMap<RecordId, Vec<onecad_core::regen::Diagnostic>>,
     /// The in-flight ONECAD-369 edit preview, cancelled by every publishing
     /// regen and when the runtime drops (see [`edit_preview`]).
     edit_preview: edit_preview::EditPreviewSlot,
@@ -1208,6 +1212,7 @@ impl DocumentRuntime {
             library_archives_incomplete: false,
             import_workspace,
             import_names: HashMap::new(),
+            import_diagnostics: HashMap::new(),
             edit_preview: edit_preview::EditPreviewSlot::default(),
             edit_operands: edit_operands::OperandReadSlot::default(),
         }
@@ -3905,6 +3910,10 @@ impl DocumentRuntime {
             self.import_names
                 .insert(record_id, prepared.product_names.clone());
         }
+        if !prepared.diagnostics.is_empty() {
+            self.import_diagnostics
+                .insert(record_id, prepared.feature_diagnostics());
+        }
         Ok(outcome)
     }
 
@@ -4940,6 +4949,10 @@ impl DocumentRuntime {
                 reason_code: Some(MATE_AXIS_ADOPTED_CODE.to_string()),
                 evidence: None,
             });
+        }
+        let record = self.session.document().timeline.record(index);
+        if let Some(read) = record.and_then(|rec| self.import_diagnostics.get(&rec.record_id)) {
+            out.extend(read.iter().take(64).cloned());
         }
         out
     }

@@ -1,5 +1,44 @@
 use super::super::*;
 
+/// ONECAD-538: the refusal's name arrives as the diagnostic's own `reason_code`
+/// (a sibling of the evidence), which is what the host keys its text on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_out_of_range_pattern_row_carries_the_named_reason() {
+    let Some(binary) = real_worker() else { return };
+    let worker = spawn_worker(binary).await;
+    let mut rt = runtime(&worker);
+    let sketch_id = SketchId(Uuid::from_u128(SKETCH));
+    let sketch = rectangle(sketch_id);
+    add(&mut rt, sketch_record(&sketch));
+    rt.apply(EditCommand::AddSketch { sketch }).unwrap();
+    add(&mut rt, extrude_record(sketch_id, 10.0));
+    published(&regen(&mut rt).await, "source extrude");
+    let mut pattern = pattern_record();
+    let Operation::Known(KnownOperation::FeaturePattern(params)) = &mut pattern.op else {
+        unreachable!()
+    };
+    params.source_record_ids.truncate(2);
+    let FeaturePatternLayout::Linear { spacing, .. } = &mut params.layout else {
+        unreachable!()
+    };
+    *spacing = Scalar::new(1.0e12);
+    add(&mut rt, pattern);
+    let report = regen(&mut rt).await;
+    published(&report, "the source survives the refusal");
+    let row = rt.projection().features.pop().unwrap();
+    assert_eq!(row.status, FeatureStatus::Error);
+    let refusal = row
+        .diagnostics
+        .iter()
+        .find(|d| d.reason_code.as_deref() == Some("FEATURE_PATTERN_EXTENT_OUT_OF_RANGE"))
+        .unwrap_or_else(|| panic!("{:?}", row.diagnostics));
+    assert_eq!(refusal.code, "OP_FAILED");
+    let evidence = refusal.evidence.as_ref().unwrap();
+    assert_eq!(evidence["instance"], 1);
+    assert_eq!(evidence["value"], 1.0e12);
+    assert_eq!(evidence["max"], 1.0e9);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn independent_pattern_survives_edit_history_and_reopen() {
     let Some(binary) = real_worker() else { return };

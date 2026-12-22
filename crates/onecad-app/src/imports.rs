@@ -53,6 +53,7 @@ use onecad_core::document::record::{ImportSourceCodec, ImportStepParams, IMPORT_
 use onecad_core::document::variables::Scalar;
 use onecad_core::ids::DocumentId;
 use onecad_core::io::imports::{ImportBlob, MAX_IMPORT_BLOB_BYTES};
+use onecad_core::regen::{Diagnostic, Severity};
 
 use crate::error::ApiError;
 use crate::worker::{StepImport, StepInspection};
@@ -353,8 +354,28 @@ pub struct PreparedImport {
     pub solid_count: usize,
     /// STEP product names in ordinal order, for body naming (best effort).
     pub product_names: Vec<String>,
-    /// Human-facing notes for the caller's hint text (`(code, message)`).
+    /// Advisory findings of the read (`(code, message)`), such as skipped surface
+    /// geometry. `add_import_record` puts them on the record's feature row.
     pub diagnostics: Vec<(String, String)>,
+}
+
+impl PreparedImport {
+    /// The findings as the feature diagnostics the host shows. The probe succeeded,
+    /// so each is a warning, as on the wire (SCHEMA §7.8 `InspectStep`).
+    #[must_use]
+    pub fn feature_diagnostics(&self) -> Vec<Diagnostic> {
+        self.diagnostics
+            .iter()
+            .map(|(code, message)| Diagnostic {
+                severity: Severity::Warning,
+                code: code.clone(),
+                message: message.clone(),
+                stage: Some("import".into()),
+                reason_code: None,
+                evidence: None,
+            })
+            .collect()
+    }
 }
 
 /// Reads `path`, probes it through the worker, and builds the record + blobs.

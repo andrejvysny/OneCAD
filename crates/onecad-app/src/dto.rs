@@ -770,6 +770,9 @@ pub struct IngestPartResultDto {
     /// Wall-clock milliseconds for read + convert + regen of this part.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_ms: Option<u64>,
+    /// Advisory findings of the STEP read, such as `STEP_GEOMETRY_OMITTED`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<onecad_core::regen::Diagnostic>,
 }
 
 /// `ingest_components`'s batch outcome — one [`IngestPartResultDto`] per requested

@@ -62,6 +62,12 @@ pub enum PreviewStatus {
     Ready,
     NeedsRepair,
     Failed(String),
+    /// The kernel refused the edited feature. `message` is the fallback text; the
+    /// host presents a named reason from `diagnostics` when it has one.
+    Refused {
+        message: String,
+        diagnostics: Vec<onecad_core::regen::Diagnostic>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

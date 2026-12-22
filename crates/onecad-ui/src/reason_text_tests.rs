@@ -328,3 +328,69 @@ fn an_open_3mf_mesh_names_the_body_and_the_gap() {
     };
     assert_eq!(api_error(&refusal), shown(&d));
 }
+
+fn pattern_extent(value: Value) -> Diagnostic {
+    let mut d = diag(
+        Severity::Error,
+        "OP_FAILED",
+        "FeaturePattern instance 3 layout displacement exceeds 1000000000.000000 mm or is not finite",
+        Some(json!({ "param": "layout", "instance": 3, "value": value, "max": 1.0e9 })),
+    );
+    d.stage = Some("preflight".into());
+    d.reason_code = Some("FEATURE_PATTERN_EXTENT_OUT_OF_RANGE".into());
+    d
+}
+
+#[test]
+fn pattern_extent_names_the_instance_and_the_limit() {
+    let advice = "past the 1e9 mm limit. Reduce the pattern spacing or count, or move its axis \
+                  closer.";
+    assert_eq!(
+        shown(&pattern_extent(json!(4.5e12))),
+        format!("Pattern instance 3 would move 4.5e12 mm, {advice}")
+    );
+    // The worker sends null when the displacement is not finite.
+    assert_eq!(
+        shown(&pattern_extent(Value::Null)),
+        format!("Pattern instance 3 would move an unbounded distance, {advice}")
+    );
+}
+
+#[test]
+fn pattern_extent_without_evidence_still_names_the_limit() {
+    let mut d = pattern_extent(Value::Null);
+    d.evidence = None;
+    assert!(
+        shown(&d).starts_with("A pattern instance would move an unbounded distance, past the 1e9")
+    );
+}
+
+#[test]
+fn other_op_failed_diagnostics_stay_generic() {
+    for reason in [None, Some("GEAR_PARAM_OUT_OF_RANGE")] {
+        let mut d = pattern_extent(json!(4.5e12));
+        d.reason_code = reason.map(Into::into);
+        assert_eq!(text(&d), None, "{reason:?}");
+    }
+    let mut elsewhere = pattern_extent(json!(4.5e12));
+    elsewhere.code = "GEOMETRY_INVALID".into();
+    assert_eq!(text(&elsewhere), None);
+}
+
+#[test]
+fn a_file_with_several_lossy_shapes_counts_the_others() {
+    let omitted = |shape: u32| {
+        let message = format!("transferred shape {shape}: omitted 1 open shell(s)");
+        diag(Severity::Warning, "STEP_GEOMETRY_OMITTED", &message, None)
+    };
+    let mut import = feature(None, vec![omitted(1), omitted(2), omitted(4)]);
+    import.op_type = "ImportStep".into();
+    let one = text(&omitted(1)).unwrap();
+    let all = format!("{one} (and 2 more)");
+    assert_eq!(feature_advisory(&import).as_ref(), Some(&all));
+    assert_eq!(import_loss([&import]), Some(all));
+    // Notes without a presentation, and other features, name no loss.
+    import.diagnostics = vec![diag(Severity::Warning, "STEP_HEALED", "k", None)];
+    let other = feature(None, vec![omitted(1)]);
+    assert_eq!(import_loss([&import, &other]), None);
+}

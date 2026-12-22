@@ -41,6 +41,9 @@ use onecad_app::worker::resolve_worker_path;
 use onecad_app::worker::wire::sketch_wire;
 use onecad_protocol::mesh::validate_mesh_blob;
 
+#[path = "step_insert/omission.rs"]
+mod omission;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Host harness
 // ─────────────────────────────────────────────────────────────────────────────

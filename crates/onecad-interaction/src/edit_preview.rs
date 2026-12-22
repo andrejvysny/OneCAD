@@ -33,14 +33,13 @@ impl Interaction {
         };
         let status = if repair {
             if !onecad_app::api::repair_preview_ready(&result) {
-                return self.finish_preview(
-                    tag,
-                    Some(PreviewStatus::Failed(format!(
-                        "Repair preview did not complete: {:?}",
-                        result.outcome
-                    ))),
-                    None,
-                );
+                let status = match result.outcome {
+                    EditPreviewOutcome::EditedFailed { .. } => status(&result.outcome),
+                    outcome => PreviewStatus::Failed(format!(
+                        "Repair preview did not complete: {outcome:?}"
+                    )),
+                };
+                return self.finish_preview(tag, Some(status), None);
             }
             match result.outcome {
                 EditPreviewOutcome::DownstreamNeedsRepair { record, .. } => {
@@ -80,7 +79,16 @@ fn admit(
         ))),
         Err(ApiError::Unsupported(_)) => Err(Some(PreviewStatus::UnavailableForEdit)),
         Err(ApiError::StalePreview(_) | ApiError::Cancelled(_)) => Err(None),
-        Err(error) => Err(Some(PreviewStatus::Failed(error.to_string()))),
+        Err(error) => {
+            let message = error.to_string();
+            Err(Some(match error {
+                ApiError::OpFailed { diagnostics, .. } => PreviewStatus::Refused {
+                    message,
+                    diagnostics,
+                },
+                _ => PreviewStatus::Failed(message),
+            }))
+        }
     }
 }
 
@@ -88,7 +96,14 @@ fn status(outcome: &EditPreviewOutcome) -> PreviewStatus {
     match outcome {
         EditPreviewOutcome::Ready | EditPreviewOutcome::Unchanged => PreviewStatus::Ready,
         EditPreviewOutcome::NotReached { .. } => PreviewStatus::UnavailableForEdit,
-        EditPreviewOutcome::EditedFailed { message, .. } => PreviewStatus::Failed(message.clone()),
+        EditPreviewOutcome::EditedFailed {
+            message,
+            diagnostics,
+            ..
+        } => PreviewStatus::Refused {
+            message: message.clone(),
+            diagnostics: diagnostics.clone(),
+        },
         EditPreviewOutcome::DownstreamFailed {
             record, message, ..
         } => PreviewStatus::EditWarning(format!(

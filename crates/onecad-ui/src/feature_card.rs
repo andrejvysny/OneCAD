@@ -262,6 +262,16 @@ fn preview_feedback(
         PreviewStatus::Empty => Some("Waiting for a preview".into()),
         PreviewStatus::Pending => Some("Building preview…".into()),
         PreviewStatus::Failed(error) => Some(format!("Preview failed: {error}")),
+        PreviewStatus::Refused {
+            message,
+            diagnostics,
+        } => {
+            let reason = crate::reason_text::first_error(diagnostics);
+            Some(format!(
+                "Preview failed: {}",
+                reason.as_ref().unwrap_or(message)
+            ))
+        }
         PreviewStatus::NeedsRepair => Some("Preview needs repair; Create is disabled".into()),
         PreviewStatus::UnavailableForEdit => {
             Some("Edit preview unavailable. Apply regenerates the feature.".into())
@@ -388,6 +398,126 @@ mod tests {
             )
             .as_deref(),
             Some("Invalid value: unknown variable")
+        );
+    }
+
+    /// The status text after an edit preview of an extrude ended in `result`.
+    fn refused_edit(
+        result: impl FnOnce(
+            &onecad_interaction::RequestTag,
+        )
+            -> Result<onecad_app::api::EditPreview, onecad_app::error::ApiError>,
+    ) -> String {
+        use onecad_core::{document::record as r, document::variables::Scalar, ids};
+        let context = onecad_interaction::DocumentContext {
+            document_id: "doc".into(),
+            runtime_session: "runtime".into(),
+            revision: 4,
+            snapshot_id: ids::SnapshotId(8),
+            scene: onecad_scene::SceneIdentity {
+                session: 1,
+                scene: 2,
+            },
+        };
+        let params = r::ExtrudeParams {
+            profile: Some(onecad_core::document::refs::SketchRegionRef {
+                sketch: ids::SketchId::new(),
+                region: ids::RegionId("region".into()),
+                region_identity_version: Some(1),
+                region_anchor: Some([3.0, 4.0]),
+                extra: Default::default(),
+            }),
+            distance: Scalar::new(10.0),
+            draft_angle_deg: Scalar::new(0.0),
+            mode: r::ExtrudeMode::Blind,
+            boolean_mode: r::BooleanMode::NewBody,
+            target_body: None,
+            target_face: None,
+            two_directions: false,
+            mode2: r::ExtrudeMode::Blind,
+            distance2: Scalar::new(0.0),
+            target_face2: None,
+            extra: Default::default(),
+        };
+        let op = r::Operation::Known(r::KnownOperation::Extrude(params));
+        let mut state = onecad_interaction::Interaction::default();
+        state.dispatch(Action::ContextChanged(Some(context.clone())));
+        state.dispatch(Action::BeginEdit {
+            record: Box::new(r::OperationRecord::new(ids::RecordId::new(), 0, "E", op)),
+            gesture: 1,
+            context,
+        });
+        state.dispatch(Action::DraftChanged("8".into()));
+        let tag = state.tool.as_ref().unwrap().tag.clone();
+        state.dispatch(Action::Evaluated {
+            tag: tag.clone(),
+            result: Ok(onecad_app::dto::EvaluatedExpressionDto {
+                value: 8.0,
+                dimension: "length".into(),
+                error: None,
+            }),
+        });
+        state.dispatch(Action::EditPreviewFinished {
+            result: result(&tag),
+            tag,
+        });
+        let tool = state.tool.as_ref().unwrap();
+        assert!(!tool.ready(), "a refused preview blocks Apply");
+        preview_feedback(&tool.params.readiness(), &tool.preview, tool.phase).unwrap()
+    }
+
+    /// ONECAD-540: both shapes of a refused edit preview read the presented reason.
+    #[test]
+    fn a_refused_edit_preview_shows_the_presented_reason() {
+        use onecad_app::{
+            api::{EditPreview, EditPreviewOutcome},
+            error::ApiError,
+        };
+        let near = onecad_core::regen::Diagnostic {
+            severity: onecad_core::regen::Severity::Error,
+            code: "REVOLVE_PROFILE_NEAR_AXIS".into(),
+            message: "kernel text".into(),
+            stage: None,
+            reason_code: None,
+            evidence: None,
+        };
+        let presented = crate::reason_text::text(&near).unwrap();
+        let outcome = |diagnostics: Vec<onecad_core::regen::Diagnostic>| {
+            refused_edit(|tag| {
+                Ok(EditPreview {
+                    record: tag.record_id,
+                    edited_step: Some(1),
+                    snapshot_id: tag.context.snapshot_id,
+                    outcome: EditPreviewOutcome::EditedFailed {
+                        message: "kernel text".into(),
+                        diagnostics,
+                        needs_repair: false,
+                    },
+                    bodies: vec![],
+                    meshes: vec![],
+                    suppressed: vec![],
+                    needs_repair: vec![],
+                    step_signatures: vec![],
+                    isolated: false,
+                })
+            })
+        };
+        let error = |diagnostics| {
+            refused_edit(|_| {
+                Err(ApiError::OpFailed {
+                    message: "kernel text".into(),
+                    diagnostics,
+                })
+            })
+        };
+        let expected = format!("Preview failed: {presented}");
+        assert_eq!(outcome(vec![near.clone()]), expected);
+        assert_eq!(error(vec![near]), expected);
+        // Nothing presented: the texts shown before stay.
+        assert_eq!(outcome(vec![]), "Preview failed: kernel text");
+        assert_eq!(
+            error(vec![]),
+            "Preview failed: operation failed: kernel text"
         );
     }
 

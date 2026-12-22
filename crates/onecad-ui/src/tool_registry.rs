@@ -333,7 +333,7 @@ pub fn unavailable_reason(id: ToolId) -> &'static str {
         }
         ToolId::Project => "Native projection workflow is planned (ONECAD-296)",
         ToolId::Spline => "Native spline creation is planned (ONECAD-298)",
-        ToolId::FeaturePattern => "Native feature-pattern expansion is planned (ONECAD-29)",
+        ToolId::FeaturePattern => "Native feature-pattern creation is not connected (ONECAD-29)",
         ToolId::Isolate | ToolId::Hide => {
             "Native temporary/persistent body visibility is planned (ONECAD-320)"
         }
@@ -589,6 +589,14 @@ mod tests {
             );
         }
         const { assert!(!crate::editor_facade::PREVIEW_FACADES) };
+    }
+
+    /// The worker and the shared services execute FeaturePattern (SCHEMA §7.3).
+    #[test]
+    fn feature_pattern_is_not_described_as_planned() {
+        let reason = unavailable_reason(ToolId::FeaturePattern);
+        assert!(!reason.contains("planned"), "{reason}");
+        assert!(reason.contains("ONECAD-29"), "{reason}");
     }
 
     #[test]

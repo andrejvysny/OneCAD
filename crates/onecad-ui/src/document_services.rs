@@ -3,6 +3,7 @@ use crate::{
     bridge::{Backend, Message},
     document_flow::{ExportFormat, Outcome, Request},
     path_policy::{PathPolicy, target_path},
+    reason_text,
 };
 use onecad_app::{api, host::FileDialog};
 use std::{
@@ -212,7 +213,7 @@ async fn insert_step(backend: &mut Backend) -> Result<Outcome, String> {
     backend
         .events
         .retarget(&projection.runtime_session, projection.revision);
-    let warning = match crate::services::wait_regen(
+    let regen = match crate::services::wait_regen(
         backend,
         &projection.runtime_session,
         projection.revision,
@@ -226,7 +227,19 @@ async fn insert_step(backend: &mut Backend) -> Result<Outcome, String> {
         )),
         Err(error) => Some(format!("STEP file inserted; geometry unavailable: {error}")),
     };
-    Ok(Outcome::Inserted { warning })
+    let earlier: std::collections::HashSet<_> = before.features.iter().map(|f| &f.id).collect();
+    let inserted = projection
+        .features
+        .iter()
+        .filter(|f| !earlier.contains(&f.id));
+    Ok(Outcome::Inserted {
+        warning: joined(regen.into_iter().chain(reason_text::import_loss(inserted))),
+    })
+}
+
+fn joined(messages: impl Iterator<Item = String>) -> Option<String> {
+    let messages: Vec<_> = messages.collect();
+    (!messages.is_empty()).then(|| messages.join("; "))
 }
 
 async fn open(backend: &mut Backend, source: &Path, import: bool) -> Result<Outcome, String> {
@@ -289,8 +302,13 @@ async fn open(backend: &mut Backend, source: &Path, import: bool) -> Result<Outc
     backend.startup_opened = true;
     let mut outcome = replacement_outcome(backend).await?;
     if let Outcome::Replaced { warning } = &mut outcome {
-        let messages: Vec<_> = warning.take().into_iter().chain(notices).collect();
-        *warning = (!messages.is_empty()).then(|| messages.join("; "));
+        let loss = if step {
+            let imported = api::get_projection(&backend.state).await;
+            imported.map_or(None, |p| reason_text::import_loss(&p.features))
+        } else {
+            None
+        };
+        *warning = joined(warning.take().into_iter().chain(notices).chain(loss));
     }
     Ok(outcome)
 }

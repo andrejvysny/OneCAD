@@ -27,6 +27,12 @@ pub(crate) fn text(diagnostic: &Diagnostic) -> Option<String> {
             diagnostic.message
         )),
         "PROFILE_CURVES_POLYGONIZED" => Some(polygonized(evidence)),
+        // Many refusals share this code; only a named `reasonCode` tells them apart.
+        "OP_FAILED"
+            if diagnostic.reason_code.as_deref() == Some("FEATURE_PATTERN_EXTENT_OUT_OF_RANGE") =>
+        {
+            Some(pattern_extent(evidence))
+        }
         onecad_app::export_threemf::MESH_NOT_CLOSED => {
             Some(mesh_not_closed(evidence.and_then(|e| e.get("mesh"))))
         }
@@ -73,11 +79,47 @@ pub(crate) fn feature_advisory(feature: &FeatureDto) -> Option<String> {
     if feature.status_message.is_some() {
         return None;
     }
-    feature
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Warning)
-        .find_map(text)
+    first_warning(&feature.diagnostics)
+}
+
+/// What the STEP read of a new import skipped, for the file action's status.
+pub(crate) fn import_loss<'a>(
+    features: impl IntoIterator<Item = &'a FeatureDto>,
+) -> Option<String> {
+    let mut imports = features.into_iter().filter(|f| f.op_type == "ImportStep");
+    imports.find_map(|import| first_warning(&import.diagnostics))
+}
+
+/// The first presented WARNING, and how many more of its kind there are: a STEP
+/// file reports each transferred shape on its own.
+fn first_warning(diagnostics: &[Diagnostic]) -> Option<String> {
+    let warnings = || {
+        diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Warning)
+    };
+    let (code, text) = warnings().find_map(|d| Some((&d.code, text(d)?)))?;
+    match warnings().filter(|d| d.code == *code).count() - 1 {
+        0 => Some(text),
+        more => Some(format!("{text} (and {more} more)")),
+    }
+}
+
+/// SCHEMA §7.3 FeaturePattern bounds: `value` is null when it is not finite.
+fn pattern_extent(evidence: Option<&Value>) -> String {
+    let field = |key: &str| evidence.and_then(|e| e.get(key));
+    let instance = field("instance").and_then(Value::as_u64).map_or_else(
+        || "A pattern instance".into(),
+        |n| format!("Pattern instance {n}"),
+    );
+    let distance = field("value")
+        .and_then(Value::as_f64)
+        .map_or_else(|| "an unbounded distance".into(), |d| format!("{d:.1e} mm"));
+    let max = field("max").and_then(Value::as_f64).unwrap_or(1.0e9);
+    format!(
+        "{instance} would move {distance}, past the {max:e} mm limit. \
+         Reduce the pattern spacing or count, or move its axis closer."
+    )
 }
 
 fn revolve_near_axis(distance: Option<&Value>, resolution: Option<&Value>) -> String {

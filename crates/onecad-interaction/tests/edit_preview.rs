@@ -132,6 +132,49 @@ fn worker_and_invalid_command_errors_never_masquerade_as_unsupported() {
     }
 }
 
+/// ONECAD-540: the host presents the reason, so the diagnostics must reach it typed.
+#[test]
+fn a_kernel_refusal_keeps_its_diagnostics() {
+    let named = onecad_core::regen::Diagnostic {
+        severity: onecad_core::regen::Severity::Error,
+        code: "SHELL_CONSTRUCTION_FAILED".into(),
+        message: "kernel text".into(),
+        stage: None,
+        reason_code: None,
+        evidence: None,
+    };
+    for outcome in [true, false] {
+        let (mut state, tag) = pending();
+        let diagnostics = vec![named.clone()];
+        let message = "refused".to_string();
+        let result = if outcome {
+            Ok(result(
+                &tag,
+                EditPreviewOutcome::EditedFailed {
+                    message,
+                    diagnostics,
+                    needs_repair: false,
+                },
+            ))
+        } else {
+            Err(ApiError::OpFailed {
+                message,
+                diagnostics,
+            })
+        };
+        state.dispatch(Action::EditPreviewFinished { tag, result });
+        let tool = state.tool.as_ref().unwrap();
+        assert!(!tool.ready());
+        assert!(
+            matches!(&tool.preview, PreviewStatus::Refused { diagnostics, .. }
+                if diagnostics == &[named.clone()]),
+            "{:?}",
+            tool.preview
+        );
+        assert!(state.dispatch(Action::Confirm).is_empty());
+    }
+}
+
 #[test]
 fn all_request_fences_reject_late_replies_and_create_results_cannot_complete_edits() {
     for field in 0..7 {

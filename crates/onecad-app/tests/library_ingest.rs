@@ -520,6 +520,43 @@ async fn two_disjoint_boxes_refuse_with_the_disjoint_marker() {
     wm.shutdown().await;
 }
 
+/// ONECAD-540: the part is stored, and its row still names the surfaces it lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ingested_part_keeps_the_omission_of_its_step_file() {
+    let Some(bin) = real_worker() else {
+        eprintln!("skip: real worker binary not found (set ONECAD_WORKER_PATH)");
+        return;
+    };
+    let library = tempfile::tempdir().expect("tempdir");
+    let wm = spawn_worker(bin).await;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (file, status, omitted) in [
+        ("solid_and_open_shell.step", IngestStatusDto::Ok, 1),
+        ("colored_boxes.step", IngestStatusDto::Refused, 0),
+    ] {
+        let path = fixtures.join(file);
+        let plan = plan_for(&path, "acme.surface.loss", IngestKind::Embedded, keep_all());
+        let report = ingest_components_at(&wm, library.path(), &plan).await;
+        assert_eq!(report.parts[0].status, status, "{:?}", report.parts[0]);
+        let row = serde_json::to_value(&report.parts[0]).unwrap();
+        let notes: Vec<_> = row["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["code"] == "STEP_GEOMETRY_OMITTED")
+            .collect();
+        assert_eq!(notes.len(), omitted, "{file}: {row}");
+        for note in notes {
+            let message = note["message"].as_str().unwrap();
+            assert!(
+                message.contains("omitted 1 open shell(s) and 0 free face(s)"),
+                "{message}"
+            );
+        }
+    }
+    wm.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_touching_boxes_fuse_into_one_solid() {
     let Some(bin) = real_worker() else {

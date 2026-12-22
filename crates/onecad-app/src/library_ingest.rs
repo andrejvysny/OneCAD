@@ -36,7 +36,7 @@ use onecad_core::document::record::{
 };
 use onecad_core::edit::EditCommand;
 use onecad_core::ids::{BodyId, RecordId};
-use onecad_core::regen::{CancelToken, GeometryEngine, Lod, Outcome, RegenRequest};
+use onecad_core::regen::{CancelToken, Diagnostic, GeometryEngine, Lod, Outcome, RegenRequest};
 
 use onecad_library::package::{
     AttachmentSpec, ComponentPackage, Identity, Metadata, ParameterSpec, SourceSpec,
@@ -512,6 +512,15 @@ pub struct InspectedPart {
     pub path: PathBuf,
     pub solids: Result<Vec<SolidRow>, String>,
     pub import_ms: u64,
+    /// Advisory findings of the STEP read; empty when the read failed.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// One STEP file read into its own runtime.
+struct ImportedPart {
+    runtime: tokio::sync::Mutex<Option<DocumentRuntime>>,
+    solids: Vec<SolidRow>,
+    diagnostics: Vec<Diagnostic>,
 }
 
 /// Owns an ingest's OWN worker process and retires it on every exit path.
@@ -592,17 +601,15 @@ pub async fn inspect_components_at(
     let mut out = Vec::with_capacity(plan.parts.len());
     for part in &plan.parts {
         let started = Instant::now();
-        let solids = match import_part(worker, &part.file).await {
-            Ok((rt, rows)) => {
-                drop(rt);
-                Ok(rows)
-            }
-            Err(e) => Err(e.to_string()),
+        let (solids, diagnostics) = match import_part(worker, &part.file).await {
+            Ok(read) => (Ok(read.solids), read.diagnostics),
+            Err(e) => (Err(e.to_string()), Vec::new()),
         };
         out.push(InspectedPart {
             path: part.file.clone(),
             solids,
             import_ms: started.elapsed().as_millis() as u64,
+            diagnostics,
         });
     }
     out
@@ -646,10 +653,15 @@ async fn ingest_one(
         solids_kept: None,
         face_count: None,
         import_ms: None,
+        diagnostics: Vec::new(),
     };
 
-    let (runtime, solids) = match import_part(worker, &part.file).await {
-        Ok(v) => v,
+    let ImportedPart {
+        runtime,
+        solids,
+        diagnostics,
+    } = match import_part(worker, &part.file).await {
+        Ok(read) => read,
         Err(e) => return row(IngestStatusDto::Failed, Some(e.to_string())),
     };
     let import_ms = started.elapsed().as_millis() as u64;
@@ -668,6 +680,7 @@ async fn ingest_one(
         r.solids_found = Some(found);
         r.solids_kept = Some(0);
         r.import_ms = Some(import_ms);
+        r.diagnostics = diagnostics;
         return r;
     }
 
@@ -689,6 +702,7 @@ async fn ingest_one(
     r.solids_found = Some(found);
     r.solids_kept = Some(kept.len());
     r.import_ms = Some(import_ms);
+    r.diagnostics = diagnostics;
     r
 }
 
@@ -709,14 +723,11 @@ impl From<ApiError> for PartRefusal {
 /// produced. The runtime is returned so the caller can go on authoring against
 /// exactly these body ids.
 ///
-/// Returned already wrapped in a `Mutex<Option<…>>` because that is the shape
+/// The runtime is wrapped in a `Mutex<Option<…>>` because that is the shape
 /// `library::extract_prism_profile_at` takes — the profile leg reuses that
 /// function verbatim rather than re-deriving its head fence, and this runtime is
 /// local to one part, so the lock is never contended.
-async fn import_part(
-    worker: &WorkerManager,
-    file: &Path,
-) -> Result<(tokio::sync::Mutex<Option<DocumentRuntime>>, Vec<SolidRow>), ApiError> {
+async fn import_part(worker: &WorkerManager, file: &Path) -> Result<ImportedPart, ApiError> {
     let step_import: Arc<dyn StepImport> = Arc::new(worker.clone());
     let prepared = crate::imports::prepare_import(&*step_import, file).await?;
 
@@ -746,7 +757,11 @@ async fn import_part(
     }
 
     let rows = measure_bodies(worker, &mut rt).await?;
-    Ok((tokio::sync::Mutex::new(Some(rt)), rows))
+    Ok(ImportedPart {
+        runtime: tokio::sync::Mutex::new(Some(rt)),
+        solids: rows,
+        diagnostics: prepared.feature_diagnostics(),
+    })
 }
 
 /// Per-body measurements. Volume and the two counts are EXACT (§7.5
