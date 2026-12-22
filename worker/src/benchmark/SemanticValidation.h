@@ -28,7 +28,8 @@ ValidationSummary validate_output(const Request &request,
 /// axis is from the radius. Two units, never one maximum (ONECAD-235).
 struct PlaneCylinderTangency {
   int pairs = 0;
-  int non_finite_pairs = 0;
+  /// Pairs with a value that is not a number, or a tilted plane whose edge cannot be read.
+  int unmeasurable_pairs = 0;
   double maximum_tilt_radians = 0.0;
   double maximum_radial_error_mm = 0.0;
 };
@@ -41,7 +42,7 @@ inline constexpr double kPlaneCylinderRadialLimitMm = 1.0e-7;
 PlaneCylinderTangency measure_plane_cylinder_tangency(const TopoDS_Shape &shape,
                                                       double radius);
 
-/// Fails on fewer than the two boundaries a blend has, and on any non-finite pair.
+/// Fails on fewer than the two boundaries a blend has, and on any unmeasurable pair.
 bool passes(const PlaneCylinderTangency &evidence);
 
 } // namespace onecad::benchmark

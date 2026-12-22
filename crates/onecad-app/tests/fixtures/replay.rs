@@ -164,8 +164,8 @@ pub async fn replay(worker: &Path, fixture: &Path) {
     let mut sketch = String::new();
     // Frames not yet matched: the hello, then per request a streaming verb's
     // `event`s and its `resp`. One `expect` consumes one frame, as in the C++
-    // harness, so an `expect` with no frame left and a `send` over an unmatched one
-    // are both fixture errors here.
+    // harness, so an `expect` with no frame left, a `send` over an unmatched one and
+    // one left at the end are all fixture errors here.
     let mut frames: VecDeque<Value> = VecDeque::new();
     frames.push_back(serde_json::json!({"v":1,"t":"hello","seq":0,"result":client.hello()}));
     for (index, line) in source.lines().enumerate() {
@@ -244,6 +244,11 @@ pub async fn replay(worker: &Path, fixture: &Path) {
             panic!("{at}: unknown directive {round}, expected 'send' or 'expect'");
         }
     }
+    assert!(
+        frames.is_empty(),
+        "{}: unmatched after the last directive: {frames:?}",
+        fixture.display()
+    );
     child.kill().await.unwrap();
     child.wait().await.unwrap();
 }

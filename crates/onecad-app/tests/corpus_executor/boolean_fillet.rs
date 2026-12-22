@@ -62,7 +62,14 @@ async fn run_feature_boolean_scenario(
     // The case has no `bodyLabels`: its `body_1` is the box this runner built.
     let bodies = BTreeMap::from([("body_1".to_string(), base.body)]);
     check_lifecycle_claims(&expected.body_events, final_events, &bodies, label)?;
-    check_boolean_direction(wm, (base.body, base.volume), boolean_mode, label).await
+    check_boolean_direction(
+        wm,
+        (base.body, base.volume),
+        boolean_mode,
+        &expected.assertion,
+        label,
+    )
+    .await
 }
 
 struct BooleanBase {
@@ -123,14 +130,26 @@ async fn check_boolean_direction(
     wm: &Session,
     (body, base_volume): (BodyId, f64),
     boolean_mode: BooleanMode,
+    assertion: &str,
     label: &str,
 ) -> Result<(), String> {
     let volume = volume_of(wm, body).await?;
-    let changed = match boolean_mode {
-        BooleanMode::Add => volume > base_volume + 1.0,
-        BooleanMode::Cut => volume < base_volume - 1.0,
-        _ => false,
+    let (stated, changed) = match boolean_mode {
+        BooleanMode::Add => (
+            "updatedVolume > baseVolume + 1.0",
+            volume > base_volume + 1.0,
+        ),
+        BooleanMode::Cut => (
+            "updatedVolume < baseVolume - 1.0",
+            volume < base_volume - 1.0,
+        ),
+        other => return Err(format!("{label}: {other:?} has no direction")),
     };
+    if assertion != stated {
+        return Err(format!(
+            "{label}: the assertion checked is {stated:?}, the case states {assertion:?}"
+        ));
+    }
     if !changed {
         return Err(format!(
             "{label}: boolean volume {volume} did not change from {base_volume} in expected direction"
@@ -185,8 +204,7 @@ async fn run_boolean_body_identity(
     case: &CorpusCase,
     mut epoch: WorkerEpoch,
 ) -> Result<WorkerEpoch, String> {
-    let expected: BooleanExpected = serde_json::from_value(case.expected.clone())
-        .map_err(|e| format!("{} expected schema: {e}", case.id))?;
+    let expected: BooleanExpected = read_expected(case)?;
     run_feature_boolean_scenario(
         wm,
         "corpus-c-add",
@@ -218,8 +236,7 @@ async fn run_fillet_selected_edge(
     case: &CorpusCase,
     epoch: WorkerEpoch,
 ) -> Result<(), String> {
-    let expected: FilletExpected = serde_json::from_value(case.expected.clone())
-        .map_err(|e| format!("{} expected schema: {e}", case.id))?;
+    let expected: FilletExpected = read_expected(case)?;
     let sketch = rectangle_sketch("corpus-d-box", -5.0, -5.0, 10.0, 10.0);
     let body_record = 0xD011;
     let body = body_of_record(RecordId(Uuid::from_u128(body_record)));
@@ -244,6 +261,12 @@ async fn run_fillet_selected_edge(
     if prepared.stopped_reason != StoppedReason::Completed {
         return Err(format!("fillet stopped: {:?}", prepared.stopped_reason));
     }
+    // The graph links a body to its producer through the outputs a regeneration records.
+    let mut recorded = full.records().to_vec();
+    for row in base.per_step.iter().chain(&prepared.per_step) {
+        recorded[row.step_index].outputs = row.body_ids.clone();
+    }
+    check_dependency(&expected.dependency, &recorded)?;
     let actual = events.values().next_back().map_or(&[][..], Vec::as_slice);
     // The case has no `bodyLabels`: op_extrude_1 "produces body_1", built here.
     let bodies = BTreeMap::from([("body_1".to_string(), body)]);
@@ -265,10 +288,52 @@ async fn run_fillet_selected_edge(
     Ok(())
 }
 
+/// The graph over the planned records, in the case's op ids. The runner adds a sketch
+/// the case does not script, so only the two scripted ops are compared.
+fn check_dependency(claim: &DependencyClaim, records: &[OperationRecord]) -> Result<(), String> {
+    let [_, extrude, fillet] = records else {
+        return Err("corpus d plans a sketch, an extrude and a fillet".into());
+    };
+    let (extrude, fillet) = (extrude.record_id, fillet.record_id);
+    let mut graph = DependencyGraph::new();
+    graph.rebuild_from_records(records);
+    let named = |ids: Vec<RecordId>| -> Vec<String> {
+        ids.into_iter()
+            .filter_map(|id| match id {
+                id if id == extrude => Some("op_extrude_1".to_string()),
+                id if id == fillet => Some("op_fillet_1".to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let sorted = graph
+        .topological_sort()
+        .map_err(|e| format!("corpus d topoSort: {e}"))?;
+    let downstream = graph.downstream(extrude).into_iter().collect();
+    let upstream = graph.upstream(fillet).into_iter().collect();
+    for (what, want, got) in [
+        ("topoSort", &claim.topo_sort, sorted),
+        (
+            "downstream_of_extrude",
+            &claim.downstream_of_extrude,
+            downstream,
+        ),
+        ("upstream_of_fillet", &claim.upstream_of_fillet, upstream),
+    ] {
+        let got = named(got);
+        if *want != got {
+            return Err(format!("corpus d {what}: claims {want:?}, got {got:?}"));
+        }
+    }
+    Ok(())
+}
+
 async fn run_naming_after_upstream_edit(
     wm: &Session,
+    case: &CorpusCase,
     epoch: WorkerEpoch,
 ) -> Result<(), String> {
+    let NamingExpected {} = read_expected(case)?;
     let (body, edge, anchor) = prepare_initial_naming_fillet(wm, epoch).await?;
     let after = rectangle_sketch("corpus-e-profile", -7.0, -5.0, 14.0, 10.0);
     let edited = timeline([

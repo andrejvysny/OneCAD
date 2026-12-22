@@ -122,8 +122,7 @@ async fn run_sketch_extrude_blind(
     epoch: WorkerEpoch,
     tamper: Tamper,
 ) -> Result<(), String> {
-    let expected: SketchExtrudeExpected = serde_json::from_value(case.expected.clone())
-        .map_err(|e| format!("{} expected schema: {e}", case.id))?;
+    let expected: SketchExtrudeExpected = read_expected(case)?;
     let mut planned = plan_case(wm, case, None, tamper).await?;
     let mut bodies = scenario_bodies(case, None, &mut planned.labels);
     // The case names `body_1` without a `bodyLabels` entry; its one body-minting op
@@ -141,6 +140,14 @@ async fn run_sketch_extrude_blind(
     for step_expected in &expected.per_step {
         let index = step_expected.step_index;
         let what = format!("{} step {index}", case.id);
+
+        let scripted = case.op_script.get(index).map(|op| op.op_type.as_str());
+        if scripted != Some(step_expected.op.as_str()) {
+            return Err(format!(
+                "{what}: claims a {}, the script has {scripted:?}",
+                step_expected.op
+            ));
+        }
 
         // The sketch step's region oracle, read from the solver lane the frontend uses
         // and from the sketch the PLAN carries at this step.
@@ -303,8 +310,7 @@ async fn run_extrude_end_conditions(
     case: &CorpusCase,
     mut epoch: WorkerEpoch,
 ) -> Result<WorkerEpoch, String> {
-    let expected: EndConditionExpected = serde_json::from_value(case.expected.clone())
-        .map_err(|e| format!("{} expected schema: {e}", case.id))?;
+    let expected: EndConditionExpected = read_expected(case)?;
     epoch = reset_document(wm, "throughAllCut", epoch).await?;
     run_through_all_cut(wm, case, &expected.through_all_cut, epoch).await?;
 

@@ -244,6 +244,17 @@ bool read_response(const WorkerProc& w, json& out) {
     return true;
 }
 
+// A fixture that ends while the worker still has something to say lost an expectation.
+// Returns what is left, or nothing.
+std::string unmatched_rest(WorkerProc& w) {
+    close(w.to_worker);  // EOF: the worker finishes what it was sent and exits
+    w.to_worker = -1;
+    const onecad::protocol::ReadResult rr = onecad::protocol::read_frame(w.from_worker);
+    if (rr.status == ReadStatus::Eof) return {};
+    return "unmatched after the last directive: " +
+           (rr.status == ReadStatus::Ok ? rr.frame.json : rr.error);
+}
+
 int run_fixture(const std::string& worker_path, const std::string& fixture_path) {
     std::ifstream in(fixture_path);
     if (!in) {
@@ -333,7 +344,13 @@ int run_fixture(const std::string& worker_path, const std::string& fixture_path)
         }
     }
 
+    const std::string rest = ok ? unmatched_rest(w) : std::string{};
     const int worker_code = reap_worker(w);
+    // Only now: the worker logs its exit to the same stderr and could split the line.
+    if (!rest.empty()) {
+        std::cerr << "harness: line " << lineno << ": " << rest << "\n";
+        ok = false;
+    }
     if (ok && worker_code != 0) {
         std::cerr << "harness: worker exited non-zero (" << worker_code << ")\n";
         ok = false;

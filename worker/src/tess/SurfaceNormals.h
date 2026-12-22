@@ -19,8 +19,9 @@ namespace onecad::tess {
 // nodes in body space.
 //
 //   * regular point: the surface normal;
-//   * pole, apex or a crease inside the face, where there is none or one per side: the
-//     angle-weighted blend of the surface normals just inside each incident triangle;
+//   * pole or apex, or a point ON a crease inside the face, where there is none or one per
+//     side (the rest of a creased face is regular): the angle-weighted blend of the surface
+//     normals just inside each incident triangle;
 //   * plane, or no usable surface evidence: the area-weighted facet average.
 std::vector<gp_Vec> vertex_normals(const TopoDS_Face& face,
                                    const Handle(Poly_Triangulation)& triangulation,

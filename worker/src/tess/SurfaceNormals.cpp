@@ -11,6 +11,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <GeomAbs_SurfaceType.hxx>
+#include <NCollection_Array1.hxx>
 #include <Poly_Triangle.hxx>
 #include <Standard_Failure.hxx>
 #include <TopAbs_Orientation.hxx>
@@ -25,6 +26,8 @@ namespace {
 constexpr double kCollapsed = 1.0e-9;
 // How far, as a fraction of the way into the triangle, a singular node is sampled.
 constexpr double kInset = 1.0e-5;
+// How near to a crease, in mm, a node counts as lying on it.
+constexpr double kOnCrease = 1.0e-6;
 
 std::optional<gp_Vec> unit(const gp_Vec& v, double floor) {
     const double length = v.Magnitude();
@@ -37,6 +40,31 @@ struct Partials {
     double longest() const { return std::max(du.Magnitude(), dv.Magnitude()); }
     bool u_collapsed() const { return du.Magnitude() <= kCollapsed * longest(); }
     bool v_collapsed() const { return dv.Magnitude() <= kCollapsed * longest(); }
+};
+
+// The creases of a surface across one parameter direction.
+struct Creases {
+    std::vector<double> at;
+    double tolerance = 0.0;
+    double period = 0.0;    // 0: not periodic
+    bool anywhere = false;  // there is one, at an unknown place
+
+    Creases() = default;
+    // `bounds` are the ends of the smooth intervals. The first and the last are the ends of
+    // the surface, not creases, unless the surface is periodic and closes on itself there.
+    Creases(const NCollection_Array1<double>& bounds, double tolerance_in, double period_in)
+        : tolerance(tolerance_in), period(period_in) {
+        const int skip = period > 0.0 ? 0 : 1;
+        for (int i = bounds.Lower() + skip; i <= bounds.Upper() - skip; ++i) at.push_back(bounds(i));
+        anywhere = at.empty();
+    }
+    bool none() const { return at.empty() && !anywhere; }
+    bool contains(double parameter) const {
+        return anywhere || std::any_of(at.begin(), at.end(), [&](double crease) {
+            const double away = parameter - crease;
+            return std::abs(period > 0.0 ? std::remainder(away, period) : away) <= tolerance;
+        });
+    }
 };
 
 using Corners = std::array<std::size_t, 3>;
@@ -54,11 +82,12 @@ public:
         // On a plane the facets ARE the surface, and their average keeps axis-aligned
         // normals exact; only a node without facet area needs the surface.
         planar_ = surface_.GetType() == GeomAbs_Plane;
-        creased_ = has_crease();
+        read_creases();
     }
 
     std::vector<gp_Vec> compute() {
         std::vector<std::optional<gp_Vec>> found(points_.size());
+        std::vector<std::size_t> opposed;  // the surface disagrees with the facets there
         bool singular = false;
         for (std::size_t i = 0; i < points_.size(); ++i) {
             const auto facets = unit(facet_sum_[i], 1e-12);
@@ -66,11 +95,12 @@ public:
                 found[i] = facets;
                 continue;
             }
-            const auto exact = creased_ ? std::nullopt : regular_normal(i);
-            // Shading against the emitted winding is worse than a coarse normal.
-            if (exact) found[i] = facets && exact->Dot(*facets) <= 0.0 ? facets : exact;
+            const auto exact = on_crease(i) ? std::nullopt : regular_normal(i);
+            found[i] = exact;
+            if (exact && facets && exact->Dot(*facets) <= 0.0) opposed.push_back(i);
             singular = singular || !found[i];
         }
+        if (!opposed.empty()) settle(opposed, found);
         if (singular) blend_missing(found);
         return finish(found);
     }
@@ -94,12 +124,35 @@ private:
         return gp_Vec(points_[t[0]], points_[t[1]]).Crossed(gp_Vec(points_[t[0]], points_[t[2]]));
     }
 
-    bool has_crease() const {
+    // The parameters where the first derivative jumps, one direction at a time: only a node
+    // there has a normal per side, the rest of the face keeps its own.
+    void read_creases() {
         try {
-            return surface_.UContinuity() == GeomAbs_C0 || surface_.VContinuity() == GeomAbs_C0;
+            if (surface_.UContinuity() == GeomAbs_C0) {
+                NCollection_Array1<double> at(1, surface_.NbUIntervals(GeomAbs_C1) + 1);
+                surface_.UIntervals(at, GeomAbs_C1);
+                u_creases_ = Creases(at, surface_.UResolution(kOnCrease),
+                                     surface_.IsUPeriodic() ? surface_.UPeriod() : 0.0);
+            }
+            if (surface_.VContinuity() == GeomAbs_C0) {
+                NCollection_Array1<double> at(1, surface_.NbVIntervals(GeomAbs_C1) + 1);
+                surface_.VIntervals(at, GeomAbs_C1);
+                v_creases_ = Creases(at, surface_.VResolution(kOnCrease),
+                                     surface_.IsVPeriodic() ? surface_.VPeriod() : 0.0);
+            }
         } catch (const Standard_Failure&) {
-            return false;
+            // A crease nobody can place could be under any node.
+            u_creases_.anywhere = true;
         }
+    }
+
+    bool creased() const { return !u_creases_.none() || !v_creases_.none(); }
+
+    bool on_crease(std::size_t node) const {
+        if (!creased()) return false;
+        if (!mesh_->HasUVNodes()) return true;
+        const gp_Pnt2d at = uv(node);
+        return u_creases_.contains(at.X()) || v_creases_.contains(at.Y());
     }
 
     gp_Pnt2d uv(std::size_t node) const { return mesh_->UVNode(static_cast<int>(node) + 1); }
@@ -145,6 +198,25 @@ private:
         return inside ? normal_of(*inside) : std::nullopt;
     }
 
+    // Shading against the emitted winding is worse than a coarse normal, so the facets win.
+    // Except next to a crease: there the mesher joins a node to the far side, and those facets
+    // can outweigh the ones on the node's own side, which its normal is for.
+    void settle(const std::vector<std::size_t>& opposed,
+                std::vector<std::optional<gp_Vec>>& found) const {
+        std::vector<bool> own_side(points_.size(), false);
+        if (creased()) {
+            for (const Corners& t : triangles_) {
+                const gp_Vec flat = facet(t);
+                for (const std::size_t corner : t) {
+                    if (found[corner] && found[corner]->Dot(flat) > 0.0) own_side[corner] = true;
+                }
+            }
+        }
+        for (const std::size_t i : opposed) {
+            if (!own_side[i]) found[i] = unit(facet_sum_[i], 1e-12);
+        }
+    }
+
     void blend_missing(std::vector<std::optional<gp_Vec>>& found) const {
         std::vector<gp_Vec> blend(points_.size(), gp_Vec(0, 0, 0));
         for (const Corners& t : triangles_) {
@@ -156,7 +228,9 @@ private:
                 const gp_Vec to_b(points_[t[k]], points_[t[(k + 1) % 3]]);
                 const gp_Vec to_c(points_[t[k]], points_[t[(k + 2) % 3]]);
                 const double angle = std::atan2(to_b.Crossed(to_c).Magnitude(), to_b.Dot(to_c));
-                blend[t[k]] += (inside && inside->Dot(*flat) > 0.0 ? *inside : *flat) * angle;
+                // A sliver along a crease may face anywhere, but each side's normal is known.
+                const bool usable = inside && (on_crease(t[k]) || inside->Dot(*flat) > 0.0);
+                blend[t[k]] += (usable ? *inside : *flat) * angle;
             }
         }
         for (std::size_t i = 0; i < found.size(); ++i) {
@@ -199,7 +273,7 @@ private:
     BRepAdaptor_Surface surface_;
     bool reversed_;
     bool planar_ = false;
-    bool creased_ = false;
+    Creases u_creases_, v_creases_;
     std::vector<Corners> triangles_;
     std::vector<gp_Vec> facet_sum_;
 };

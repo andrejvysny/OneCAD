@@ -24,7 +24,13 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRep_Tool.hxx>
+#include <GeomConvert.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
 #include <NCollection_Array1.hxx>
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
@@ -34,6 +40,8 @@
 #include <TopoDS.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -202,6 +210,10 @@ std::vector<Fixture> fixtures() {
         BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, 0), 20, 20, 20).Shape(),
                         BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -5), gp_Dir(0, 0, 1)), 4, 30).Shape())
             .Shape();
+    const TopoDS_Shape nurbs =
+        BRepBuilderAPI_NurbsConvert(BRepBuilderAPI_MakeFace(gp_Cylinder(gp_Ax3(), 5.0), 0.0,
+                                                            2.0 * std::acos(-1.0), 0.0, 20.0).Face())
+            .Shape();
     std::vector<Fixture> out{
         {"cylinder", cylinder, GeomAbs_Cylinder, radial, none},
         {"frustum", frustum, GeomAbs_Cone, cone(8, 3, 10), none},
@@ -209,6 +221,8 @@ std::vector<Fixture> fixtures() {
         {"sphere", sphere, GeomAbs_Sphere, from_centre, none},
         {"torus", ring, GeomAbs_Torus, torus(12), none},
         {"bore", bore, GeomAbs_Cylinder, inward_radial, none},
+        // Its knots are C0 in the parameter although the surface is smooth, seam included.
+        {"nurbs_cylinder", nurbs, GeomAbs_BSplineSurface, radial, none},
     };
     const std::size_t count = out.size();
     for (std::size_t i = 0; i < count; ++i) {
@@ -321,6 +335,78 @@ void test_crease_inside_a_face_is_blended() {
     }
 }
 
+// The same kind of crease through the real mesher, which leaves slivers next to it. Only a
+// node ON the crease lacks a normal of its own; every other one has its segment's.
+void test_meshed_creases(bool along_v) {
+    const std::vector<gp_Pnt> corners{{0, 0, 0}, {6, 0, 2}, {3, 0, 5}, {7, 0, 8}, {0, 0, 10}};
+    const int count = static_cast<int>(corners.size());
+    NCollection_Array1<gp_Pnt> poles(1, count);
+    NCollection_Array1<double> knots(1, count);
+    NCollection_Array1<int> mults(1, count);
+    for (int i = 1; i <= count; ++i) {
+        poles(i) = corners[static_cast<std::size_t>(i - 1)];
+        knots(i) = i;
+        mults(i) = i == 1 || i == count ? 2 : 1;
+    }
+    const Handle(Geom_BSplineCurve) zigzag = new Geom_BSplineCurve(poles, knots, mults, 1);
+    TopoDS_Face face =
+        first_face(BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeEdge(zigzag).Edge(), gp_Vec(0, 20, 0)).Shape());
+    if (along_v) {
+        const Handle(Geom_BSplineSurface) swapped = GeomConvert::SurfaceToBSplineSurface(
+            new Geom_RectangularTrimmedSurface(BRep_Tool::Surface(face), 1.0, double(count), 0.0, 20.0));
+        swapped->ExchangeUV();
+        face = BRepBuilderAPI_MakeFace(swapped, 1e-7).Face();
+    }
+    // (distance to the profile's segment, its unit normal up to sign)
+    const auto segment = [&](std::size_t i, const gp_Pnt& p) {
+        const gp_Vec along(corners[i], corners[i + 1]);
+        const gp_Vec from(corners[i], gp_Pnt(p.X(), 0, p.Z()));
+        const double at = std::clamp(from.Dot(along) / along.SquareMagnitude(), 0.0, 1.0);
+        return std::pair{(from - along * at).Magnitude(), gp_Vec(0, 1, 0).Crossed(along).Normalized()};
+    };
+    for (const char* lod : {"coarse", "medium", "fine"}) {
+        const std::string what = std::string("meshed crease/") + (along_v ? "v/" : "u/") + lod;
+        const auto body = onecad::tess::tessellate_body(face, "b", lod, false, nullptr);
+        check(body.ok, what + ": meshes");
+        if (!body.ok) continue;
+        const Mesh m = read(body.blob);
+        double worst = 0.0, sideways = 0.0, sign = 0.0;
+        int measured = 0, bad = 0, on_crease = 0, outside = 0;
+        for (std::uint32_t v = 0; v < m.positions.size() / 3; ++v) {
+            const gp_Pnt p = point(m.positions, v);
+            const gp_Vec n = vec(m.normals, v);
+            sideways = std::max(sideways, std::abs(n.Y()));
+            std::size_t nearest = 0;
+            for (std::size_t i = 1; i + 1 < corners.size(); ++i) {
+                if (segment(i, p).first < segment(nearest, p).first) nearest = i;
+            }
+            std::size_t crease = 0;  // an inner corner of the profile
+            for (std::size_t i = 1; i + 1 < corners.size(); ++i) {
+                if (gp_Pnt(p.X(), 0, p.Z()).Distance(corners[i]) < 1e-3) crease = i;
+            }
+            if (crease != 0) {
+                // Somewhere between its two sides, never beyond either.
+                ++on_crease;
+                const gp_Vec a = segment(crease - 1, p).second, b = segment(crease, p).second;
+                if (std::min(std::abs(n.Dot(a)), std::abs(n.Dot(b))) < a.Dot(b) - 1e-4) ++outside;
+                continue;
+            }
+            const gp_Vec exact = segment(nearest, p).second;
+            if (sign == 0.0) sign = n.Dot(exact) > 0.0 ? 1.0 : -1.0;
+            const double off = angle(n, exact * sign);
+            worst = std::max(worst, off);
+            if (off > 0.0873) ++bad;
+            ++measured;
+        }
+        std::fprintf(stderr, "%s: %d nodes, %d over 5 degrees, worst %.3e rad; %d on a crease, %d outside; |ny| %.3e\n",
+                     what.c_str(), measured, bad, worst, on_crease, outside, sideways);
+        check(measured > 0 && on_crease > 0, what + ": nodes on and off the creases");
+        check(worst <= kAngularTolerance, what + ": a node off the crease keeps its exact normal");
+        check(outside == 0, what + ": a crease node's normal lies between its two sides");
+        check(sideways <= kAngularTolerance, what + ": no normal leaves the profile's plane");
+    }
+}
+
 // A node no triangle uses, and a mesh without (u,v), still get a finite unit normal that
 // belongs to the face. The face looks along -Y, so a constant +Z would show.
 void test_missing_evidence() {
@@ -372,6 +458,7 @@ int main() {
     }
     test_apex();
     test_crease_inside_a_face_is_blended();
+    for (const bool along_v : {false, true}) test_meshed_creases(along_v);
     test_missing_evidence();
     test_planar_body_is_exact();
     if (g_failures == 0) std::fprintf(stderr, "surface_normals: OK\n");

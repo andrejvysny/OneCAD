@@ -139,29 +139,70 @@ RadiusEvidence cylinder_evidence(const TopoDS_Shape &shape, double radius) {
   return out;
 }
 
-/// A plane that touches a cylinder along a generator meets it in a straight edge; one that
-/// cuts across it (an end cap) meets it in an arc.
-bool meets_along_a_line(const TopoDS_Edge &edge) {
+/// How an edge between a cylinder and a plane runs over the cylinder.
+enum class EdgeCourse { AlongTheAxis, Across, Unknown };
+
+/// Judged from sampled points, never from the curve's type: a straight contact edge may be
+/// stored as a spline. A support is touched along the axis. An end cap cuts across it, and
+/// one that is itself nearly parallel to the axis still goes from one side of the blend
+/// (`width`, in radians) to the other, which the contact with a tilted support does not.
+/// Whatever is neither counts as a support, so that a doubt fails instead of passing.
+EdgeCourse course_of(const TopoDS_Edge &edge, const gp_Cylinder &cylinder, double width) {
+  constexpr int kSamples = 16;
+  constexpr double kSteepest = 0.1;    // sideways travel per travel along the axis
+  constexpr double kWholeWidth = 0.9;  // share of the blend's width
+  const gp_Vec axis(cylinder.Axis().Direction());
+  double lowest = 0.0, highest = 0.0, sideways = 0.0, swept = 0.0;
+  gp_Vec first_radial, previous_radial;
   try {
-    return BRepAdaptor_Curve(edge).GetType() == GeomAbs_Line;
+    const BRepAdaptor_Curve curve(edge);
+    const double start = curve.FirstParameter();
+    const double step = (curve.LastParameter() - start) / kSamples;
+    for (int i = 0; i <= kSamples; ++i) {
+      const gp_Vec from(cylinder.Location(), curve.Value(start + i * step));
+      const double height = from.Dot(axis);
+      const gp_Vec radial = from - axis * height;
+      if (!std::isfinite(height) || !std::isfinite(radial.Magnitude()))
+        return EdgeCourse::Unknown;
+      if (i == 0) {
+        lowest = highest = height;
+        first_radial = previous_radial = radial;
+      }
+      lowest = std::min(lowest, height);
+      highest = std::max(highest, height);
+      sideways = std::max(sideways, (radial - first_radial).Magnitude());
+      swept += std::atan2(previous_radial.Crossed(radial).Magnitude(),
+                          previous_radial.Dot(radial));
+      previous_radial = radial;
+    }
   } catch (const Standard_Failure &) {
-    return false; // no 3D curve: the plane's direction alone decides
+    return EdgeCourse::Unknown;
   }
+  if (sideways > kSteepest * (highest - lowest) || swept >= kWholeWidth * width)
+    return EdgeCourse::Across;
+  return EdgeCourse::AlongTheAxis;
 }
 
-void add_pair(const gp_Cylinder &cylinder, const gp_Pln &plane, bool along_a_line,
+void add_pair(const BRepAdaptor_Surface &blend, const gp_Pln &plane, const TopoDS_Edge &edge,
               double radius, PlaneCylinderTangency &out) {
+  const gp_Cylinder cylinder = blend.Cylinder();
   const gp_Dir normal = plane.Axis().Direction();
   const double tilt = std::asin(
       std::min(1.0, std::abs(cylinder.Axis().Direction().Dot(normal))));
-  if (tilt > kPlaneCylinderTiltLimitRadians && !along_a_line)
-    return;
+  bool measurable = true;
+  if (tilt > kPlaneCylinderTiltLimitRadians) {
+    const EdgeCourse course = course_of(
+        edge, cylinder, std::abs(blend.LastUParameter() - blend.FirstUParameter()));
+    if (course == EdgeCourse::Across)
+      return;
+    measurable = course == EdgeCourse::AlongTheAxis;
+  }
   const gp_Vec offset(plane.Location(), cylinder.Location());
   const double radial = std::abs(std::abs(offset.Dot(gp_Vec(normal))) - radius);
   ++out.pairs;
   // `std::max` keeps its first argument against NaN, so a lost value would read as zero.
-  if (!std::isfinite(tilt) || !std::isfinite(radial)) {
-    ++out.non_finite_pairs;
+  if (!measurable || !std::isfinite(tilt) || !std::isfinite(radial)) {
+    ++out.unmeasurable_pairs;
     return;
   }
   out.maximum_tilt_radians = std::max(out.maximum_tilt_radians, tilt);
@@ -395,7 +436,7 @@ json simple_validator(const std::string &kind, const json &spec,
     return validator(
         kind, required, "fail",
         json::array({metric("pairCount", evidence.tangency.pairs),
-                     metric("nonFinitePairCount", evidence.tangency.non_finite_pairs),
+                     metric("unmeasurablePairCount", evidence.tangency.unmeasurable_pairs),
                      metric("maximumTiltRadians", evidence.tangency.maximum_tilt_radians, "rad"),
                      metric("allowedTiltRadians", kPlaneCylinderTiltLimitRadians, "rad"),
                      metric("maximumRadialError", evidence.tangency.maximum_radial_error_mm, "mm"),
@@ -575,14 +616,14 @@ PlaneCylinderTangency measure_plane_cylinder_tangency(const TopoDS_Shape &shape,
     const bool bc = b.GetType() == GeomAbs_Cylinder;
     if (ac == bc || (ac ? b.GetType() : a.GetType()) != GeomAbs_Plane)
       continue;
-    add_pair(ac ? a.Cylinder() : b.Cylinder(), ac ? b.Plane() : a.Plane(),
-             meets_along_a_line(TopoDS::Edge(edge_faces.FindKey(i))), radius, out);
+    add_pair(ac ? a : b, ac ? b.Plane() : a.Plane(), TopoDS::Edge(edge_faces.FindKey(i)),
+             radius, out);
   }
   return out;
 }
 
 bool passes(const PlaneCylinderTangency &evidence) {
-  return evidence.pairs >= 2 && evidence.non_finite_pairs == 0 &&
+  return evidence.pairs >= 2 && evidence.unmeasurable_pairs == 0 &&
          evidence.maximum_tilt_radians <= kPlaneCylinderTiltLimitRadians &&
          evidence.maximum_radial_error_mm <= kPlaneCylinderRadialLimitMm;
 }

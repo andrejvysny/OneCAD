@@ -172,7 +172,10 @@ Supported cases sit at 0.04–0.16.
 `g1BoundaryTangency` judges a plane/cylinder pair by two separate quantities:
 the tilt between plane and axis (radians, limit 1e-7) and the radial error
 `|axis distance - radius|` (mm, limit 1e-7). Neither limit widens beside an
-approximated blend, and a non-finite measurement fails.
+approximated blend, and a non-finite measurement fails. A plane that is not parallel
+to the axis is a support when its shared edge runs along the axis, and an end cap,
+which is not judged, when the edge cuts across the blend. That is read from points on
+the edge, never from the type of its curve; an edge that cannot be read fails.
 
 Not every validator is recipe-agnostic. `cylindricalRadius` counts EVERY
 cylindrical face in the output against the requested radius, so a cylindrical

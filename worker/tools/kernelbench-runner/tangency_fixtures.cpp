@@ -14,14 +14,20 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeHalfSpace.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
 #include <GeomConvert.hxx>
+#include <Geom2d_Curve.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -30,6 +36,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Cylinder.hxx>
+#include <gp.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <nlohmann/json.hpp>
@@ -103,6 +110,15 @@ std::string g1(const TopoDS_Shape &output, double radius,
   return verdict("g1BoundaryTangency", output, radius, blends)["status"];
 }
 
+double metric_of(const json &result, const std::string &name, const std::string &unit) {
+  for (const json &item : result["metrics"]) {
+    if (item["name"] == name && item.value("unit", "") == unit)
+      return item["value"];
+  }
+  check(false, "missing metric " + name + " in " + unit);
+  return -1.0;
+}
+
 void valid_blends_pass() {
   check(g1(filleted_box(), kRadius) == "pass", "an exact blend passes");
   check(g1(filleted_box(), kRadius, {approximated_blend(1.0e-3)}) == "pass",
@@ -122,9 +138,25 @@ void a_length_error_is_not_judged_by_an_angle_budget() {
         "the same 1e-3 mm radial error fails beside an approximated blend");
 }
 
+/// Stores every edge's curve as the B-spline of the same points, as a NURBS conversion or a
+/// curve fit would. The geometry does not change, only its type.
+void store_edges_as_splines(const TopoDS_Shape &shape) {
+  for (TopExp_Explorer it(shape, TopAbs_EDGE); it.More(); it.Next()) {
+    const TopoDS_Edge edge = TopoDS::Edge(it.Current());
+    double first = 0.0, last = 0.0;
+    const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, first, last);
+    if (curve.IsNull() || BRepAdaptor_Curve(edge).GetType() == GeomAbs_BSplineCurve)
+      continue;
+    const Handle(Geom_BSplineCurve) spline =
+        GeomConvert::CurveToBSplineCurve(new Geom_TrimmedCurve(curve, first, last));
+    BRep_Builder().UpdateEdge(edge, spline, 1.0e-7);
+    BRep_Builder().Range(edge, spline->FirstParameter(), spline->LastParameter());
+  }
+}
+
 /// Two exact pairs on one quarter cylinder, plus a pair on a second one whose plane is
 /// tilted by `tilt` about the contact line's normal direction.
-TopoDS_Shape quarter_cylinders(double tilt) {
+TopoDS_Shape quarter_cylinders(double tilt, bool spline_edges = false) {
   BRep_Builder builder;
   TopoDS_Compound out;
   builder.MakeCompound(out);
@@ -151,13 +183,82 @@ TopoDS_Shape quarter_cylinders(double tilt) {
       builder.Add(out, flat);
     }
   }
+  if (spline_edges)
+    store_edges_as_splines(out);
   return out;
+}
+
+/// A column rounded along its Z edges, sliced by a plane that makes the angle `tilt` with them
+/// and meets the corner edge at the origin at `height`. The material below it is removed.
+TopoDS_Shape sliced_column(double tilt, double height, double length) {
+  const TopoDS_Shape box = BRepPrimAPI_MakeBox(16.0, 16.0, length).Shape();
+  BRepFilletAPI_MakeFillet fillet(box);
+  // The explorer visits an edge once per face, and `Add` ignores the second visit.
+  for (TopExp_Explorer it(box, TopAbs_EDGE); it.More(); it.Next()) {
+    if (BRepAdaptor_Curve(TopoDS::Edge(it.Current())).Line().Direction().IsParallel(gp::DZ(), 1.0e-9))
+      fillet.Add(kRadius, TopoDS::Edge(it.Current()));
+  }
+  const gp_Pln plane(gp_Pnt(0.0, 0.0, height), gp_Dir(std::cos(tilt), 0.0, std::sin(tilt)));
+  const TopoDS_Face face = BRepBuilderAPI_MakeFace(plane, -500.0, 500.0, -500.0, 500.0).Face();
+  const TopoDS_Shape below =
+      BRepPrimAPI_MakeHalfSpace(face, gp_Pnt(-100.0, 0.0, height - 100.0)).Solid();
+  return BRepAlgoAPI_Cut(fillet.Shape(), below).Shape();
 }
 
 void a_tilted_support_is_measured() {
   check(g1(quarter_cylinders(0.0), kRadius) == "pass", "hand-built exact pairs pass");
   check(g1(quarter_cylinders(1.0e-5), kRadius) == "fail",
         "a support tilted by 1e-5 rad fails although two other pairs are exact");
+}
+
+/// The type a contact edge is stored as says nothing about where it runs.
+void a_tilted_support_is_measured_whatever_its_edge_is_stored_as() {
+  check(g1(quarter_cylinders(0.0, true), kRadius) == "pass", "exact pairs with spline edges pass");
+  for (const double tilt : {1.0e-5, 1.0e-2}) {
+    const json result = verdict("g1BoundaryTangency", quarter_cylinders(tilt, true), kRadius);
+    check(result["status"] == "fail",
+          "a spline contact edge hides a tilt of " + std::to_string(tilt));
+    check(metric_of(result, "pairCount", "") == 4, "all four pairs are counted");
+  }
+  // The real intersection of a plane 0.01 rad off with the blend: an arc of an ellipse that
+  // runs along the blend and drifts over 30% of its width.
+  check(g1(sliced_column(1.0e-2, 20.0, 20.0), kRadius) == "fail",
+        "a tilted support with its true intersection edge fails");
+}
+
+/// Caps are not supports, at a right angle or any other, whatever their edges are stored as.
+void end_caps_are_not_measured() {
+  const TopoDS_Shape boxed = filleted_box();
+  store_edges_as_splines(boxed);
+  check(g1(boxed, kRadius) == "pass", "right-angled caps with spline edges");
+  for (const double degrees : {60.0, 45.0, 20.0, 3.0}) {
+    const double tilt = degrees * std::acos(-1.0) / 180.0;
+    for (const bool spline : {false, true}) {
+      const TopoDS_Shape cut = sliced_column(tilt, 60.0, 100.0);
+      if (spline)
+        store_edges_as_splines(cut);
+      check(g1(cut, kRadius) == "pass", "a cap " + std::to_string(degrees) +
+                                            " degrees from the axis, spline " +
+                                            std::to_string(spline));
+    }
+  }
+}
+
+/// An edge that cannot be located says nothing about its plane, which is not a pass.
+void a_tilted_plane_with_an_unusable_edge_is_unmeasurable() {
+  const TopoDS_Shape shape = quarter_cylinders(1.0e-2);
+  // Each contact edge is visited twice: first through its cylinder, then through its plane.
+  std::vector<TopoDS_Edge> contacts;
+  for (TopExp_Explorer it(shape, TopAbs_EDGE); it.More(); it.Next()) {
+    if (BRepAdaptor_Curve(TopoDS::Edge(it.Current())).GetType() == GeomAbs_Line)
+      contacts.push_back(TopoDS::Edge(it.Current()));
+  }
+  for (const TopoDS_Edge &edge : contacts) {
+    BRep_Builder().UpdateEdge(edge, Handle(Geom_Curve)(), 1.0e-7);
+    for (const TopoDS_Face &round : cylinders_of(shape))
+      BRep_Builder().UpdateEdge(edge, Handle(Geom2d_Curve)(), round, 1.0e-7);
+  }
+  check(g1(shape, kRadius) == "fail", "a tilted plane whose edge has no curve is not dropped");
 }
 
 void missing_or_non_finite_evidence_never_passes() {
@@ -177,10 +278,10 @@ void missing_or_non_finite_evidence_never_passes() {
 }
 
 void each_limit_is_inclusive_and_separate() {
-  const auto judge = [](double tilt, double radial, int pairs = 2, int non_finite = 0) {
+  const auto judge = [](double tilt, double radial, int pairs = 2, int unmeasurable = 0) {
     PlaneCylinderTangency evidence;
     evidence.pairs = pairs;
-    evidence.non_finite_pairs = non_finite;
+    evidence.unmeasurable_pairs = unmeasurable;
     evidence.maximum_tilt_radians = tilt;
     evidence.maximum_radial_error_mm = radial;
     return passes(evidence);
@@ -195,15 +296,6 @@ void each_limit_is_inclusive_and_separate() {
   check(!judge(0.0, 0.0, 1), "one boundary is not a blend");
   check(!judge(0.0, 0.0, 0), "zero pairs fail");
   check(!judge(0.0, 0.0, 3, 1), "one unmeasurable pair among good ones fails");
-}
-
-double metric_of(const json &result, const std::string &name, const std::string &unit) {
-  for (const json &item : result["metrics"]) {
-    if (item["name"] == name && item.value("unit", "") == unit)
-      return item["value"];
-  }
-  check(false, "missing metric " + name + " in " + unit);
-  return -1.0;
 }
 
 void a_failure_names_its_quantity_and_unit() {
@@ -226,6 +318,9 @@ int main() {
     valid_blends_pass();
     a_length_error_is_not_judged_by_an_angle_budget();
     a_tilted_support_is_measured();
+    a_tilted_support_is_measured_whatever_its_edge_is_stored_as();
+    end_caps_are_not_measured();
+    a_tilted_plane_with_an_unusable_edge_is_unmeasurable();
     missing_or_non_finite_evidence_never_passes();
     each_limit_is_inclusive_and_separate();
     a_failure_names_its_quantity_and_unit();

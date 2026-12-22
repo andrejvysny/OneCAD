@@ -52,7 +52,7 @@ struct Mutation {
     names: &'static str,
 }
 
-const MUTATIONS: [Mutation; 9] = [
+const MUTATIONS: [Mutation; 10] = [
     Mutation {
         name: "wrong checkpoint envelope field",
         fixture: CHECKPOINT,
@@ -115,6 +115,13 @@ const MUTATIONS: [Mutation; 9] = [
         from: r#"{"expect":{"v":1,"t":"resp","id":2"#,
         to: r#"{"exepct":{"v":1,"t":"resp","id":2"#,
         names: "directive",
+    },
+    Mutation {
+        name: "a response nobody expects",
+        fixture: RESIDUAL,
+        from: r#"{"expect":{"v":1,"t":"resp","id":7"#,
+        to: r##"# {"expect":{"v":1,"t":"resp","id":7"##,
+        names: "unmatched",
     },
 ];
 

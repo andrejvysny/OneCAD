@@ -96,32 +96,68 @@ impl LifecycleClaim {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BooleanDirectionClaim {
+    /// The direction the volume must move, as the C++ test wrote it.
+    assertion: String,
     #[serde(rename = "baseVolume_mm3")]
     base_volume_mm3: f64,
     body_events: Vec<LifecycleClaim>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BooleanExpected {
     add_fuse: BooleanDirectionClaim,
     cut: BooleanDirectionClaim,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FilletResultClaim {
     #[serde(rename = "bodyEvents")]
     body_events: Vec<LifecycleClaim>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FilletExpected {
+    dependency: DependencyClaim,
     fillet_result: FilletResultClaim,
 }
 
+/// What depends on what, in the case's own op ids.
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[serde(deny_unknown_fields)]
+struct DependencyClaim {
+    #[serde(rename = "topoSort")]
+    topo_sort: Vec<String>,
+    downstream_of_extrude: Vec<String>,
+    upstream_of_fillet: Vec<String>,
+}
+
+/// Case e requires an outcome in prose only (`UNASSERTED_CLAIMS`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamingExpected {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TieExpected {
+    #[serde(rename = "newStack_requiredOutcome")]
+    required: TieClaim,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TieClaim {
+    outcome: String,
+    ladder_failed: LadderLevel,
+    reason: RepairReason,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
 enum VolumeValue {
     Asserted(f64),
     Observed { value: f64 },
@@ -136,6 +172,7 @@ impl VolumeValue {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VolumeClaim {
     volume_mm3: Option<VolumeValue>,
     #[serde(default, alias = "volume_tol")]
@@ -146,7 +183,7 @@ struct VolumeClaim {
 
 /// The through-all case claims BOTH volumes, and that one body carries them.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ThroughAllClaim {
     base_box: VolumeClaim,
     after_cut: VolumeClaim,
@@ -164,31 +201,37 @@ impl VolumeClaim {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StepClaim {
     step_index: usize,
+    op: String,
     regions: Option<u64>,
     solids: Option<u64>,
+    /// Named outright: `camelCase` turns these into keys the case does not have, and
+    /// the volume then reads as "not claimed".
+    #[serde(rename = "volume_mm3")]
     volume_mm3: Option<VolumeValue>,
+    #[serde(rename = "volume_tol")]
     volume_tol: Option<f64>,
     #[serde(default)]
     body_events: Vec<LifecycleClaim>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SketchExtrudeExpected {
     per_step: Vec<StepClaim>,
     face_count: DerivedCount,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DerivedCount {
     value: u64,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EndConditionExpected {
     through_all_cut: ThroughAllClaim,
     two_direction: VolumeClaim,
@@ -202,8 +245,8 @@ enum CountClaim {
     AtLeastOne(String),
 }
 
-/// Every field of a region block is either asserted or listed in
-/// `UNASSERTED_REGION_FIELDS`; anything else fails to parse.
+/// Every field of a region block is asserted, except the prose `REGION_PROSE` and the
+/// common annotations; anything else fails to parse.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RegionClaim {
@@ -216,25 +259,20 @@ struct RegionClaim {
     new_stack: Option<Box<RegionClaim>>,
 }
 
-/// Region-block fields that are not oracle values: citations, prose, and
-/// `areaApprox`, which the case records for orientation only (`notes`).
-const UNASSERTED_REGION_FIELDS: [&str; 4] = ["provenance", "note", "reason", "areaApprox"];
+/// Prose in a region block. Not a common annotation: elsewhere `reason` is a claim.
+const REGION_PROSE: &str = "reason";
 
-fn without_unasserted_region_fields(mut value: Value) -> Value {
+fn without_region_prose(value: &mut Value) {
     if let Some(fields) = value.as_object_mut() {
-        fields.retain(|key, _| !UNASSERTED_REGION_FIELDS.contains(&key.as_str()));
-        for child in fields.values_mut() {
-            *child = without_unasserted_region_fields(child.take());
-        }
+        fields.remove(REGION_PROSE);
+        fields.values_mut().for_each(without_region_prose);
     }
-    value
 }
 
-impl RegionClaim {
-    fn read(value: &Value) -> Result<Self, String> {
-        serde_json::from_value(without_unasserted_region_fields(value.clone()))
-            .map_err(|e| format!("region claim schema: {e}"))
-    }
+fn read_regions(case: &CorpusCase) -> Result<RegionsExpected, String> {
+    let mut claims = asserted_claims(case)?;
+    without_region_prose(&mut claims);
+    serde_json::from_value(claims).map_err(|e| format!("{} expected schema: {e}", case.id))
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,6 +285,7 @@ struct RegionsExpected {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DofClaim {
     state: String,
     dof: u32,
@@ -255,27 +294,45 @@ struct DofClaim {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DragClaim {
     id: String,
     status: String,
     tol: Option<f64>,
+    /// Read key by key (`PositionClaim`).
+    positions_after: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConflictClaim {
+    state: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SolverExpected {
     dof: Vec<DofClaim>,
+    conflict: ConflictClaim,
     drags: Vec<DragClaim>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CursorClaim {
-    #[serde(default)]
-    op_count: Option<usize>,
+    op_count: usize,
     applied_op_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RollbackClaim {
+    applied_op_count: usize,
+    ops_deleted: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OrderClaim {
     op1: usize,
     op2: usize,
@@ -283,7 +340,7 @@ struct OrderClaim {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InsertClaim {
     op_count: usize,
     order: OrderClaim,
@@ -291,17 +348,29 @@ struct InsertClaim {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FullRegenClaim {
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PartialRegenClaim {
     to_applied_count: usize,
+    status: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FullRegenClaim {
+    to_applied_count: usize,
+    status: String,
+    succeeded: usize,
+    failed: usize,
+    skipped: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RollbackExpected {
     after_two_extrudes: CursorClaim,
-    after_rollback: CursorClaim,
+    after_rollback: RollbackClaim,
     after_insert_at_cursor: InsertClaim,
+    partial_regen: PartialRegenClaim,
     full_regen: FullRegenClaim,
 }
 
@@ -361,99 +430,6 @@ fn stable_uuid_of(bytes: &[u8]) -> Uuid {
 
 fn real_worker() -> Option<PathBuf> {
     resolve_worker_path()
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Structure + provenance (no worker needed — this half runs on every machine)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Keys whose presence makes an object a CLAIM: it states a measured number, so
-/// WP4.4 requires it to say where the number came from.
-const MEASURED_KEYS: &[&str] = &[
-    "volume_mm3",
-    "regions",
-    "holes",
-    "solids",
-    "outerLoopArea_gt",
-    "wiresInFace",
-    "baseVolume_mm3",
-    "appliedOpCount",
-    "dof",
-];
-
-/// Walks `expected` and returns every claim that carries no provenance. A claim is
-/// covered when it, or an ancestor, cites something — `perStep[]` entries cite per
-/// step, while a grouped oracle cites once for the group.
-fn claims_without_provenance(value: &Value, path: &str, inherited: bool, out: &mut Vec<String>) {
-    match value {
-        Value::Object(map) => {
-            let cites = inherited
-                || map.keys().any(|k| k.starts_with("provenance"))
-                // `confidence` is the corpus's way of saying "derived, NOT captured
-                // from the oracle" — a stronger statement than a citation, and the
-                // reason `expected.symmetric` carries no provenance line.
-                || map.contains_key("confidence");
-            // Only a SCALAR measurement is a claim. A key like `dof` holding an
-            // ARRAY is a grouping whose members carry their own citations, and
-            // treating the group as a claim would demand a citation for a
-            // container that measures nothing.
-            let is_claim = MEASURED_KEYS
-                .iter()
-                .any(|k| matches!(map.get(*k), Some(Value::Number(_)) | Some(Value::String(_))));
-            if is_claim && !cites {
-                out.push(path.to_string());
-            }
-            for (key, child) in map {
-                claims_without_provenance(child, &format!("{path}.{key}"), cites, out);
-            }
-        }
-        Value::Array(items) => {
-            for (index, child) in items.iter().enumerate() {
-                claims_without_provenance(child, &format!("{path}[{index}]"), inherited, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Structural contract every case obeys, executable or not.
-fn check_case_shape(case: &CorpusCase) -> Vec<String> {
-    let mut problems = Vec::new();
-    if case.source.is_empty() {
-        problems.push(format!("{}: no source[] citations", case.id));
-    }
-    for entry in &case.source {
-        // Every citation names a FILE. Most name a line range too, but the frozen
-        // tree legitimately cites headers by symbol (`Sketch.h SketchPlane::XY()`)
-        // and specs by section (`SCHEMA.md §9`), so the rule is "names a source",
-        // not "names a line" — a rule the corpus cannot satisfy is not a rule.
-        let names_a_file = [".cpp", ".h", ".md", ".txt", ".json"]
-            .iter()
-            .any(|ext| entry.contains(ext));
-        if !names_a_file {
-            problems.push(format!("{}: source entry names no file — {entry}", case.id));
-        }
-    }
-    if case.op_script.is_empty() {
-        problems.push(format!("{}: empty opScript", case.id));
-    }
-    let mut missing = Vec::new();
-    claims_without_provenance(&case.expected, "expected", false, &mut missing);
-    for path in missing {
-        problems.push(format!(
-            "{}: measured claim without provenance at {path}",
-            case.id
-        ));
-    }
-    for (label, op_id) in &case.body_labels {
-        if !case.op_script.iter().any(|op| &op.op_id == op_id) {
-            problems.push(format!(
-                "{}: bodyLabels maps {label} to unknown op {op_id}",
-                case.id
-            ));
-        }
-    }
-    problems
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

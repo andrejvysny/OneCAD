@@ -1,4 +1,40 @@
-async fn run_symmetric_ambiguity(wm: &Session, epoch: WorkerEpoch) -> Result<(), String> {
+/// The only outcome this runner accepts, in the words of the case.
+const TIE_OUTCOME: &str = "NeedsRepair STATE with both candidates surfaced.";
+
+fn check_tie(claim: &TieClaim, outcome: &ResolveOutcome) -> Result<(), String> {
+    if claim.outcome != TIE_OUTCOME {
+        return Err(format!(
+            "symmetric tie: the outcome checked is {TIE_OUTCOME:?}, the case states {:?}",
+            claim.outcome
+        ));
+    }
+    let ResolveOutcome::NeedsRepair(item) = outcome else {
+        return Err(format!("symmetric tie must NeedsRepair, got {outcome:?}"));
+    };
+    if item.reason != claim.reason {
+        return Err(format!(
+            "symmetric tie: reason {:?} claimed, got {item:?}",
+            claim.reason
+        ));
+    }
+    if item.ladder_failed != claim.ladder_failed {
+        return Err(format!(
+            "symmetric tie: ladderFailed {:?} claimed, got {item:?}",
+            claim.ladder_failed
+        ));
+    }
+    if item.candidates.len() < 2 {
+        return Err(format!("symmetric tie surfaced no pair: {item:?}"));
+    }
+    Ok(())
+}
+
+async fn run_symmetric_ambiguity(
+    wm: &Session,
+    case: &CorpusCase,
+    epoch: WorkerEpoch,
+) -> Result<(), String> {
+    let expected: TieExpected = read_expected(case)?;
     let sketch = rectangle_sketch("corpus-f-box", -20.0, -10.0, 40.0, 20.0);
     let body_record = 0xF011;
     let body = body_of_record(RecordId(Uuid::from_u128(body_record)));
@@ -30,11 +66,7 @@ async fn run_symmetric_ambiguity(wm: &Session, epoch: WorkerEpoch) -> Result<(),
         .await
         .map_err(|e| format!("ResolveRefs failed: {e}"))?;
     match result.as_slice() {
-        [resolution] if matches!(resolution.outcome, ResolveOutcome::NeedsRepair(_)) => Ok(()),
-        [resolution] => Err(format!(
-            "symmetric tie must NeedsRepair, got {:?}",
-            resolution.outcome
-        )),
+        [resolution] => check_tie(&expected.required, &resolution.outcome),
         other => Err(format!("symmetric tie returned {} rows", other.len())),
     }
 }
@@ -91,208 +123,6 @@ fn line_sketch(label: &str, a: Vec2, b: Vec2) -> (Sketch, EntityId, EntityId, En
     (sketch, p0, p1, line)
 }
 
-async fn drag_constrained_line(
-    wm: &Session,
-    id: &str,
-    vertical: bool,
-    target: [f64; 2],
-    expected: [f64; 2],
-    tolerance: f64,
-    gesture_id: u64,
-) -> Result<(), String> {
-    let (mut sketch, dragged, _other, line) = if vertical {
-        line_sketch(
-            id,
-            Vec2::new_unchecked(0.0, 0.0),
-            Vec2::new_unchecked(0.0, 6.0),
-        )
-    } else {
-        line_sketch(
-            id,
-            Vec2::new_unchecked(0.0, 0.0),
-            Vec2::new_unchecked(12.0, 0.0),
-        )
-    };
-    let constraint = if vertical {
-        Constraint::Vertical {
-            id: constraint_id(&format!("{id}:constraint")),
-            line,
-        }
-    } else {
-        Constraint::Horizontal {
-            id: constraint_id(&format!("{id}:constraint")),
-            line,
-        }
-    };
-    sketch
-        .add_constraint(constraint)
-        .map_err(|e| format!("{id}: {e:?}"))?;
-    let (solve, end) = solve_point_drag(wm, &sketch, dragged, target, gesture_id, id).await?;
-    let position = end
-        .solved_positions
-        .get(&dragged.to_string())
-        .or_else(|| solve.positions.get(&dragged.to_string()))
-        .ok_or_else(|| format!("{id}: dragged point absent from solve result"))?;
-    if (position[0] - expected[0]).abs() > tolerance
-        || (position[1] - expected[1]).abs() > tolerance
-    {
-        return Err(format!(
-            "{id}: position {position:?}, expected {expected:?}"
-        ));
-    }
-    Ok(())
-}
-
-async fn solve_point_drag(
-    wm: &Session,
-    sketch: &Sketch,
-    dragged: EntityId,
-    target: [f64; 2],
-    gesture_id: u64,
-    label: &str,
-) -> Result<
-    (
-        onecad_app::dto::DragSolveDto,
-        onecad_app::dto::SketchUpsertDto,
-    ),
-    String,
-> {
-    let upsert = wm
-        .sketch_upsert(sketch)
-        .await
-        .map_err(|e| format!("{label}: SketchUpsert: {e}"))?;
-    wm.begin_gesture(
-        &sketch.id.to_string(),
-        upsert.sketch_revision,
-        gesture_id,
-        dragged,
-        GestureTarget::point(dragged),
-        "",
-    )
-    .await
-    .map_err(|e| format!("{label}: BeginGesture: {e}"))?;
-    let solve = wm
-        .solve_drag(gesture_id, 1, dragged, target)
-        .await
-        .map_err(|e| format!("{label}: SolveDrag: {e}"))?;
-    if solve.status != "success" {
-        return Err(format!("{label}: expected success, got {}", solve.status));
-    }
-    let end = wm
-        .end_gesture(&sketch.id.to_string(), gesture_id, Some(target))
-        .await
-        .map_err(|e| format!("{label}: EndGesture: {e}"))?;
-    Ok((solve, end))
-}
-
-fn rectangle_drag_fixture() -> Result<(Sketch, [EntityId; 4]), String> {
-    let label = "drag_rectangle_corner";
-    let mut sketch = Sketch::on_world_plane(SketchId(stable_uuid(label)), label, WorldPlane::XY);
-    let points = [
-        point_id("drag-rect:p0"),
-        point_id("drag-rect:p1"),
-        point_id("drag-rect:p2"),
-        point_id("drag-rect:p3"),
-    ];
-    let positions = [
-        Vec2::new_unchecked(0.0, 0.0),
-        Vec2::new_unchecked(10.0, 0.0),
-        Vec2::new_unchecked(10.0, 6.0),
-        Vec2::new_unchecked(0.0, 6.0),
-    ];
-    let lines = [
-        point_id("drag-rect:l0"),
-        point_id("drag-rect:l1"),
-        point_id("drag-rect:l2"),
-        point_id("drag-rect:l3"),
-    ];
-    add_rectangle_entities(&mut sketch, points, positions, lines)?;
-    add_rectangle_constraints(&mut sketch, points, positions, lines)?;
-    Ok((sketch, points))
-}
-
-fn add_rectangle_entities(
-    sketch: &mut Sketch,
-    points: [EntityId; 4],
-    positions: [Vec2; 4],
-    lines: [EntityId; 4],
-) -> Result<(), String> {
-    for (id, position) in points.into_iter().zip(positions) {
-        sketch
-            .add_entity(SketchEntity::point(id, position, false, false))
-            .map_err(|e| format!("rectangle point: {e:?}"))?;
-    }
-    for index in 0..4 {
-        sketch
-            .add_entity(SketchEntity::line(
-                lines[index],
-                points[index],
-                points[(index + 1) % 4],
-                false,
-            ))
-            .map_err(|e| format!("rectangle line: {e:?}"))?;
-    }
-    Ok(())
-}
-
-fn add_rectangle_constraints(
-    sketch: &mut Sketch,
-    points: [EntityId; 4],
-    positions: [Vec2; 4],
-    lines: [EntityId; 4],
-) -> Result<(), String> {
-    for (index, line) in lines.into_iter().enumerate() {
-        let constraint = if index % 2 == 0 {
-            Constraint::Horizontal {
-                id: constraint_id(&format!("drag-rect:c{index}")),
-                line,
-            }
-        } else {
-            Constraint::Vertical {
-                id: constraint_id(&format!("drag-rect:c{index}")),
-                line,
-            }
-        };
-        sketch
-            .add_constraint(constraint)
-            .map_err(|e| format!("rectangle constraint: {e:?}"))?;
-    }
-    sketch
-        .add_constraint(Constraint::Fixed {
-            id: constraint_id("drag-rect:fixed-opposite"),
-            point: points[2],
-            point_position: CurvePosition::Arbitrary,
-            at: positions[2],
-        })
-        .map_err(|e| format!("rectangle fixed point: {e:?}"))?;
-    Ok(())
-}
-
-async fn drag_rectangle_corner(wm: &Session, tolerance: f64) -> Result<(), String> {
-    let (sketch, points) = rectangle_drag_fixture()?;
-    let (solve, end) =
-        solve_point_drag(wm, &sketch, points[0], [-2.0, -1.0], 0x7103, "rectangle").await?;
-    let read = |point: EntityId, original: [f64; 2]| {
-        end.solved_positions
-            .get(&point.to_string())
-            .copied()
-            .or_else(|| solve.positions.get(&point.to_string()).copied())
-            .unwrap_or(original)
-    };
-    let dragged = read(points[0], [0.0, 0.0]);
-    let opposite = read(points[2], [10.0, 6.0]);
-    if (dragged[0] + 2.0).abs() > tolerance
-        || (dragged[1] + 1.0).abs() > tolerance
-        || (opposite[0] - 10.0).abs() > tolerance
-        || (opposite[1] - 6.0).abs() > tolerance
-    {
-        return Err(format!(
-            "rectangle drag mismatch: dragged={dragged:?}, opposite={opposite:?}"
-        ));
-    }
-    Ok(())
-}
-
 fn dof_claim<'a>(expected: &'a SolverExpected, state: &str) -> Result<&'a DofClaim, String> {
     expected
         .dof
@@ -301,7 +131,46 @@ fn dof_claim<'a>(expected: &'a SolverExpected, state: &str) -> Result<&'a DofCla
         .ok_or_else(|| format!("missing typed DOF claim {state}"))
 }
 
+fn is_over_constrained(status: SketchSolveStatus) -> bool {
+    matches!(
+        status,
+        SketchSolveStatus::OverConstrained | SketchSolveStatus::Conflicting
+    )
+}
+
+fn check_dof(
+    expected: &SolverExpected,
+    state: &str,
+    solve: &SketchUpsertDto,
+) -> Result<(), String> {
+    let claim = dof_claim(expected, state)?;
+    if solve.dof != claim.dof {
+        return Err(format!(
+            "{state}: DOF {}, expected {}",
+            solve.dof, claim.dof
+        ));
+    }
+    let over = is_over_constrained(solve.status);
+    if claim.over_constrained.is_some_and(|want| want != over) {
+        return Err(format!(
+            "{state}: overConstrained {:?} claimed, got {:?}",
+            claim.over_constrained, solve.status
+        ));
+    }
+    Ok(())
+}
+
+const DOF_STATES: [&str; 3] = [
+    "twoFreePoints",
+    "afterHorizontal",
+    "afterRedundantDuplicateHorizontal",
+];
+
 async fn verify_dof(wm: &Session, expected: &SolverExpected) -> Result<(), String> {
+    let stated: Vec<&str> = expected.dof.iter().map(|c| c.state.as_str()).collect();
+    if stated != DOF_STATES {
+        return Err(format!("DOF states run {DOF_STATES:?}, claimed {stated:?}"));
+    }
     let (mut dof_sketch, _p0, _p1, line) = line_sketch(
         "corpus-g-dof",
         Vec2::new_unchecked(0.0, 0.0),
@@ -311,9 +180,7 @@ async fn verify_dof(wm: &Session, expected: &SolverExpected) -> Result<(), Strin
         .sketch_upsert(&dof_sketch)
         .await
         .map_err(|e| format!("DOF initial: {e}"))?;
-    if two_free.dof != dof_claim(expected, "twoFreePoints")?.dof {
-        return Err(format!("two-free DOF {}, expected 4", two_free.dof));
-    }
+    check_dof(expected, DOF_STATES[0], &two_free)?;
     dof_sketch
         .add_constraint(Constraint::Horizontal {
             id: constraint_id("corpus-g-horizontal-1"),
@@ -324,9 +191,7 @@ async fn verify_dof(wm: &Session, expected: &SolverExpected) -> Result<(), Strin
         .sketch_upsert(&dof_sketch)
         .await
         .map_err(|e| format!("DOF horizontal: {e}"))?;
-    if horizontal.dof != dof_claim(expected, "afterHorizontal")?.dof {
-        return Err(format!("horizontal DOF {}, expected 3", horizontal.dof));
-    }
+    check_dof(expected, DOF_STATES[1], &horizontal)?;
     // The document authoring boundary canonicalizes an identical duplicate before
     // syncing PlaneGCS. The frozen oracle's claim is idempotence, not two solver
     // equations with different ids (which PlaneGCS correctly diagnoses redundant).
@@ -334,86 +199,55 @@ async fn verify_dof(wm: &Session, expected: &SolverExpected) -> Result<(), Strin
         .sketch_upsert(&dof_sketch)
         .await
         .map_err(|e| format!("DOF redundant: {e}"))?;
-    let redundant_claim = dof_claim(expected, "afterRedundantDuplicateHorizontal")?;
-    if redundant.dof != redundant_claim.dof
-        || redundant_claim.over_constrained == Some(false)
-            && matches!(
-                redundant.status,
-                onecad_app::dto::SketchSolveStatus::OverConstrained
-                    | onecad_app::dto::SketchSolveStatus::Conflicting
-            )
-    {
-        return Err(format!("redundant constraint changed solve: {redundant:?}"));
-    }
-    Ok(())
+    check_dof(expected, DOF_STATES[2], &redundant)
 }
 
-fn drag_claim<'a>(expected: &'a SolverExpected, id: &str) -> Result<&'a DragClaim, String> {
-    expected
-        .drags
-        .iter()
-        .find(|claim| claim.id == id)
-        .ok_or_else(|| format!("missing typed drag claim {id}"))
-}
-
-async fn verify_drags(
-    wm: &Session,
-    case: &CorpusCase,
-    expected: &SolverExpected,
-) -> Result<(), String> {
-    let vertical = drag_claim(expected, "drag_vertical")?;
-    if vertical.status != "success" {
-        return Err("drag_vertical frozen status is not success".into());
+/// Two pinned points and a distance they cannot have.
+async fn verify_conflict(wm: &Session, claim: &ConflictClaim) -> Result<(), String> {
+    let at = [
+        Vec2::new_unchecked(0.0, 0.0),
+        Vec2::new_unchecked(10.0, 0.0),
+    ];
+    let (mut sketch, p0, p1, _) = line_sketch("corpus-g-conflict", at[0], at[1]);
+    let fixed = |label: &str, point: EntityId, at: Vec2| Constraint::Fixed {
+        id: constraint_id(label),
+        point,
+        point_position: CurvePosition::Arbitrary,
+        at,
+    };
+    for constraint in [
+        fixed("corpus-g-fixed-0", p0, at[0]),
+        fixed("corpus-g-fixed-1", p1, at[1]),
+        Constraint::HorizontalDistance {
+            id: constraint_id("corpus-g-distance"),
+            point1: p0,
+            point1_position: CurvePosition::Arbitrary,
+            point2: p1,
+            point2_position: CurvePosition::Arbitrary,
+            value: Scalar::new(25.0),
+        },
+    ] {
+        sketch
+            .add_constraint(constraint)
+            .map_err(|e| format!("conflict: {e:?}"))?;
     }
-    drag_constrained_line(
-        wm,
-        "drag_vertical",
-        true,
-        [0.0, 9.0],
-        [0.0, 9.0],
-        vertical.tol.unwrap_or(1e-4),
-        0x7101,
-    )
-    .await?;
-    let horizontal = drag_claim(expected, "drag_horizontal")?;
-    if horizontal.status != "success" {
-        return Err("drag_horizontal frozen status is not success".into());
-    }
-    drag_constrained_line(
-        wm,
-        "drag_horizontal",
-        false,
-        [7.25, 0.0],
-        [7.25, 0.0],
-        horizontal.tol.unwrap_or(1e-4),
-        0x7102,
-    )
-    .await?;
-    let rectangle = drag_claim(expected, "drag_rectangle_corner")?;
-    if rectangle.status != "success" {
-        return Err("drag_rectangle_corner frozen status is not success".into());
-    }
-    drag_rectangle_corner(wm, rectangle.tol.unwrap_or(1e-4)).await?;
-
-    let scripted_drags: BTreeSet<&str> = case
-        .op_script
-        .iter()
-        .filter(|op| op.op_type == "SolveDrag")
-        .map(|op| op.op_id.as_str())
-        .collect();
-    for id in ["drag_vertical", "drag_horizontal", "drag_rectangle_corner"] {
-        if !scripted_drags.contains(id) || drag_claim(expected, id)?.status != "success" {
-            return Err(format!(
-                "scripted drag {id} lacks an executable success claim"
-            ));
-        }
+    let solve = wm
+        .sketch_upsert(&sketch)
+        .await
+        .map_err(|e| format!("conflict: SketchUpsert: {e}"))?;
+    // The case maps the old isOverConstrained onto either state (`newStackMapping`).
+    if claim.state != "OverConstrained" || !is_over_constrained(solve.status) {
+        return Err(format!(
+            "conflict: {} claimed, got {:?}",
+            claim.state, solve.status
+        ));
     }
     Ok(())
 }
 
 async fn run_sketch_solver(wm: &Session, case: &CorpusCase) -> Result<(), String> {
-    let expected: SolverExpected = serde_json::from_value(case.expected.clone())
-        .map_err(|e| format!("{} expected schema: {e}", case.id))?;
+    let expected: SolverExpected = read_expected(case)?;
     verify_dof(wm, &expected).await?;
+    verify_conflict(wm, &expected.conflict).await?;
     verify_drags(wm, case, &expected).await
 }

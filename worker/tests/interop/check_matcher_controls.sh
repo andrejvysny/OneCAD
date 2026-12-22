@@ -64,5 +64,7 @@ control "an open list still has its minimum" "${RESIDUAL}" \
     '"conflicting":["$any","$rest"],"maxResidual":0.0' 'array length'
 control "unknown directive" "${RESIDUAL}" \
     '{"expect":{"v":1,"t":"resp","id":2' '{"exepct":{"v":1,"t":"resp","id":2' 'directive'
+control "a response nobody expects" "${RESIDUAL}" \
+    '{"expect":{"v":1,"t":"resp","id":7' '# {"expect":{"v":1,"t":"resp","id":7' 'unmatched'
 
 exit "${rc}"

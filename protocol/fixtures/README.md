@@ -53,7 +53,8 @@ Matcher leaf values:
 
 Ordering: `expect` consumes exactly one worker frame. To skip non-terminal frames
 (`progress`, `event`, `chunk`) use `expectAny`/`drain` (below) or match them
-explicitly in order.
+explicitly in order. A frame still unmatched after the last directive fails the
+fixture: every response and event needs its matcher.
 
 ### Float tolerance
 

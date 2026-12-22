@@ -19,7 +19,8 @@
 //!   to remain present; a number that loses its citation stops being a
 //!   characterization and becomes a guess with a decimal point.
 //!
-//! Executed today: all nine frozen cases. The specialized runners cover hosted
+//! Executed today: all nine frozen cases. Every claim in `expected` is asserted, or
+//! named in `UNASSERTED_CLAIMS` with the reason; any other field is an error. The specialized runners cover hosted
 //! profile booleans, MESH1 edge promotion, topology rebind, symmetric repair,
 //! gesture/DOF solving, rollback-cursor replay, and profile-region detection.
 
@@ -39,6 +40,7 @@ use onecad_core::document::record::{
 use onecad_core::document::refs::{
     AnchorIntent, ElementKind, ElementRef, PrimaryRef, SketchRegionRef,
 };
+use onecad_core::document::repair::{LadderLevel, RepairReason};
 use onecad_core::document::variables::Scalar;
 use onecad_core::history::{DependencyGraph, Timeline};
 use onecad_core::ids::{
@@ -59,7 +61,7 @@ use onecad_core::sketch::{
 
 use onecad_app::dto::{
     BodyTopologyDto, DragSolveDto, FinishSketchDto, MassPropertiesDto, SketchRegionDto,
-    SketchUpsertDto,
+    SketchSolveStatus, SketchUpsertDto,
 };
 use onecad_app::worker::manager::SupervisorConfig;
 use onecad_app::worker::wire::{sketch_wire, GestureTarget};
@@ -70,6 +72,7 @@ use onecad_app::worker::{
 use onecad_protocol::mesh::{f32_le, u32_le, validate_mesh_blob, MeshHeaderView};
 
 include!("corpus_executor/model.rs");
+include!("corpus_executor/claims.rs");
 include!("corpus_executor/registry.rs");
 include!("corpus_executor/plan.rs");
 include!("corpus_executor/geometry.rs");
@@ -78,6 +81,7 @@ include!("corpus_executor/regions.rs");
 include!("corpus_executor/planned_region.rs");
 include!("corpus_executor/boolean_fillet.rs");
 include!("corpus_executor/solver.rs");
+include!("corpus_executor/drags.rs");
 include!("corpus_executor/entry.rs");
 include!("corpus_executor/evidence.rs");
 include!("corpus_executor/controls.rs");
@@ -85,3 +89,4 @@ include!("corpus_executor/registry_controls.rs");
 include!("corpus_executor/region_controls.rs");
 include!("corpus_executor/lane_controls.rs");
 include!("corpus_executor/replay_controls.rs");
+include!("corpus_executor/claim_controls.rs");

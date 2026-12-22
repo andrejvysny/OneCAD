@@ -28,7 +28,7 @@ async fn a_hole_on_the_inner_cell_fails_without_a_count_change() {
     let case = frozen_case(LOOP_CASE);
     let detected = detect(&wm, &case, "regions_square_hole").await;
     wm.shutdown().await;
-    let claim = RegionClaim::read(&case.expected["squareWithHole"]).expect("claim");
+    let claim = read_regions(&case).expect("claims").square_with_hole;
     let judge = |regions: &[SketchRegionDto]| {
         check_region_claim("regions_square_hole", &claim, regions, "control")
     };
