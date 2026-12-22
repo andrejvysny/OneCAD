@@ -49,7 +49,8 @@ use onecad_core::sketch::{Constraint, CurvePosition, Sketch, SketchEntity, World
 mod edit_context;
 #[path = "reference_lifecycle/refused_inputs.rs"]
 mod refused_inputs;
-
+#[path = "reference_lifecycle/unaccepted_histories.rs"]
+mod unaccepted_histories;
 const SK_A: u128 = 0xA00;
 const EX_A: u128 = 0xA01;
 const RED: [u8; 4] = [255, 0, 0, 255];

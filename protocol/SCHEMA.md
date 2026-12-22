@@ -680,35 +680,42 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   then carries the lowest such floor as `editedFrom`, whatever queued it — a
   worker-restart replay and the undo of a DIFFERENT edit included. An undo that
   restores the accepted state drops that claim. `RegenToStep(k)` never carries it.
-  **Exception — an op input whose anchor an edit may have outdated.** Op inputs
-  ARE re-resolved by every replay, and one that claims nothing would bind such an
-  input to the congruent twin now standing on its stale anchor. Rust therefore
-  remembers, for a step `h` strictly above the edit:
-  - each input that halted `h` as `needsRepair` `ambiguous` under a claim below it;
-  - every input of `h` when `h` was rolled back or suppressed at the edit, because
-    the edit's own plan never resolved it. It is resolved under the claim when `h`
-    returns, and accepted if it binds.
+  **Exception — an op input nobody accepted on this history.** Op inputs ARE
+  re-resolved by every replay, and a plan that claims nothing would bind one whose
+  stored anchor is stale to the congruent twin now standing there. Rust therefore
+  keeps the set of ACCEPTED inputs and trusts no other. The key is the operation, the
+  unsuppressed records BELOW it and the reference itself (identity and anchor); an
+  operation without a typed reference is one input. An input is accepted for its key
+  when
+  - its operation was built on that history (of a step that halted as `needsRepair`,
+    the inputs the ladder did not report);
+  - or it was authored on a published head that agrees with that history: of the
+    records below it and the records the head was built from, one list continues the
+    other. A pick made while an edit, an undo or a redo still waited for its publish
+    is not;
+  - or the opened file does not mark it.
 
-  The key is the operation, the unsuppressed records BELOW it and the reference
-  itself (identity and anchor). Any plan that would reach `h` with such an input,
-  `RevertToEnd` and `RegenToStep` included, carries `editedFrom` ≤ `h − 1`. If the
-  plan halts at `h` again, the lowered claim reaches no other op; an isolation pass
+  Every plan, `RevertToEnd` and `RegenToStep` included, carries `editedFrom`
+  ≤ `h − 1` for the lowest step `h ≥ 1` it reaches that has an input not accepted.
+  If the plan halts at `h`, the lowered claim reaches no other op; an isolation pass
   that excludes `h` does not inherit it, and claims only for the steps it runs.
-  Undoing the edit or re-picking the input lifts the refusal of that input. An edit
-  of another parameter of `h`, or a re-pick of another of its inputs, does not; a
+  No kind of edit is special: a removal, an insertion, a suppression, a roll-forward
+  or an undo to an edit whose regen was overtaken leads to a history that is either
+  accepted or not. A return to an accepted history finds no refusal. An edit of
+  another parameter of `h`, or a re-pick of another of its inputs, accepts nothing; a
   re-picked input that is itself tied is then reported again until every refused
-  input of `h` is decided. An input that was bound, or picked with no edit
-  outstanding below it, on exactly this history is never remembered for it, so an
-  undo to an accepted history finds no refusal. A save writes the remembered inputs on their
-  record as `refusedInputs` (an array of `inputs[]` slots, empty for the operation
-  as a whole; document only, never on the wire), whether or not the operation is
-  shown, so a reopen keeps them. A claim of `0` is never combined with a checkpoint
+  input of `h` is decided. The price is that a removal of an UNRELATED record below a
+  tied input asks for that input again, as an insertion or suppression does.
+  A save writes the inputs not accepted on their record as `refusedInputs` (an array of
+  `inputs[]` slots, empty for the operation as a whole; document only, never on the
+  wire), whether or not the operation is shown and whether or not the edit was
+  published, so a reopen keeps them. The accepted set itself is not saved: an undo
+  after a reopen can ask once more. A claim of `0` is never combined with a checkpoint
   base: the `checkpointFallbackReplay` re-plan would drop it.
-  **Not covered.** An op input the edit's own plan did NOT refuse is replayed without a
-  veto: one bound through a checkpoint's partition or OCCT history, and one refused by
-  an op that still publishes (a `PlaceComponent` mate). An input of a shown op in a
-  document saved after the edit but before the edit's regen published is not marked
-  either. Its stale anchor can still decide a tie there.
+  **Not covered.** An input its operation was built WITH is accepted, whatever bound
+  it. So one bound through a checkpoint's partition or OCCT history, and one refused
+  by an op that still publishes (a `PlaceComponent` mate), are replayed on that
+  history without a veto; a stale anchor can still decide a tie there.
   Anchors of persisted ELEMENTS that predate an upstream edit are tracked separately,
   per element, and resolve with the §7.5 `ResolveRefs` `editContext`; that flag does
   not protect op inputs. Before resolverVersion 4 `from == 0` was treated as absent; the
@@ -6737,16 +6744,19 @@ and back Invariant 5 and checkpoint drift detection.
   (CTest `canonical_resolve_refs_edit_context`; real-worker Rust replay and the
   behaviour tests in
   `crates/onecad-app/tests/reference_lifecycle/edit_context.rs`).
-  An op input refused as `ambiguous` after an edit, or hidden when the edit was made,
-  is resolved under the veto on later claim-free replays: Rust lowers `editedFrom`
-  for it and persists `refusedInputs` on its record (§7.2); neither changes a wire
-  shape or the worker. Cross-track review of the `editContext` change recorded
+  An op input that was never accepted on the history below it is resolved under the
+  veto on every replay: Rust lowers `editedFrom` for it and persists `refusedInputs`
+  on its record (§7.2); neither changes a wire shape or the worker. Cross-track review of the `editContext` change recorded
   2026-12-22: a schema-conformance review of the SCHEMA text, the Rust and C++ sides
   and the fixture in both lanes (accept, minor findings) and an adversarial review
   (fix-required, two major findings). A second round of independent reviews covered
   the changes made in response, a first form of the op-input rule included, and
-  returned fix-required. The op-input rule as written in §7.2 was made after that
-  round and is not covered by any of these reviews.
+  returned fix-required. A third independent review, also 2026-12-22, covered the
+  second form of the op-input rule, which listed the outdated inputs; it returned
+  fix-required (two major and three minor findings, each a sequence of edits the list
+  missed) and proposed to keep the accepted inputs instead. The rule as now written in
+  §7.2 follows that proposal. It was made after that review, and no review covers it
+  yet.
 
 - **2026-12-16 — §7.3 FeaturePattern instance displacement bound (ONECAD-538).**
   Additive refusal. A layout that displaces any instance more than `1e9` mm (or

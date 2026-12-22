@@ -13,7 +13,7 @@ use onecad_core::regen::{
 };
 
 use super::EditPreviewJob;
-use crate::document_runtime::refused_inputs::lower_claim;
+use crate::document_runtime::accepted_inputs::lower_claim;
 use crate::worker::{validate_created, PlanPreview, PreviewEngine, PreviewPlanRequest};
 
 /// The engine results of one edit preview.
@@ -108,7 +108,7 @@ fn isolation_request(job: &EditPreviewJob, halted: &PlanPreview) -> Option<Previ
     if plan.is_empty() {
         return None;
     }
-    let refused = job.refused.claim(&job.mirror, target, &scope.excluded);
+    let input_claim = job.unaccepted.claim(target, &scope.excluded);
     let base = &job.request.plan;
     let plan = plan
         .into_request(
@@ -118,7 +118,7 @@ fn isolation_request(job: &EditPreviewJob, halted: &PlanPreview) -> Option<Previ
             PolicyVersions::default(),
             PlanArtifacts::default(),
         )
-        .with_edited_from(lower_claim(job.edit_claim, refused));
+        .with_edited_from(lower_claim(job.edit_claim, input_claim));
     Some(PreviewPlanRequest {
         plan,
         expected_snapshot: job.request.expected_snapshot,

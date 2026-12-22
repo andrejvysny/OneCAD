@@ -24,7 +24,7 @@ use onecad_core::regen::{
     RegenPlanner, RegenRequest, StepSignatures,
 };
 
-use super::{lower_feature_patterns, refused_inputs, DocumentRuntime};
+use super::{accepted_inputs, lower_feature_patterns, DocumentRuntime};
 use crate::dto::PreviewBodyDto;
 use crate::error::ApiError;
 use crate::worker::{PlanPreview, PreviewPlanRequest};
@@ -196,10 +196,10 @@ pub struct EditPreviewJob {
     records: Vec<OperationRecord>,
     graph: DependencyGraph,
     mirror: Timeline,
-    /// The commit's own claim, without the refusals its halted pass adds.
+    /// The commit's own claim, without what unaccepted inputs add to its halted pass.
     edit_claim: Option<usize>,
-    /// The refusals the commit's isolation pass would add for the steps it runs.
-    refused: refused_inputs::RefusedInputs,
+    /// The steps whose unaccepted inputs the commit's isolation pass would claim for.
+    unaccepted: accepted_inputs::UnacceptedSteps,
     isolation_job: JobId,
     head_bodies: Vec<BodyId>,
 }
@@ -282,7 +282,7 @@ impl DocumentRuntime {
         lod: Lod,
     ) -> Result<EditPreviewPrep, ApiError> {
         let mut candidate = DocumentSession::new(self.session.document().clone());
-        let repicked = refused_inputs::repicked_inputs(std::slice::from_ref(&command));
+        let repicked = accepted_inputs::repicked_inputs(std::slice::from_ref(&command));
         let outcome = candidate.apply(command)?;
         let doc = candidate.document();
         let edited_step = doc.timeline.index_of(record);
@@ -342,10 +342,8 @@ impl DocumentRuntime {
         let records = doc.timeline.records().to_vec();
         let graph = candidate.graph().clone();
         let edit_claim = self.edit_claim(request);
-        let mut refused = self.refusals_in_force();
-        let outstanding = self.unaccepted_edit.map(|edit| edit.floor);
-        refused.accept_repicked(&mirror, &repicked, outstanding);
-        let halted_claim = refused.claim(&mirror, plan.target_step, &BTreeSet::new());
+        let unaccepted = self.unaccepted_steps_after(&mirror, &repicked);
+        let input_claim = unaccepted.claim(plan.target_step, &BTreeSet::new());
         let job = self.next_job_id();
         let isolation_job = self.next_job_id();
         let (revision, epoch) = self.fencing.get();
@@ -359,7 +357,7 @@ impl DocumentRuntime {
             )
             // The same claim the commit will make, including edits no publish
             // has covered yet: the preview must veto exactly what the commit vetoes.
-            .with_edited_from(refused_inputs::lower_claim(edit_claim, halted_claim));
+            .with_edited_from(accepted_inputs::lower_claim(edit_claim, input_claim));
         let (seq, cancel) = self.edit_preview.install();
         Ok(EditPreviewPrep::Run(Box::new(EditPreviewJob {
             seq,
@@ -376,7 +374,7 @@ impl DocumentRuntime {
             graph,
             mirror,
             edit_claim,
-            refused,
+            unaccepted,
             isolation_job,
             head_bodies: self.head_body_ids(),
         })))

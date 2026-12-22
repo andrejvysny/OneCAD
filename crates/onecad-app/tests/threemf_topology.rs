@@ -13,14 +13,15 @@ use onecad_app::{
 use onecad_core::{
     document::{
         record::{
-            BooleanMode, ExtrudeMode, ExtrudeParams, KnownOperation, Operation, OperationRecord,
-            PlaneKind, SketchOpParams, SketchPlaneRef,
+            BooleanMode, BooleanOp, BooleanParams, ExtrudeMode, ExtrudeParams, KnownOperation,
+            Operation, OperationRecord, PlaneKind, SketchOpParams, SketchPlaneRef,
+            TransformBodyParams, TransformRotation,
         },
         refs::SketchRegionRef,
         variables::Scalar,
     },
     edit::EditCommand,
-    ids::{EntityId, RecordId, RegionId, SketchId},
+    ids::{BodyId, EntityId, RecordId, RegionId, SketchId},
     math::{Vec2, Vec3},
     sketch::{Sketch, SketchEntity, WorldPlane},
 };
@@ -296,7 +297,7 @@ async fn a_cylinder_is_closed_across_its_seam() {
     api::new_document(&h.state, h.host.clone()).await.unwrap();
     let ready = std::time::Duration::from_secs(15);
     assert!(h.state.live_worker().unwrap().wait_ready(ready).await);
-    let commands = cylinder(RADIUS, HEIGHT);
+    let commands = cylinder(0x3391_0000, RADIUS, HEIGHT);
     let applied = api::apply_operation(&h.state, h.host.clone(), commands, None)
         .await
         .unwrap();
@@ -315,8 +316,60 @@ async fn a_cylinder_is_closed_across_its_seam() {
     h.close().await;
 }
 
-fn cylinder(radius: f64, height: f64) -> Vec<EditCommand> {
-    let id = |n: u128| Uuid::from_u128(0x3391_0000 + n);
+/// A rotated body keeps its own location through a union, so the two faces at a
+/// shared edge compute the same point through different transforms: 0 on one face,
+/// 1e-16 on the other. The solid is closed, and so must its mesh be.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotated_body_joined_to_another_is_closed() {
+    const DISC: u128 = 0x3391_1000;
+    const POST: u128 = 0x3391_2000;
+    let area = tempfile::tempdir().unwrap();
+    let body = |base: u128| BodyId(Uuid::from_u128(base + 11));
+    let record = |n: u128, name: &str, op| EditCommand::AddOperation {
+        record: OperationRecord::new(RecordId(Uuid::from_u128(n)), 0, name, Operation::Known(op)),
+        at_cursor: true,
+    };
+    for (angle, radius) in [(15.0, 2.4), (45.0, 1.1), (60.0, 2.4), (120.0, 3.0)] {
+        let h = started(&area.path().join(format!("host-{angle}"))).await;
+        api::new_document(&h.state, h.host.clone()).await.unwrap();
+        let ready = std::time::Duration::from_secs(15);
+        assert!(h.state.live_worker().unwrap().wait_ready(ready).await);
+        let mut commands = cylinder(DISC, 10.0, 5.0);
+        commands.extend(cylinder(POST, radius, 13.0));
+        let turn = TransformBodyParams {
+            targets: vec![body(POST)],
+            translate: [0.0, 0.0, 0.0].map(Scalar::new),
+            rotate: TransformRotation {
+                center: Vec3::new_unchecked(0.0, 0.0, 0.0),
+                axis: Vec3::new_unchecked(0.0, 0.0, 1.0),
+                angle_deg: Scalar::new(angle),
+            },
+            copy: false,
+            extra: Default::default(),
+        };
+        commands.push(record(
+            0x3391_3000,
+            "Turn",
+            KnownOperation::TransformBody(turn),
+        ));
+        let union = BooleanParams::single(BooleanOp::Union, body(DISC), body(POST));
+        commands.push(record(0x3391_3001, "Union", KnownOperation::Boolean(union)));
+        let applied = api::apply_operation(&h.state, h.host.clone(), commands, None)
+            .await
+            .unwrap();
+        h.settled(&applied.projection).await;
+        let objects = exported(&h, area.path()).await;
+        assert_eq!(objects.len(), 1, "{angle} degrees");
+        let exact = exact_volume(&h, &objects[0].0).await;
+        let mass = api::query_mass_properties(&h.state, objects[0].0.clone(), None).await;
+        let bound = mass.unwrap().surface_area * FINE_CHORD_MM;
+        assert!((volume(&objects[0].1) - exact).abs() <= bound, "{angle}");
+        h.close().await;
+    }
+}
+
+fn cylinder(base: u128, radius: f64, height: f64) -> Vec<EditCommand> {
+    let id = |n: u128| Uuid::from_u128(base + n);
     let sketch_id = SketchId(id(1));
     let mut sketch = Sketch::on_world_plane(sketch_id, "Circle", WorldPlane::XY);
     let center = EntityId(id(2));

@@ -32,6 +32,7 @@
 
 #include "tess/Mesh1.h"
 #include "tess/EdgeMetadata.h"
+#include "tess/SharedNodes.h"
 
 namespace onecad::tess {
 
@@ -383,6 +384,7 @@ BodyMesh tessellate_body(const TopoDS_Shape& source, const std::string& body_id,
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
 
+    SharedNodes shared_nodes(shape);
     std::uint32_t tri_cursor = 0;
     bool any_elementid = false;
 
@@ -410,6 +412,7 @@ BodyMesh tessellate_body(const TopoDS_Shape& source, const std::string& body_id,
             gp_Pnt p = tri->Node(i).Transformed(trsf);
             pts[static_cast<std::size_t>(i - 1)] = p;
         }
+        shared_nodes.unify(face, tri, loc, pts);
 
         std::uint32_t face_tris = 0;
         for (int t = 1; t <= tri->NbTriangles(); ++t) {
@@ -556,6 +559,7 @@ RawMesh tessellate_raw(const TopoDS_Shape& source, const std::string& lod) {
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);
 
+    SharedNodes shared_nodes(shape);
     for (int fi = 1; fi <= faces.Extent(); ++fi) {
         const TopoDS_Face face = TopoDS::Face(faces(fi));
         TopLoc_Location loc;
@@ -572,6 +576,7 @@ RawMesh tessellate_raw(const TopoDS_Shape& source, const std::string& lod) {
         std::vector<gp_Vec> accum(static_cast<std::size_t>(nb_nodes), gp_Vec(0, 0, 0));
         std::vector<gp_Pnt> pts(static_cast<std::size_t>(nb_nodes));
         for (int i = 1; i <= nb_nodes; ++i) pts[static_cast<std::size_t>(i - 1)] = tri->Node(i).Transformed(trsf);
+        shared_nodes.unify(face, tri, loc, pts);
 
         for (int t = 1; t <= tri->NbTriangles(); ++t) {
             Standard_Integer n1, n2, n3;

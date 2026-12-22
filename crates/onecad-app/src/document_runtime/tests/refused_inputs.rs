@@ -183,7 +183,7 @@ async fn the_isolation_pass_claims_the_refusals_it_still_reaches() {
         rt.apply(add_extrude(seed, 5.0)).unwrap();
         published(&mut rt, RegenRequest::ToEnd { from }).await;
     }
-    rt.refused_inputs = crate::document_runtime::refused_inputs::RefusedInputs::refusing(
+    rt.accepted_inputs = crate::document_runtime::accepted_inputs::AcceptedInputs::all_but(
         &rt.regen.timeline,
         &[1, 3],
     );
@@ -222,10 +222,12 @@ async fn a_refusal_at_step_one_never_starts_from_a_checkpoint() {
     };
     rt.checkpoints.save(0, artifacts);
     let request = RegenRequest::RevertToEnd { from: 1 };
-    let refused = std::mem::take(&mut rt.refused_inputs);
+    let accepted =
+        crate::document_runtime::accepted_inputs::AcceptedInputs::all_but(&rt.regen.timeline, &[]);
+    let refused = std::mem::replace(&mut rt.accepted_inputs, accepted);
     rt.begin_regen(request).unwrap();
     assert!(rt.last_regen_used_checkpoint, "control: it is selectable");
-    rt.refused_inputs = refused;
+    rt.accepted_inputs = refused;
     rt.begin_regen(request).unwrap();
     assert!(!rt.last_regen_used_checkpoint);
     published(&mut rt, request).await;

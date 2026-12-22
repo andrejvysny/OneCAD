@@ -161,6 +161,7 @@ fn refuse_not_closed(body: &str, name: Option<&str>, defect: NotClosed) -> Engin
                 "sharedEdges": defect.shared_edges,
                 "flippedEdges": defect.flipped_edges,
                 "firstAt": defect.at,
+                "coordinateSpacing": defect.spacing,
             }})),
         }],
     }

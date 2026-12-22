@@ -7,22 +7,22 @@ use super::edit_context::{append, face_at, promote, revert, shifted_u_sketch, TI
 use super::*;
 use onecad_core::edit::{InputPath, InputRef};
 
-const SHELL: u128 = 0xFACE;
+pub(super) const SHELL: u128 = 0xFACE;
 /// Prong L's tip after the shift.
 const MOVED_TIP: [f64; 3] = [-20.0, -15.0, 12.5];
 
-fn sid() -> SketchId {
+pub(super) fn sid() -> SketchId {
     SketchId(Uuid::from_u128(0x537))
 }
 
-fn face_ref(body: BodyId, id: &ElementId, at: [f64; 3]) -> serde_json::Value {
+pub(super) fn face_ref(body: BodyId, id: &ElementId, at: [f64; 3]) -> serde_json::Value {
     serde_json::json!({
         "primary": {"bodyId": body, "elementId": id.as_str(), "kind": "face"},
         "anchor": {"worldPoint": at}
     })
 }
 
-async fn shelled_prong(wm: &WorkerManager, rt: &mut DocumentRuntime) -> BodyId {
+pub(super) async fn shelled_prong(wm: &WorkerManager, rt: &mut DocumentRuntime) -> BodyId {
     let sketch = shifted_u_sketch(sid(), 0x5370, 0.0);
     append(
         rt,
@@ -56,11 +56,11 @@ fn outcome(rt: &DocumentRuntime, report: &RegenReport) -> (Option<usize>, Vec<St
     (published(report, "replay").step_index, reasons.collect())
 }
 
-fn refused() -> (Option<usize>, Vec<String>) {
+pub(super) fn refused() -> (Option<usize>, Vec<String>) {
     (Some(1), vec!["ambiguous".into()])
 }
 
-fn save(rt: &mut DocumentRuntime) -> (tempfile::TempDir, PathBuf) {
+pub(super) fn save(rt: &mut DocumentRuntime) -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("refused-input.onecad");
     rt.save(&path, save_meta()).unwrap();
@@ -130,7 +130,7 @@ async fn a_refused_op_input_is_never_bound_by_a_later_replay() {
 
 // ── Second independent review ────────────────────────────────────────────────
 
-fn shift(rt: &mut DocumentRuntime, dx: f64) {
+pub(super) fn shift(rt: &mut DocumentRuntime, dx: f64) {
     rt.apply(EditCommand::UpdateOperationParams {
         record: RecordId(Uuid::from_u128(SK_A)),
         op: sketch_record(SK_A, &shifted_u_sketch(sid(), 0x5370, dx)).op,
@@ -138,20 +138,23 @@ fn shift(rt: &mut DocumentRuntime, dx: f64) {
     .unwrap();
 }
 
-async fn run(rt: &mut DocumentRuntime, request: RegenRequest) -> (Option<usize>, Vec<String>) {
+pub(super) async fn run(
+    rt: &mut DocumentRuntime,
+    request: RegenRequest,
+) -> (Option<usize>, Vec<String>) {
     let report = rt.run_regen(request, CancelToken::new()).await;
     outcome(rt, &report)
 }
 
-fn clean() -> (Option<usize>, Vec<String>) {
+pub(super) fn clean() -> (Option<usize>, Vec<String>) {
     (Some(2), vec![])
 }
 
-const EDIT: RegenRequest = RegenRequest::ToEnd { from: 0 };
-const REPLAY: RegenRequest = RegenRequest::RevertToEnd { from: 0 };
+pub(super) const EDIT: RegenRequest = RegenRequest::ToEnd { from: 0 };
+pub(super) const REPLAY: RegenRequest = RegenRequest::RevertToEnd { from: 0 };
 
 /// Whether a face (`f`) or edge (`e`) of `body` is centred at `at`.
-async fn key_at(
+pub(super) async fn key_at(
     wm: &WorkerManager,
     rt: &DocumentRuntime,
     body: BodyId,
@@ -309,12 +312,16 @@ async fn re_picking_one_input_keeps_the_refusal_of_the_other() {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Hide {
+pub(super) enum Hide {
     RollBack,
     Suppress,
 }
 
-async fn hide(rt: &mut DocumentRuntime, how: Hide, hidden: bool) -> (Option<usize>, Vec<String>) {
+pub(super) async fn hide(
+    rt: &mut DocumentRuntime,
+    how: Hide,
+    hidden: bool,
+) -> (Option<usize>, Vec<String>) {
     let (command, request) = match how {
         Hide::RollBack => {
             let cursor = if hidden { 2 } else { 3 };

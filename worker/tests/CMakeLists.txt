@@ -251,6 +251,12 @@ add_executable(test_tessellation_quality test_tessellation_quality.cpp)
 target_link_libraries(test_tessellation_quality PRIVATE worker_core)
 add_test(NAME tessellation_quality COMMAND test_tessellation_quality)
 
+# ONECAD-391B: a point two faces share is one position in the mesh, whatever location
+# each face carries, so an f32-exact weld closes a closed solid.
+add_executable(test_shared_nodes test_shared_nodes.cpp)
+target_link_libraries(test_shared_nodes PRIVATE worker_core)
+add_test(NAME shared_nodes COMMAND test_shared_nodes)
+
 # ONECAD-60: edge polylines hold the tier's chordal bound where one midpoint probe
 # sees nothing (symmetric S-curves); line and circle points stay exactly as they were.
 add_executable(test_edge_sampling test_edge_sampling.cpp)

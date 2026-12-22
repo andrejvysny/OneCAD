@@ -65,6 +65,40 @@ fn a_collapsed_triangle_is_dropped_without_opening_the_mesh() {
     assert_eq!(welded.check_closed(), Ok(()));
 }
 
+/// 20 m from the origin f32 holds 0.002 mm, so a finer strip folds onto itself and
+/// its rim is used four times. The report must blame the coordinates, not the body;
+/// the same defect in a coarse mesh is the body's own.
+#[test]
+fn a_mesh_finer_than_its_coordinates_reports_their_spacing() {
+    let folded = |origin: f64, width: f64| {
+        // Two slivers whose long edges lie a third of the far spacing apart.
+        let at = |x: f64, y: f64, z: f64| [origin + x, y, z].map(|c| c as f32);
+        let gap = width / 6.0;
+        let mut vertices = Vec::new();
+        for offset in [0.0, gap] {
+            let sign = if offset == 0.0 { -1.0 } else { 1.0 };
+            let p = [
+                at(offset, 0.0, 0.0),
+                at(offset, 0.0, 1.0),
+                at(offset + sign * width, width, 0.5),
+                at(offset + sign * width, -width, 0.5),
+            ];
+            let faces = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
+            vertices.extend(faces.iter().flatten().map(|&i: &usize| p[i]));
+        }
+        let triangles: Vec<_> = (0..8).map(|f| [f * 3, f * 3 + 1, f * 3 + 2]).collect();
+        weld(&vertices, &triangles).check_closed()
+    };
+    assert_eq!(folded(0.0, 0.004), Ok(()), "near the origin it is closed");
+    let far = folded(20_000.0, 0.004).unwrap_err();
+    assert_eq!((far.open_edges, far.shared_edges), (0, 1));
+    assert_eq!(far.spacing, Some(2f32.powi(-9)), "0.00195 mm");
+
+    let (vertices, triangles) = tetrahedron(20_000.0);
+    let open = weld(&vertices, &triangles[..3]).check_closed().unwrap_err();
+    assert_eq!(open.spacing, None, "a coarse mesh is open by itself");
+}
+
 #[test]
 fn every_defect_is_counted_by_kind_and_located() {
     let (vertices, triangles) = tetrahedron(0.0);

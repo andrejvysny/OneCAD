@@ -4,9 +4,9 @@
 //! the result encloses a volume (ONECAD-391B).
 //!
 //! Two vertices join only when their f32 coordinates are equal. That is evidence,
-//! not a tolerance: the mesher discretizes a shared edge once and both faces copy
-//! those points, so copies are bit-equal, while a distinct vertex — however near —
-//! stays distinct. MESH1 itself is never welded.
+//! not a tolerance: the mesher discretizes a shared edge once and the worker writes one
+//! position for each shared point (`worker/src/tess/SharedNodes.h`), so copies are
+//! equal, while a distinct vertex — however near — stays distinct. MESH1 itself is never welded.
 
 use std::collections::HashMap;
 
@@ -29,6 +29,10 @@ pub(super) struct NotClosed {
     pub(super) flipped_edges: usize,
     /// The midpoint of the first bad edge; `None` when there are no triangles.
     pub(super) at: Option<[f32; 3]>,
+    /// Set when a triangle at a bad edge is no larger than the distance between
+    /// neighbouring f32 coordinates there, which is then this value: rounding, not
+    /// the body, folded the mesh.
+    pub(super) spacing: Option<f32>,
 }
 
 /// Joins equal positions. Vertices keep first-use order, triangles their order.
@@ -79,6 +83,7 @@ impl Welded {
             shared_edges: 0,
             flipped_edges: 0,
             at: None,
+            spacing: None,
         };
         for count in uses.values() {
             match count {
@@ -93,13 +98,43 @@ impl Welded {
             return Ok(());
         }
         // The first in triangle order, so the report is the same every time.
-        let first = edges().find(|&(a, b)| uses[&(a.min(b), a.max(b))] != [1, 1]);
+        let is_bad = |(a, b): (u32, u32)| uses[&(a.min(b), a.max(b))] != [1, 1];
+        let first = edges().find(|&edge| is_bad(edge));
+        let at_bad_edge =
+            |&&[a, b, c]: &&[u32; 3]| [(a, b), (b, c), (c, a)].into_iter().any(is_bad);
+        found.spacing = self
+            .triangles
+            .iter()
+            .filter(at_bad_edge)
+            .find_map(|triangle| rounded_away(triangle.map(|v| self.vertices[v as usize])));
         found.at = first.map(|(from, to)| {
             let (a, b) = (self.vertices[from as usize], self.vertices[to as usize]);
             [0, 1, 2].map(|axis| (a[axis] + b[axis]) / 2.0)
         });
         Err(found)
     }
+}
+
+/// The f32 spacing at `corners` when the triangle is not clearly higher than it. Each
+/// corner may be off by half of it, so below a few steps the shape is mostly rounding.
+fn rounded_away(corners: [[f32; 3]; 3]) -> Option<f32> {
+    const STEPS: f64 = 4.0;
+    let largest = corners
+        .iter()
+        .flatten()
+        .fold(0f32, |max, c| max.max(c.abs()));
+    let spacing = largest.next_up() - largest;
+    let [a, b, c] = corners.map(|corner| corner.map(f64::from));
+    let side = |from: [f64; 3], to: [f64; 3]| [0, 1, 2].map(|axis| to[axis] - from[axis]);
+    let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let (u, v) = (side(a, b), side(a, c));
+    let cross = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let longest = length(u).max(length(v)).max(length(side(b, c)));
+    (length(cross) <= STEPS * f64::from(spacing) * longest).then_some(spacing)
 }
 
 #[cfg(test)]

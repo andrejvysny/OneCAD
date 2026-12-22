@@ -506,7 +506,7 @@ impl DocumentRuntime {
     /// nothing about the edge (a document older than the index) and no edit is
     /// waiting to be published, the dry run repeats that answer. It is no better
     /// than it: an edge the veto refused halts as `ambiguous` instead and stays
-    /// refused on later replays (`refused_inputs`), but a claim-free replay after an
+    /// refused on later replays (`accepted_inputs`), but a claim-free replay after an
     /// edit that never refused this edge resolves it without a veto. Asking for the
     /// context here would leave the item without candidates: such refs are
     /// anchor-only. An index entry that exists still decides.

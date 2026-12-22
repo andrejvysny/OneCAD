@@ -319,6 +319,17 @@ fn an_open_3mf_mesh_names_the_body_and_the_gap() {
         "3MF export refused: \"body1\" is not a closed solid (surfaces meet along 1 \
          edge). Repair it, or export STEP."
     );
+    // The mesh is finer than f32 can place it: the solid is not to blame.
+    let far = error(
+        onecad_app::export_threemf::MESH_NOT_CLOSED,
+        json!({ "mesh": { "bodyId": "body1", "bodyName": "Bracket", "openEdges": 0,
+                          "sharedEdges": 6, "flippedEdges": 0, "coordinateSpacing": 0.001953125 } }),
+    );
+    assert_eq!(
+        shown(&far),
+        "3MF export refused: details of \"Bracket\" are finer than mesh coordinates can hold \
+         that far from the origin (0.002 mm). Move it closer to the origin, or export STEP."
+    );
     // A body name is free text; the toast must still show the whole advice.
     let long = format!("a {{b}} [c]\n{}", "d".repeat(200));
     assert!(shown(&refused(json!(long), 1, 0)).ends_with("or export STEP."));

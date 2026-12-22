@@ -180,6 +180,14 @@ fn mesh_not_closed(mesh: Option<&Value>) -> String {
         .filter(|c| !c.is_control() && !matches!(c, '{' | '['))
         .take(60)
         .collect();
+    if let Some(spacing) = field("coordinateSpacing").and_then(Value::as_f64) {
+        return format!(
+            "3MF export refused: details of \"{name}\" are finer than mesh coordinates can \
+             hold that far from the origin ({} mm). Move it closer to the origin, or export STEP.",
+            // One significant digit.
+            format!("{spacing:.0e}").parse::<f64>().unwrap_or(spacing)
+        );
+    }
     let count = |key: &str| field(key).and_then(Value::as_u64).unwrap_or(0);
     let edges = |n: u64| format!("{n} edge{}", if n == 1 { "" } else { "s" });
     let (open, shared, flipped) = (

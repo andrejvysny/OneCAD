@@ -186,7 +186,7 @@ fn the_preview_plans_exactly_what_the_commit_executes() {
 #[test]
 fn a_remembered_refusal_lowers_the_preview_claim_like_the_commit() {
     let mut rt = runtime();
-    rt.refused_inputs = refused_inputs::RefusedInputs::refusing(&rt.regen.timeline, &[1]);
+    rt.accepted_inputs = accepted_inputs::AcceptedInputs::all_but(&rt.regen.timeline, &[1]);
     let EditPreviewPrep::Run(job) = rt
         .plan_edit_preview(rec(0x12), extrude(6.0), Lod::Coarse)
         .unwrap()
@@ -196,7 +196,7 @@ fn a_remembered_refusal_lowers_the_preview_claim_like_the_commit() {
     assert_eq!(job.request.plan.edited_from, Some(0));
     assert_eq!(job.edit_claim, Some(2), "the isolation pass starts from it");
     let excluded = BTreeSet::from([rec(0x11)]);
-    assert_eq!(job.refused.claim(&job.mirror, 2, &excluded), None);
+    assert_eq!(job.unaccepted.claim(2, &excluded), None);
 
     rt.apply(EditCommand::UpdateOperationParams {
         record: rec(0x12),
@@ -225,7 +225,7 @@ async fn the_isolation_pass_claims_only_the_refusals_of_its_own_steps() {
             .unwrap();
         }
         rt.unaccepted_edit = None;
-        rt.refused_inputs = refused_inputs::RefusedInputs::refusing(&rt.regen.timeline, refused);
+        rt.accepted_inputs = accepted_inputs::AcceptedInputs::all_but(&rt.regen.timeline, refused);
         let EditPreviewPrep::Run(job) = rt
             .plan_edit_preview(rec(0x14), extrude(6.0), Lod::Coarse)
             .unwrap()
