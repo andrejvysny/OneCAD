@@ -23,4 +23,25 @@ ValidationSummary validate_output(const Request &request,
                                   const nlohmann::json &input_audit,
                                   double effective_radius);
 
+/// What `g1BoundaryTangency` measures over every cylinder/plane pair of an output: how far
+/// the plane is from parallel to the cylinder's axis, and how far its distance from that
+/// axis is from the radius. Two units, never one maximum (ONECAD-235).
+struct PlaneCylinderTangency {
+  int pairs = 0;
+  int non_finite_pairs = 0;
+  double maximum_tilt_radians = 0.0;
+  double maximum_radial_error_mm = 0.0;
+};
+
+/// The pairs are analytic surfaces whatever else the operation built, so both limits are
+/// the exact ones: an approximated neighbour's budget does not apply to them.
+inline constexpr double kPlaneCylinderTiltLimitRadians = 1.0e-7;
+inline constexpr double kPlaneCylinderRadialLimitMm = 1.0e-7;
+
+PlaneCylinderTangency measure_plane_cylinder_tangency(const TopoDS_Shape &shape,
+                                                      double radius);
+
+/// Fails on fewer than the two boundaries a blend has, and on any non-finite pair.
+bool passes(const PlaneCylinderTangency &evidence);
+
 } // namespace onecad::benchmark

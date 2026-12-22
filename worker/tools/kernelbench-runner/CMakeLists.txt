@@ -41,3 +41,7 @@ add_test(NAME kernelbench_metamorph COMMAND test_kernelbench_metamorph)
 add_executable(test_kernelbench_validators validator_fixtures.cpp)
 target_link_libraries(test_kernelbench_validators PRIVATE benchmark_core)
 add_test(NAME kernelbench_validators COMMAND test_kernelbench_validators)
+
+add_executable(test_kernelbench_tangency tangency_fixtures.cpp)
+target_link_libraries(test_kernelbench_tangency PRIVATE benchmark_core)
+add_test(NAME kernelbench_tangency COMMAND test_kernelbench_tangency)

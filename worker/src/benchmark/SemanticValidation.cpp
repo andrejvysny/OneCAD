@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <cmath>
 
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
+#include <Standard_Failure.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
 #include <TopExp.hxx>
@@ -137,38 +139,33 @@ RadiusEvidence cylinder_evidence(const TopoDS_Shape &shape, double radius) {
   return out;
 }
 
-struct TangencyEvidence {
-  int pairs = 0;
-  double maximum_error = 0.0;
-};
-
-TangencyEvidence tangency_evidence(const TopoDS_Shape &shape, double radius) {
-  TangencyEvidence out;
-  EdgeFaces edge_faces;
-  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
-  for (int i = 1; i <= edge_faces.Extent(); ++i) {
-    const auto &faces = edge_faces.FindFromIndex(i);
-    if (faces.Extent() != 2)
-      continue;
-    BRepAdaptor_Surface a(TopoDS::Face(faces.First()));
-    BRepAdaptor_Surface b(TopoDS::Face(faces.Last()));
-    const bool ac = a.GetType() == GeomAbs_Cylinder;
-    const bool bc = b.GetType() == GeomAbs_Cylinder;
-    if (ac == bc || (ac ? b.GetType() : a.GetType()) != GeomAbs_Plane)
-      continue;
-    const auto cylinder = ac ? a.Cylinder() : b.Cylinder();
-    const auto plane = ac ? b.Plane() : a.Plane();
-    const double parallel = std::abs(cylinder.Axis().Direction().Dot(
-        plane.Axis().Direction()));
-    if (parallel > 1.0e-7)
-      continue;
-    const gp_Vec offset(plane.Location(), cylinder.Location());
-    const double radial = std::abs(std::abs(offset.Dot(
-        gp_Vec(plane.Axis().Direction()))) - radius);
-    out.maximum_error = std::max(out.maximum_error, std::max(parallel, radial));
-    ++out.pairs;
+/// A plane that touches a cylinder along a generator meets it in a straight edge; one that
+/// cuts across it (an end cap) meets it in an arc.
+bool meets_along_a_line(const TopoDS_Edge &edge) {
+  try {
+    return BRepAdaptor_Curve(edge).GetType() == GeomAbs_Line;
+  } catch (const Standard_Failure &) {
+    return false; // no 3D curve: the plane's direction alone decides
   }
-  return out;
+}
+
+void add_pair(const gp_Cylinder &cylinder, const gp_Pln &plane, bool along_a_line,
+              double radius, PlaneCylinderTangency &out) {
+  const gp_Dir normal = plane.Axis().Direction();
+  const double tilt = std::asin(
+      std::min(1.0, std::abs(cylinder.Axis().Direction().Dot(normal))));
+  if (tilt > kPlaneCylinderTiltLimitRadians && !along_a_line)
+    return;
+  const gp_Vec offset(plane.Location(), cylinder.Location());
+  const double radial = std::abs(std::abs(offset.Dot(gp_Vec(normal))) - radius);
+  ++out.pairs;
+  // `std::max` keeps its first argument against NaN, so a lost value would read as zero.
+  if (!std::isfinite(tilt) || !std::isfinite(radial)) {
+    ++out.non_finite_pairs;
+    return;
+  }
+  out.maximum_tilt_radians = std::max(out.maximum_tilt_radians, tilt);
+  out.maximum_radial_error_mm = std::max(out.maximum_radial_error_mm, radial);
 }
 
 struct PlaneDescriptor {
@@ -265,7 +262,7 @@ bool audit_passes(const CaseSpec &benchmark_case, const json &audit) {
 
 struct Evidence {
   RadiusEvidence radius;
-  TangencyEvidence tangency;
+  PlaneCylinderTangency tangency;
   BlendEvidence blend;
   std::pair<int, int> remote;
   double before = 0.0;
@@ -284,7 +281,7 @@ struct Evidence {
 Evidence gather(const GeneratedGeometry &geometry, const AdapterResult &adapter,
                 double effective_radius) {
   Evidence out{cylinder_evidence(adapter.output, effective_radius),
-               tangency_evidence(adapter.output, effective_radius),
+               measure_plane_cylinder_tangency(adapter.output, effective_radius),
                blend_evidence(adapter.output, adapter.blend_faces,
                               adapter.support_faces, effective_radius),
                remote_supports(geometry, adapter.output), volume(geometry.shape),
@@ -297,6 +294,13 @@ Evidence gather(const GeneratedGeometry &geometry, const AdapterResult &adapter,
     out.blend_class = kf::BlendSurfaceClass::Approximated;
     out.approximation_tolerance =
         std::max(out.approximation_tolerance, kf::blend_face_tolerance(face));
+  }
+  // `std::max` drops NaN, so an error against a radius that is not a number reads as zero.
+  // That is no evidence, not perfect evidence.
+  if (!std::isfinite(effective_radius)) {
+    out.radius = {};
+    out.tangency = {};
+    out.blend = {};
   }
   return out;
 }
@@ -320,7 +324,8 @@ double tolerance_limit(const json &spec, double scale) {
 json constant_radius(const json &spec, const AdapterResult &adapter,
                      double effective_radius) {
   const double limit = std::max(1.0e-9, effective_radius * 1.0e-9);
-  const bool pass = adapter.contour_count > 0 &&
+  const bool pass = std::isfinite(limit) && std::isfinite(effective_radius) &&
+                    adapter.contour_count > 0 &&
                     adapter.assigned_radius_count == adapter.contour_count &&
                     adapter.assigned_radius_max_error <= limit;
   return validator("constantRadius", spec.value("required", false),
@@ -356,7 +361,8 @@ json threshold_validator(const std::string &kind, const json &spec,
     evidence_exists = evidence.blend.boundaries > 0;
   else if (kind == "crossSectionTolerance")
     evidence_exists = evidence.blend.samples > 0;
-  const bool pass = evidence_exists && (minimum ? measured > limit : measured <= limit);
+  const bool pass = evidence_exists && std::isfinite(measured) && std::isfinite(limit) &&
+                    (minimum ? measured > limit : measured <= limit);
   return validator(kind, spec.value("required", false), pass ? "pass" : "fail",
                    json::array({metric(measured_name, measured),
                                 metric(minimum ? "minimumChange" : "allowedError", limit)}));
@@ -382,14 +388,18 @@ json simple_validator(const std::string &kind, const json &spec,
                                   metric("maximumRadiusError", evidence.radius.maximum_error)}));
   }
   if (kind == "g1BoundaryTangency") {
-    const double exact = 1.0e-7;
-    const double limit = effective_limit(
-        evidence.tangency.maximum_error, exact, evidence.approximated(),
-        approximated_tangency_limit(effective_radius,
-                                    evidence.approximation_tolerance));
-    return validator(kind, required,
-                     evidence.tangency.pairs >= 2 &&
-                             evidence.tangency.maximum_error <= limit ? "pass" : "fail");
+    // Metrics only on a failure: they name its cause there, while a passing record keeps
+    // the normalized digest `bench/robustness/baselines/digests.json` froze.
+    if (passes(evidence.tangency))
+      return validator(kind, required, "pass");
+    return validator(
+        kind, required, "fail",
+        json::array({metric("pairCount", evidence.tangency.pairs),
+                     metric("nonFinitePairCount", evidence.tangency.non_finite_pairs),
+                     metric("maximumTiltRadians", evidence.tangency.maximum_tilt_radians, "rad"),
+                     metric("allowedTiltRadians", kPlaneCylinderTiltLimitRadians, "rad"),
+                     metric("maximumRadialError", evidence.tangency.maximum_radial_error_mm, "mm"),
+                     metric("allowedRadialError", kPlaneCylinderRadialLimitMm, "mm")}));
   }
   if (kind == "materialChange") {
     const bool decrease = spec.value("direction", "decrease") == "decrease";
@@ -549,6 +559,33 @@ bool required_passes(const json &validators) {
 }
 
 } // namespace
+
+PlaneCylinderTangency measure_plane_cylinder_tangency(const TopoDS_Shape &shape,
+                                                      double radius) {
+  PlaneCylinderTangency out;
+  EdgeFaces edge_faces;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  for (int i = 1; i <= edge_faces.Extent(); ++i) {
+    const auto &faces = edge_faces.FindFromIndex(i);
+    if (faces.Extent() != 2)
+      continue;
+    const BRepAdaptor_Surface a(TopoDS::Face(faces.First()));
+    const BRepAdaptor_Surface b(TopoDS::Face(faces.Last()));
+    const bool ac = a.GetType() == GeomAbs_Cylinder;
+    const bool bc = b.GetType() == GeomAbs_Cylinder;
+    if (ac == bc || (ac ? b.GetType() : a.GetType()) != GeomAbs_Plane)
+      continue;
+    add_pair(ac ? a.Cylinder() : b.Cylinder(), ac ? b.Plane() : a.Plane(),
+             meets_along_a_line(TopoDS::Edge(edge_faces.FindKey(i))), radius, out);
+  }
+  return out;
+}
+
+bool passes(const PlaneCylinderTangency &evidence) {
+  return evidence.pairs >= 2 && evidence.non_finite_pairs == 0 &&
+         evidence.maximum_tilt_radians <= kPlaneCylinderTiltLimitRadians &&
+         evidence.maximum_radial_error_mm <= kPlaneCylinderRadialLimitMm;
+}
 
 ValidationSummary validate_output(const Request &request,
                                   const GeneratedGeometry &geometry,
