@@ -118,6 +118,11 @@ terminal frame is left for the following `expect`. Use for `ExecutePlan`, whose
 - One fixture = one connected session unless it explicitly `send`s
   `ResetSession`/`CloseSession`.
 
+- Write a new non-empty `needsRepair` payload out in full, as the worker emits it,
+  without placeholders (some older fixtures still pin only part of one). The match is a subset match, so an incomplete one passes both
+  lanes while Rust would refuse it. `wire_repair_fixture_tests.rs` (`onecad-app`)
+  reads the listed fixtures through the production readers; add yours to its list.
+
 ## Example fixtures in this directory
 
 | File | Covers |

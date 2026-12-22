@@ -64,6 +64,10 @@ mod import_identity_tests;
 #[path = "wire_loft_tests.rs"]
 mod loft_tests;
 
+#[cfg(test)]
+#[path = "wire_repair_fixture_tests.rs"]
+mod repair_fixture_tests;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // BodyId ↔ wire (`body_<opId>`)
 // ─────────────────────────────────────────────────────────────────────────────

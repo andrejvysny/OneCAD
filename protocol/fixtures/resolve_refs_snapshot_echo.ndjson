@@ -30,7 +30,7 @@
 # The document revision the ECHO must carry is the one this session accepted (7),
 # not the 0 the session opened with — a lagging engine has to be visible.
 {"send":{"v":1,"t":"req","id":6,"verb":"ResolveRefs","args":{"snapshotId":1,"refs":[{"refId":"op_5.input0","primary":{"bodyId":"body_op1","elementId":"el_echo_face","kind":"face"}},{"refId":"op_5.input1","primary":{"bodyId":"body_ghost","elementId":"el_echo_missing","kind":"face"}}]}}}
-{"expect":{"v":1,"t":"resp","id":6,"ok":true,"result":{"resolutions":[{"refId":"op_5.input0","snapshotId":1,"revision":7,"bodyId":"body_op1","outcome":"unchanged","elementId":"el_echo_face","topoKey":"f:1"},{"refId":"op_5.input1","snapshotId":1,"revision":7,"outcome":"needsRepair","needsRepair":{"refId":"op_5.input1","elementId":"el_echo_missing","reason":"no-candidates"}}]}}}
+{"expect":{"v":1,"t":"resp","id":6,"ok":true,"result":{"resolutions":[{"refId":"op_5.input0","snapshotId":1,"revision":7,"bodyId":"body_op1","outcome":"unchanged","elementId":"el_echo_face","topoKey":"f:1"},{"refId":"op_5.input1","snapshotId":1,"revision":7,"outcome":"needsRepair","needsRepair":{"refId":"op_5.input1","elementId":"el_echo_missing","ladderFailed":"descriptor","reason":"no-candidates","scoringVersion":6,"candidates":[],"anchor":{},"uiLabel":"referenced body not found: body_ghost"}}]}}}
 # A stale snapshot is refused outright — there is no resolution to echo at all.
 {"send":{"v":1,"t":"req","id":7,"verb":"ResolveRefs","args":{"snapshotId":99,"refs":[{"refId":"op_5.input0","primary":{"bodyId":"body_op1","elementId":"el_echo_face","kind":"face"}}]}}}
 {"expect":{"v":1,"t":"resp","id":7,"ok":false,"error":{"code":"REF_UNRESOLVED","retriable":false,"detail":{"requested":99,"head":1}}}}
