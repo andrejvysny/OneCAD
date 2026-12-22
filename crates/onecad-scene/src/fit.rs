@@ -91,7 +91,17 @@ fn required_distance(
 
 fn fit_distance(required: f64, min_z: f64, max_z: f64, camera: Camera) -> Result<f64, SceneError> {
     let distance = (required.max(max_z + camera.near) * CAMERA_FIT_MARGIN).max(CAMERA_MIN_DISTANCE);
-    if !distance.is_finite() || distance > CAMERA_MAX_DISTANCE || distance - min_z > camera.far {
+    // The distance only sizes an orthographic view; its clip range is measured from
+    // the eye the capture places.
+    let eye = match camera.projection {
+        Projection::Perspective => distance,
+        Projection::Orthographic => crate::camera::orthographic_eye_distance(camera),
+    };
+    if !distance.is_finite()
+        || distance > CAMERA_MAX_DISTANCE
+        || eye - max_z < camera.near
+        || eye - min_z > camera.far
+    {
         return Err(SceneError::InvalidView(
             "bounds cannot fit camera clip and distance limits",
         ));

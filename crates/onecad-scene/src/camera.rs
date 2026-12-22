@@ -229,16 +229,16 @@ impl ViewSnapshot {
 }
 
 /// An orthographic view has no physical eye: its apparent size comes from the offset length
-/// alone. Placing the projection eye far back keeps geometry between the target and the
-/// viewer inside the clip range instead of cutting it at a near plane beside the target.
-const ORTHOGRAPHIC_EYE_DISTANCE: f64 = CAMERA_FAR * 0.5;
+/// alone. Centring the camera's own clip range on the target keeps the target visible in
+/// every valid range, and as much geometry in front of it as behind it.
+pub(crate) fn orthographic_eye_distance(camera: Camera) -> f64 {
+    camera.near + (camera.far - camera.near) * 0.5
+}
 
 fn eye_position(camera: Camera, basis: CameraBasis) -> DVec3 {
     match camera.projection {
         Projection::Perspective => camera.target + camera.offset,
-        Projection::Orthographic => {
-            camera.target + basis.back * camera.offset.length().max(ORTHOGRAPHIC_EYE_DISTANCE)
-        }
+        Projection::Orthographic => camera.target + basis.back * orthographic_eye_distance(camera),
     }
 }
 
