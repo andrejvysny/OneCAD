@@ -112,9 +112,14 @@ async fn run_sketch_extrude_blind(
 ) -> Result<(), String> {
     let expected: SketchExtrudeExpected = serde_json::from_value(case.expected.clone())
         .map_err(|e| format!("{} expected schema: {e}", case.id))?;
-    // Labels are consumed while BUILDING the timeline; case a addresses its bodies
-    // through the plan's own per-step results, so none are needed afterwards.
-    let (tl, _labels) = timeline_of(case, None)?;
+    let (tl, mut labels) = timeline_of(case, None)?;
+    let mut bodies = scenario_bodies(case, None, &mut labels);
+    // The case names `body_1` without a `bodyLabels` entry; its one body-minting op
+    // is the extrude, and that is the only thing the label can mean.
+    let extrude = RecordId(labels.uuid("op_extrude_1"));
+    bodies
+        .entry("body_1".into())
+        .or_insert_with(|| body_of_record(extrude));
     let (prepared, events) = run_plan(wm, plan_request(&tl, 0xA, epoch)).await?;
     if prepared.stopped_reason != StoppedReason::Completed {
         return Err(format!("plan stopped: {:?}", prepared.stopped_reason));
@@ -156,6 +161,7 @@ async fn run_sketch_extrude_blind(
         check_lifecycle_claims(
             &step_expected.body_events,
             events.get(&index).map_or(&[], Vec::as_slice),
+            &bodies,
             &what,
         )?;
 
@@ -255,6 +261,7 @@ async fn run_through_all_cut(
     check_lifecycle_claims(
         &claim.body_events,
         events.values().next_back().map_or(&[], Vec::as_slice),
+        &scenario_bodies(case, Some("throughAllCut"), &mut labels),
         &what,
     )?;
     let outputs = prepared.per_step.last().map(|step| step.body_ids.as_slice());
@@ -299,6 +306,7 @@ async fn run_extrude_end_conditions(
             check_lifecycle_claims(
                 &claim.body_events,
                 events.values().next_back().map_or(&[], Vec::as_slice),
+                &scenario_bodies(case, Some(scenario), &mut labels),
                 &what,
             )?;
         }

@@ -74,10 +74,57 @@ impl TryFrom<&str> for CaseKind {
     }
 }
 
+/// A `BodyLifecycleEvent` stated in the case's body LABELS. A field the claim omits,
+/// or one nothing here compares, fails to parse instead of passing unread.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LifecycleClaim {
-    kind: String,
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum LifecycleClaim {
+    Created {
+        #[serde(rename = "bodyId")]
+        body: String,
+    },
+    Modified {
+        #[serde(rename = "bodyId")]
+        body: String,
+    },
+    Split {
+        parent: String,
+        children: Vec<String>,
+    },
+    Merged {
+        inputs: Vec<String>,
+        winner: String,
+    },
+    Deleted {
+        #[serde(rename = "bodyId")]
+        body: String,
+    },
+}
+
+impl LifecycleClaim {
+    /// The exact event this claim demands, with every label resolved.
+    fn resolve(&self, bodies: &BTreeMap<String, BodyId>) -> Result<BodyLifecycleEvent, String> {
+        let id = |label: &String| {
+            bodies
+                .get(label)
+                .copied()
+                .ok_or_else(|| format!("body label {label} names no body of this scenario"))
+        };
+        let ids = |labels: &[String]| labels.iter().map(id).collect::<Result<Vec<_>, _>>();
+        Ok(match self {
+            Self::Created { body } => BodyLifecycleEvent::Created { body: id(body)? },
+            Self::Modified { body } => BodyLifecycleEvent::Modified { body: id(body)? },
+            Self::Split { parent, children } => BodyLifecycleEvent::Split {
+                parent: id(parent)?,
+                children: ids(children)?,
+            },
+            Self::Merged { inputs, winner } => BodyLifecycleEvent::Merged {
+                inputs: ids(inputs)?,
+                winner: id(winner)?,
+            },
+            Self::Deleted { body } => BodyLifecycleEvent::Deleted { body: id(body)? },
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]

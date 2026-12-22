@@ -1,6 +1,8 @@
+/// Compares whole events: which body, not only what kind of thing happened to one.
 fn check_lifecycle_claims(
     claims: &[LifecycleClaim],
     actual: &[BodyLifecycleEvent],
+    bodies: &BTreeMap<String, BodyId>,
     what: &str,
 ) -> Result<(), String> {
     if claims.len() != actual.len() {
@@ -11,15 +13,13 @@ fn check_lifecycle_claims(
         ));
     }
     for (claim, event) in claims.iter().zip(actual) {
-        let got = match event {
-            BodyLifecycleEvent::Created { .. } => "created",
-            BodyLifecycleEvent::Modified { .. } => "modified",
-            BodyLifecycleEvent::Split { .. } => "split",
-            BodyLifecycleEvent::Merged { .. } => "merged",
-            BodyLifecycleEvent::Deleted { .. } => "deleted",
-        };
-        if claim.kind != got {
-            return Err(format!("{what}: expected {}, got {got}", claim.kind));
+        let want = claim
+            .resolve(bodies)
+            .map_err(|e| format!("{what}: {e}"))?;
+        if want != *event {
+            return Err(format!(
+                "{what}: claim {claim:?} expects {want:?}, got {event:?}"
+            ));
         }
     }
     Ok(())
@@ -61,7 +61,8 @@ async fn run_feature_boolean_scenario(
     }
     accept(wm, job_base + 5, epoch).await?;
     let final_events = events.values().next_back().map_or(&[][..], Vec::as_slice);
-    check_lifecycle_claims(&expected.body_events, final_events, label)?;
+    let bodies = BTreeMap::from([("body_1".to_string(), base.body)]);
+    check_lifecycle_claims(&expected.body_events, final_events, &bodies, label)?;
     check_boolean_direction(wm, base.body, boolean_mode, expected, label).await
 }
 
@@ -236,7 +237,13 @@ async fn run_fillet_selected_edge(
         return Err(format!("fillet stopped: {:?}", prepared.stopped_reason));
     }
     let actual = events.values().next_back().map_or(&[][..], Vec::as_slice);
-    check_lifecycle_claims(&expected.fillet_result.body_events, actual, "corpus d")?;
+    let bodies = BTreeMap::from([("body_1".to_string(), body)]);
+    check_lifecycle_claims(
+        &expected.fillet_result.body_events,
+        actual,
+        &bodies,
+        "corpus d",
+    )?;
     accept(wm, 0xD014, epoch).await?;
     let result_mesh = mesh_for(wm, body, prepared.prepared_snapshot_id).await?;
     let result = validate_mesh_blob(&result_mesh).map_err(|e| format!("fillet MESH1: {e}"))?;

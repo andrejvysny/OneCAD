@@ -142,6 +142,25 @@ fn timeline_of(case: &CorpusCase, scenario: Option<&str>) -> Result<(Timeline, L
     Ok((tl, labels))
 }
 
+/// The case's body labels as the ids this scenario's own timeline mints. A label
+/// whose producer belongs to another scenario stays unresolved: that body does not
+/// exist in this document.
+fn scenario_bodies(
+    case: &CorpusCase,
+    scenario: Option<&str>,
+    labels: &mut Labels,
+) -> BTreeMap<String, BodyId> {
+    let ops = scenario_ops(case, scenario);
+    case.body_labels
+        .iter()
+        .filter(|(_, producer)| ops.iter().any(|op| &op.op_id == *producer))
+        .map(|(label, producer)| {
+            let body = body_of_record(RecordId(labels.uuid(producer)));
+            (label.clone(), body)
+        })
+        .collect()
+}
+
 fn plan_request(tl: &Timeline, job: u128, epoch: WorkerEpoch) -> PlanRequest {
     plan_request_from(tl, job, epoch, 0)
 }
