@@ -1,4 +1,6 @@
 //! Document access policy belongs to the host; services still own file mutations.
+#[cfg(any(test, feature = "desktop"))]
+use crate::profile_lock::ProfileLock;
 use crate::qa::QaPaths;
 #[cfg(any(test, feature = "desktop"))]
 use std::{ffi::OsString, sync::Arc};
@@ -178,7 +180,7 @@ fn desktop_directories(home: &Path) -> (PathBuf, PathBuf, PathBuf) {
 }
 
 #[cfg(any(test, feature = "desktop"))]
-fn profile_lock(root: &Path) -> Result<fs::File, String> {
+fn profile_lock(root: &Path) -> Result<ProfileLock, String> {
     let path = root.join(".onecad-desktop.lock");
     if path
         .symlink_metadata()
@@ -186,16 +188,10 @@ fn profile_lock(root: &Path) -> Result<fs::File, String> {
     {
         return Err("Desktop profile lock must not be a symlink".into());
     }
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|error| error.to_string())?;
-    lock.try_lock()
-        .map_err(|_| "OneCAD desktop profile is already in use by another process".to_string())?;
-    Ok(lock)
+    ProfileLock::acquire(
+        &path,
+        "OneCAD desktop profile is already in use by another process",
+    )
 }
 
 #[cfg(test)]

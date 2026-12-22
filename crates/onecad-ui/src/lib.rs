@@ -83,6 +83,7 @@ mod pill;
 mod placement_gesture;
 mod profile_capture;
 mod profile_diagnostics;
+mod profile_lock;
 mod profiles;
 mod projection_budget;
 mod provisional;

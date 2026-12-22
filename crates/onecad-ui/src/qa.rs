@@ -1,5 +1,5 @@
 //! Host directories with explicit desktop, isolated QA and sandbox policies.
-use crate::path_policy::PathPolicy;
+use crate::{path_policy::PathPolicy, profile_lock::ProfileLock};
 use std::{
     ffi::OsString,
     fs,
@@ -23,7 +23,7 @@ pub struct QaPaths {
     pub data: PathBuf,
     pub config: PathBuf,
     pub temporary: PathBuf,
-    pub(crate) _lock: Option<Arc<fs::File>>,
+    pub(crate) _lock: Option<Arc<ProfileLock>>,
 }
 
 /// Container directories of a sandboxed host, as absolute paths.
@@ -132,16 +132,10 @@ impl QaPaths {
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         let lock_path = root.join(".onecad-native-qa.lock");
         reject_link(&lock_path)?;
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-            .map_err(|error| error.to_string())?;
-        lock.try_lock()
-            .map_err(|_| "QA root is already in use by another host".to_string())?;
-        let lock = Arc::new(lock);
+        let lock = Arc::new(ProfileLock::acquire(
+            &lock_path,
+            "QA root is already in use by another host",
+        )?);
         for name in [MARKER, "data", "config", "temporary", "documents", "logs"] {
             reject_link(&root.join(name))?;
         }
