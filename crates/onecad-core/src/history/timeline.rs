@@ -256,6 +256,18 @@ impl Timeline {
         }
     }
 
+    /// Swaps the save-time [`refused_inputs`](OperationRecord::refused_inputs) mark
+    /// of the record at `index` and returns the previous one. Not an edit: step
+    /// states and the cursor are untouched. Out of range is a no-op.
+    pub fn replace_refused_inputs(
+        &mut self,
+        index: usize,
+        inputs: Option<Vec<usize>>,
+    ) -> Option<Vec<usize>> {
+        let record = self.records.get_mut(index)?;
+        std::mem::replace(&mut record.refused_inputs, inputs)
+    }
+
     /// Replaces the **derived** `placement` of the `PlaceComponent` record at
     /// `index` with the mate solver's freshly-resolved seat (Component
     /// Library P3 WP-3.1, spec §5.5). Regen provenance sync, not an edit —

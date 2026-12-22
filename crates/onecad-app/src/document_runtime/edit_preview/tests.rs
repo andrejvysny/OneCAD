@@ -186,12 +186,7 @@ fn the_preview_plans_exactly_what_the_commit_executes() {
 #[test]
 fn a_remembered_refusal_lowers_the_preview_claim_like_the_commit() {
     let mut rt = runtime();
-    let repair = serde_json::from_value(serde_json::json!([{
-        "stepIndex": 1, "refId": "op.input0", "ladderFailed": "descriptor",
-        "reason": "ambiguous", "refusedAfterEdit": true
-    }]))
-    .unwrap();
-    rt.refused_inputs = refused_inputs::RefusedInputs::from_repair(&repair, &rt.regen.timeline);
+    rt.refused_inputs = refused_inputs::RefusedInputs::refusing(&rt.regen.timeline, &[1]);
     let EditPreviewPrep::Run(job) = rt
         .plan_edit_preview(rec(0x12), extrude(6.0), Lod::Coarse)
         .unwrap()
@@ -213,6 +208,43 @@ fn a_remembered_refusal_lowers_the_preview_claim_like_the_commit() {
         panic!("commit compiled no plan");
     };
     assert_eq!(plan_req.edited_from, Some(0));
+}
+
+/// The isolation pass skips the halted record, so it starts from the commit's own
+/// claim and adds only the refusals of the steps it runs: less would bind a second
+/// refused input, more would refuse independent ties the commit accepts.
+#[tokio::test]
+async fn the_isolation_pass_claims_only_the_refusals_of_its_own_steps() {
+    for (refused, isolated) in [(&[1][..], Some(4)), (&[1, 3][..], Some(2))] {
+        let mut rt = runtime();
+        for seed in [0x13, 0x14] {
+            rt.apply(EditCommand::AddOperation {
+                record: OperationRecord::new(rec(seed), 0, "Extrude", extrude(4.0)),
+                at_cursor: true,
+            })
+            .unwrap();
+        }
+        rt.unaccepted_edit = None;
+        rt.refused_inputs = refused_inputs::RefusedInputs::refusing(&rt.regen.timeline, refused);
+        let EditPreviewPrep::Run(job) = rt
+            .plan_edit_preview(rec(0x14), extrude(6.0), Lod::Coarse)
+            .unwrap()
+        else {
+            panic!("expected a run");
+        };
+        let engine = ScriptedPreview {
+            answers: Mutex::new(vec![
+                Ok(halted_at(1, StepStatus::NeedsRepair)),
+                Ok(completed(&[0, 2, 3, 4])),
+            ]),
+            ..Default::default()
+        };
+        let run = drive_edit_preview(&job, &engine).await.unwrap();
+        assert!(run.isolated.is_some());
+        let seen = engine.seen.lock().unwrap();
+        let claims: Vec<_> = seen.iter().map(|req| req.plan.edited_from).collect();
+        assert_eq!(claims, [Some(0), isolated], "refused {refused:?}");
+    }
 }
 
 #[test]

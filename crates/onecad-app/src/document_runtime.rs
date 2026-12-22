@@ -837,7 +837,7 @@ pub struct DocumentRuntime {
     /// Whether the host was last pushed a refused-anchor notice, so that its
     /// disappearance is pushed too.
     refused_notice_shown: bool,
-    /// Op inputs refused after an edit, for the replays that claim no edit.
+    /// Op inputs an edit outdated, for the replays that claim no edit.
     refused_inputs: refused_inputs::RefusedInputs,
     /// The regen checkpoint cache (SCHEMA §7.7). Populated by
     /// [`take_checkpoint_at_head`](Self::take_checkpoint_at_head) (policy: on explicit
@@ -1112,6 +1112,7 @@ impl DocumentRuntime {
         // "profile sketch not found in plan". Backfill before anything reads
         // the timeline (regen mirror seed included).
         backfill_missing_sketch_records(&mut doc);
+        let refused_marks = refused_inputs::SavedMarks::take(&mut doc);
         // Seed the regen mirror from the (possibly persisted) geometry outputs so
         // the tree renders saved bodies immediately, before the first regen.
         // WP-VE.1: the mirror carries EFFECTIVE records — a loaded document's
@@ -1136,7 +1137,7 @@ impl DocumentRuntime {
         reintern_split_children(regen.bodies.bodies());
         let anchor_lineage = anchor_staleness::AnchorLineage::of(&regen.timeline);
         let refused_inputs =
-            refused_inputs::RefusedInputs::from_repair(&regen.repair, &regen.timeline);
+            refused_inputs::RefusedInputs::from_marks(refused_marks, &regen.timeline);
         let import_workspace = ImportWorkspace::new(doc.id);
         Self {
             session: DocumentSession::new(doc),
@@ -1490,7 +1491,8 @@ impl DocumentRuntime {
         let mut cmd = self.hydrate_ref_intents(cmd);
         self.validate_edit_import_identities(&mut cmd)?;
         let staged = self.staged_ids_in(std::slice::from_ref(&cmd));
-        let repicked = refused_inputs::repicked_records(std::slice::from_ref(&cmd));
+        let repicked = refused_inputs::repicked_inputs(std::slice::from_ref(&cmd));
+        let outstanding = self.unaccepted_edit.map(|edit| edit.floor);
         let is_rollback = matches!(cmd, EditCommand::SetRollback { .. });
         let imported_elements = match &cmd {
             EditCommand::ImportProject { project } => Some(project.elements.clone()),
@@ -1504,13 +1506,14 @@ impl DocumentRuntime {
             self.session.document().timeline.records().len()
         };
         let (outcome, changed) = self.session.apply_with_change(cmd)?;
-        self.note_content_edit(&outcome, undo_position, records_before);
+        let edited = self.note_content_edit(&outcome, undo_position, records_before);
         if let Some(prior) = imported_elements {
             self.restore_imported_elements(&prior);
         }
         let staged_changed = self.adopt_staged(staged);
         if !changed && !staged_changed {
-            self.accept_repicked_inputs(&repicked);
+            self.refused_inputs
+                .accept_repicked(&self.regen.timeline, &repicked, outstanding);
             return Ok(outcome);
         }
         // Truncation eviction (SCHEMA §7.7): every checkpoint at or above the dirty
@@ -1526,7 +1529,9 @@ impl DocumentRuntime {
             }
         }
         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
-        self.accept_repicked_inputs(&repicked);
+        self.owe_hidden_inputs(edited);
+        self.refused_inputs
+            .accept_repicked(&self.regen.timeline, &repicked, outstanding);
         self.note_regen_request(outcome.regen != onecad_core::edit::RegenHint::None);
         Ok(outcome)
     }
@@ -1582,7 +1587,8 @@ impl DocumentRuntime {
             hydrated.push(command);
         }
         let staged = self.staged_ids_in(&hydrated);
-        let repicked = refused_inputs::repicked_records(&hydrated);
+        let repicked = refused_inputs::repicked_inputs(&hydrated);
+        let outstanding = self.unaccepted_edit.map(|edit| edit.floor);
         self.session.begin_transaction(label);
         for command in hydrated {
             if let Err(error) = self.session.apply(command) {
@@ -1593,7 +1599,7 @@ impl DocumentRuntime {
         let Some(outcome) = self.session.end_transaction() else {
             return Err(DomainError::Validation("empty transaction".into()));
         };
-        self.note_content_edit(&outcome, undo_position, records_before);
+        let edited = self.note_content_edit(&outcome, undo_position, records_before);
         self.adopt_staged(staged);
         if let Some(dirty) = outcome.dirty {
             self.checkpoints.invalidate_from(dirty.from);
@@ -1603,7 +1609,9 @@ impl DocumentRuntime {
             self.regen.bodies.remove(body);
         }
         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
-        self.accept_repicked_inputs(&repicked);
+        self.owe_hidden_inputs(edited);
+        self.refused_inputs
+            .accept_repicked(&self.regen.timeline, &repicked, outstanding);
         self.note_regen_request(outcome.regen != onecad_core::edit::RegenHint::None);
         Ok(outcome)
     }
@@ -2002,7 +2010,8 @@ impl DocumentRuntime {
     }
 
     /// Records an edit-lane content edit that accepted geometry does not yet
-    /// reflect. `position_before` is the undo position the edit was applied at.
+    /// reflect and returns its floor. `position_before` is the undo position the
+    /// edit was applied at.
     ///
     /// A pure append (`dirty.from` at or past the previous end of the timeline)
     /// is not one: it adds records and moves nothing that existed, so no stored
@@ -2012,13 +2021,13 @@ impl DocumentRuntime {
         outcome: &CommandOutcome,
         position_before: u64,
         records_before: usize,
-    ) {
+    ) -> Option<usize> {
         let (onecad_core::edit::RegenHint::ToEnd, Some(dirty)) = (outcome.regen, outcome.dirty)
         else {
-            return;
+            return None;
         };
         if dirty.from >= records_before {
-            return;
+            return None;
         }
         self.unaccepted_edit = Some(match self.unaccepted_edit {
             Some(edit) => UnacceptedEdit {
@@ -2030,6 +2039,7 @@ impl DocumentRuntime {
                 undo_mark: position_before,
             },
         });
+        Some(dirty.from)
     }
 
     /// A revert that unwound past the first unaccepted edit restored the state
@@ -2069,6 +2079,9 @@ impl DocumentRuntime {
             session.history_redo = 0;
         }
         self.sync_regen_timeline(dirty_floor);
+        if dirty_floor.is_some_and(|floor| floor < self.regen.timeline.cursor()) {
+            self.owed_geometry.note_applied_change();
+        }
         self.note_anchor_lineage();
         // Mirror the authoritative document's SEEDED repair gates (SCHEMA §7.3)
         // into the regen copy — that copy is what `begin_regen` reads for its
@@ -2257,7 +2270,7 @@ impl DocumentRuntime {
         let revision = self.fencing.revision().0;
         let preview = matches!(request, RegenRequest::ToStep(_));
         let mut prepared = self.prepare_regen(request);
-        if prepared.is_none() && !preview && self.owed_geometry.replays_deferred_debt() {
+        if prepared.is_none() && !preview && self.owed_geometry.empty_plan_replays() {
             prepared = self.prepare_regen(RegenRequest::RevertToEnd { from: 0 });
         }
         self.owed_geometry
@@ -2279,7 +2292,14 @@ impl DocumentRuntime {
         let graph = DependencyGraph::new(); // linear timeline: order is authoritative.
                                             // Hand the checkpoint metadata to the planner (SCHEMA §7.7): a compatible
                                             // checkpoint at/below the dirty floor accelerates the base (incremental regen).
-        let checkpoint_metas = if self.regen.elements.has_quarantined() {
+                                            //
+                                            // A remembered input at step 1 is claimed with `editedFrom: 0`, which the
+                                            // executor drops from the replay that replaces an unrestorable checkpoint
+                                            // (SCHEMA §7.2 `checkpointFallbackReplay`): such a plan starts from 0.
+        let refusals = self.refusals_in_force();
+        let refused_at_start =
+            refusals.claim(&self.regen.timeline, usize::MAX, &BTreeSet::new()) == Some(0);
+        let checkpoint_metas = if refused_at_start || self.regen.elements.has_quarantined() {
             Vec::new()
         } else {
             self.checkpoints.list()
@@ -2351,9 +2371,7 @@ impl DocumentRuntime {
         // `edited_from` comes from the REQUEST and the outstanding edits, not the plan
         // (SCHEMA §7.2). A remembered refusal lowers it for this pass only.
         let edited_from = self.edit_claim(request);
-        let refused =
-            self.refusals_in_force()
-                .claim(&self.regen.timeline, target_step, &BTreeSet::new());
+        let refused = refusals.claim(&self.regen.timeline, target_step, &BTreeSet::new());
         let mut plan_req = plan
             .into_request(job, plan_rev, epoch, PolicyVersions::default(), artifacts)
             .with_edited_from(refused_inputs::lower_claim(edited_from, refused));
@@ -2739,6 +2757,7 @@ impl DocumentRuntime {
             isolation,
             edited_from,
             replay_scope,
+            target_step,
             ..
         } = driven;
         // WP-D1: an isolation pass excluded the halted record, so the worker
@@ -2782,6 +2801,9 @@ impl DocumentRuntime {
                     .collect();
                 self.carry_inflight_promotions(&mut scratch, &base_elements);
                 let (changed, removed) = self.commit_snapshot(scratch, snap, lod, &prior);
+                if replay_scope.to_end || target_step + 1 >= self.regen.timeline.cursor() {
+                    self.owed_geometry.note_head_published();
+                }
                 self.settle_edit_claim(snap, edited_from);
                 self.rearm_rebind_after_publish();
                 self.settle_anchor_lineage(snap, replay_scope);
@@ -2817,7 +2839,7 @@ impl DocumentRuntime {
                 // `value` IS the last evaluated number, and this regen just
                 // evaluated it.
                 self.sync_variable_values(&executed);
-                self.settle_refused_inputs(edited_from);
+                self.settle_refused_inputs(snap, edited_from);
                 // Label freshly-imported bodies from their STEP product names BEFORE
                 // the rows are adopted — `adopt_regen_bodies` is insert-only, so this
                 // is the one moment the name can reach `document.bodies`.
@@ -3379,7 +3401,8 @@ impl DocumentRuntime {
         let mut document = self.session.document().clone();
         document.bodies = self.saved_bodies();
         document.elements = self.elements_for_persistence();
-        document.repair = self.repair_for_persistence();
+        document.repair = self.regen.repair.clone();
+        self.stamp_refused_inputs(&mut document);
         document
     }
 
@@ -6693,7 +6716,6 @@ impl DocumentRuntime {
                 resolved_axis: None,
                 frozen_axis: None,
                 resolved_sidedness: None,
-                refused_after_edit: false,
             }),
             snapshot_id: snapshot,
             revision: self.projection().revision,

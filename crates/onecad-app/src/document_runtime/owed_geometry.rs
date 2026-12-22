@@ -37,6 +37,11 @@
 //!   the replay when something cancels it.
 //! * a job the scheduler cancelled before it began (ONECAD-547): the driver skips
 //!   it without calling `begin_regen`, so none of this state moves.
+//! * an ordinary edit or undo whose job was overtaken (cancelled, superseded or never
+//!   begun) by a request that plans nothing: nobody else will build it, so that
+//!   begin replays from 0 too. No worker was missing, so `behind` tracks it apart
+//!   from the debt: set by a change of an applied record, cleared by a publish that
+//!   covers the applied prefix.
 //! * the readiness-gated first build (`api::schedule_initial_regen`) resolves on
 //!   the same first Ready as the ready hook. Whichever takes the lock first
 //!   enqueues the from-0 replay; a replay queued by either makes the other stand
@@ -79,6 +84,9 @@ pub(super) struct OwedGeometry {
     /// Fencing revision of the begun job that absorbed the debt, until it
     /// finishes.
     carried_by: Option<u64>,
+    /// An applied record changed (an edit, an undo) and no publish has covered the
+    /// applied prefix since: the job that was to build it may have been overtaken.
+    behind: bool,
     /// Ready hooks delivered to this runtime (tests wait on it).
     #[cfg(test)]
     ready_hooks: usize,
@@ -142,6 +150,16 @@ impl OwedGeometry {
         }
     }
 
+    /// A mutation changed an applied record, so the head is behind the timeline.
+    pub(super) fn note_applied_change(&mut self) {
+        self.behind = true;
+    }
+
+    /// A publish covered the whole applied prefix of the current timeline.
+    pub(super) fn note_head_published(&mut self) {
+        self.behind = false;
+    }
+
     /// The restarted worker holds no head, so the whole head is owed again,
     /// whatever was owed or carried before.
     fn note_restart(&mut self) {
@@ -156,9 +174,15 @@ impl OwedGeometry {
     }
 
     /// Whether a begin whose own plan came out empty runs the from-0 replay
-    /// instead. A carrier still marked here was abandoned by the scheduler
+    /// instead: for a debt nobody else will pay, or for an accepted change whose own
+    /// job was overtaken. A debt that is not deferred stays with the ready hook.
+    pub(super) fn empty_plan_replays(&self) -> bool {
+        self.replays_deferred_debt() || (self.behind && !self.owed)
+    }
+
+    /// A carrier still marked here was abandoned by the scheduler
     /// (cancel grace): one job runs at a time.
-    pub(super) fn replays_deferred_debt(&self) -> bool {
+    fn replays_deferred_debt(&self) -> bool {
         (self.deferred && self.owed) || self.carried_by.is_some()
     }
 }

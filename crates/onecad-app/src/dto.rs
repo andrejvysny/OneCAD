@@ -3637,7 +3637,6 @@ mod tests {
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
-            refused_after_edit: false,
         };
         let dto = ResolveRefDto::from_resolution(
             RefResolution {
@@ -3691,7 +3690,6 @@ mod tests {
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
-            refused_after_edit: false,
         };
         let dto = needs_repair_item_dto("rec-1".into(), Some("body-7".into()), &item);
         let v = serde_json::to_value(&dto).unwrap();
@@ -3748,7 +3746,6 @@ mod tests {
             resolved_axis: Some(Vec3::new_unchecked(0.0, 0.0, -1.0)),
             frozen_axis: Some(Vec3::new_unchecked(0.0, 0.0, 1.0)),
             resolved_sidedness: Some(MateSidedness::Hole),
-            refused_after_edit: false,
         };
 
         let lean =

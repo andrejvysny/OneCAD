@@ -441,7 +441,8 @@ async fn table(root: &Path) {
     }
     if missing.is_empty() {
         published_output_proves_the_owner(&harness, body).await;
-        merged_owner_refuses(&harness, body).await;
+        a_join_does_not_blur_the_owner(&harness).await;
+        an_edited_body_depends_on_its_join(&harness).await;
         sketch_only_deletion_is_allowed(&harness).await;
     }
     harness.close().await;
@@ -474,20 +475,77 @@ fn boolean(target: BodyId, tool: BodyId) -> OperationRecord {
     OperationRecord::new(RecordId(Uuid::from_u128(0x325d00)), 0, "Join", op)
 }
 
-/// The index only knows the owner after the join, so an edge feature authored
-/// before it may have read either body.
-async fn merged_owner_refuses(harness: &Harness, body: BodyId) {
+async fn undo(harness: &Harness, steps: usize) {
+    for _ in 0..steps {
+        let undone = api::undo(&harness.state, harness.host.clone())
+            .await
+            .unwrap();
+        harness.terminal(&undone).await;
+    }
+}
+
+/// A fixture body whose union with `extra_body` is one solid.
+fn joinable_body() -> BodyId {
+    BodyId(Uuid::from_u128(0x307a02))
+}
+
+/// A join removes the tool's rows and never moves one to its target, so an edge
+/// indexed to the target was the target's before the join too.
+async fn a_join_does_not_blur_the_owner(harness: &Harness) {
+    let tool = joinable_body();
     let edge = independent_edge(harness).await;
     let edge = promote(harness, extra_body(), vec![edge]).await.remove(0);
-    let mut before = fillet(probe_id(), "Orphaned fillet", edge.clone(), 1.0);
+    let mut before = fillet(probe_id(), "On the target", edge, 1.0);
     before.suppressed = true;
-    let mut join = boolean(extra_body(), body);
-    join.suppressed = true;
     add(harness, before).await;
-    let independent = ids(&plan(harness, DeleteTarget::Body(body)).await);
-    assert!(!independent.contains(&probe_id().to_string()));
-    add(harness, join).await;
-    refuses(harness, DeleteTarget::Body(body), &edge).await;
+    for suppressed in [true, false] {
+        let mut join = boolean(extra_body(), tool);
+        join.suppressed = suppressed;
+        let join_id = join.record_id.to_string();
+        add(harness, join).await;
+        let outputs = records(harness).await.pop().unwrap().outputs;
+        assert_eq!(outputs.is_empty(), suppressed, "an active join publishes");
+        let listed = ids(&plan(harness, DeleteTarget::Body(tool)).await);
+        assert!(
+            listed.contains(&join_id),
+            "suppressed {suppressed}: the join"
+        );
+        assert!(
+            !listed.contains(&probe_id().to_string()),
+            "suppressed {suppressed}: the fillet never read the deleted body"
+        );
+        undo(harness, 1).await;
+    }
+    undo(harness, 1).await;
+}
+
+/// A feature built on a joined body loses that body's join with the tool. Its edge is
+/// consumed and unindexed; the body it published names the owner.
+async fn an_edited_body_depends_on_its_join(harness: &Harness) {
+    let tool = joinable_body();
+    add(harness, boolean(extra_body(), tool)).await;
+    let join = records(harness).await.pop().unwrap();
+    assert_eq!(join.outputs, vec![extra_body()], "the join is active");
+    let edge = ElementId::new("el_325_consumed");
+    let mut listed = Vec::new();
+    for typed in [false, true] {
+        let mut built = fillet(probe_id(), "Built", edge.clone(), 1.0);
+        if let (true, Operation::Known(KnownOperation::Fillet(params))) = (typed, &mut built.op) {
+            let reference = serde_json::json!({
+                "primary": {"bodyId": extra_body(), "elementId": edge, "kind": "edge"}
+            });
+            params.edges = vec![serde_json::from_value(reference).unwrap()];
+            built.inputs = built.op.derive_inputs();
+        }
+        built.suppressed = true;
+        built.outputs = vec![extra_body()];
+        add(harness, built).await;
+        let plan = plan(harness, DeleteTarget::Body(tool)).await;
+        listed.push(ids(&plan).contains(&probe_id().to_string()));
+        undo(harness, 1).await;
+    }
+    undo(harness, 1).await;
+    assert_eq!(listed, [true, true], "[bare, typed]");
 }
 
 /// No element belongs to a sketch, so an unowned one cannot block deleting it.

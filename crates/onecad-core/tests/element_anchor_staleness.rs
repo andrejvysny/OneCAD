@@ -5,6 +5,7 @@ use onecad_core::{
     document::{element_index::ElementEntry, refs::ElementKind, Document},
     ids::{BodyId, DocumentId, ElementId},
     io::document_io::{document_from_value, serialize_document},
+    regen::history_prefix_hash,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -61,33 +62,41 @@ fn an_explicit_false_is_the_canonical_omission() {
     assert_eq!(back, source(None));
 }
 
-/// Independent review of ONECAD-537/542: the marker on a repair item the edit veto refused is additive too.
+/// Independent review of ONECAD-537/542: the mark of an operation whose inputs an
+/// edit outdated is additive too, and no plan or history hash reads it.
 #[test]
-fn a_refused_repair_item_round_trips_and_is_omitted_otherwise() {
-    let with_item = |refused: Option<Value>| {
+fn a_refused_input_mark_round_trips_and_is_omitted_otherwise() {
+    let marked = |inputs: Option<Value>| {
         let mut value = source(None);
-        let mut item = json!({
-            "stepIndex": 1, "refId": "op.input0",
-            "ladderFailed": "descriptor", "reason": "ambiguous"
+        let mut record = json!({
+            "recordId": Uuid::from_u128(3), "recordSchemaVersion": 1, "stepIndex": 0,
+            "name": "Shell", "opType": "Shell",
+            "params": {"thickness": {"value": 2.0}, "openFaces": ["el_a"]},
+            "inputs": {"bodies": [], "sketches": [], "elements": ["el_a"]}, "outputs": [], "determinism": {}, "suppressed": false
         });
-        if let Some(refused) = refused {
-            item["refusedAfterEdit"] = refused;
+        if let Some(inputs) = inputs {
+            record["refusedInputs"] = inputs;
         }
-        value["rootDefinition"]["repair"] = json!([item]);
+        value["rootDefinition"]["timeline"] = json!({"records": [record], "cursor": 1});
         value
     };
-    for refused in [None, Some(json!(true))] {
-        let value = with_item(refused.clone());
-        let document = document_from_value(value.clone()).unwrap();
-        assert_eq!(
-            document.repair.items()[0].refused_after_edit,
-            refused.is_some()
-        );
+    let hash = |document: &Document| history_prefix_hash(document.timeline.records());
+    let plain = hash(&document_from_value(marked(None)).unwrap());
+    for inputs in [None, Some(json!([])), Some(json!([0, 2]))] {
+        let document = document_from_value(marked(inputs.clone())).unwrap();
+        assert_eq!(hash(&document), plain);
         let back: Value = serde_json::from_slice(&serialize_document(&document).unwrap()).unwrap();
-        assert_eq!(back, value);
+        let record = &back["rootDefinition"]["timeline"]["records"][0];
+        assert_eq!(record.get("refusedInputs"), inputs.as_ref());
+        let again = document_from_value(back.clone()).unwrap();
+        let bytes = serialize_document(&again).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), back);
     }
-    for bad in [Value::Null, json!("true"), json!(1)] {
-        assert!(document_from_value(with_item(Some(bad))).is_err());
+    for bad in [Value::Null, json!("0"), json!(0), json!([-1]), json!(["0"])] {
+        assert!(
+            document_from_value(marked(Some(bad.clone()))).is_err(),
+            "{bad}"
+        );
     }
 }
 

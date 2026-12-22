@@ -57,11 +57,14 @@ refusal reads as an unsupported field, not as a newer schema version. An ordinar
 upstream edit is enough to produce such a file, so a document edited in this build
 may not open in an older one.
 
-`refusedAfterEdit` on a repair item is additive in the same way. It records that an
-operation input was refused as ambiguous after an edit, on exactly the records the
-file holds, so the replay after a reopen refuses it again instead of binding a
-congruent face (`protocol/SCHEMA.md` §7.2). Only `true` is written, and only while
-that refusal stands. Older builds refuse such a file as an unsupported field.
+`refusedInputs` on a timeline record is additive too, with no schema bump. It lists
+the `inputs[]` slots whose stored anchor an edit may have outdated, on exactly the
+records the file holds (an empty array means the operation as a whole), so the
+replay after a reopen refuses a tie there instead of binding a congruent face
+(`protocol/SCHEMA.md` §7.2). It is written only while such an input stands, also for
+a rolled-back or suppressed operation. Null and every other type are refused. Older
+builds keep unknown record keys verbatim: they open the file and preserve the key,
+but do not honour it.
 
 Automatic reservation currently requires an actual, complete worker
 `NeedsRepair` answer and a closed consumer proof for the whole batch. The

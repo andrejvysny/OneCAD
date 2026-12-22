@@ -680,21 +680,35 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   then carries the lowest such floor as `editedFrom`, whatever queued it — a
   worker-restart replay and the undo of a DIFFERENT edit included. An undo that
   restores the accepted state drops that claim. `RegenToStep(k)` never carries it.
-  **Exception — an op input an edit already made ambiguous.** Op inputs
-  ARE re-resolved by every replay, and one that claims nothing would bind a refused
+  **Exception — an op input whose anchor an edit may have outdated.** Op inputs
+  ARE re-resolved by every replay, and one that claims nothing would bind such an
   input to the congruent twin now standing on its stale anchor. Rust therefore
-  remembers each step `h` that halted as `needsRepair` `ambiguous` under a claim
-  below it, keyed by the history prefix up to and including `h`. Any plan that would
-  reach `h` under that same prefix, `RevertToEnd` and `RegenToStep` included, carries
-  `editedFrom` ≤ `h − 1`. The plan halts at `h` again, so the lowered claim reaches
-  no other op; an isolation pass that excludes `h` does not inherit it. Undoing the
-  edit or re-picking the input lifts the refusal. A save marks the repair item
-  `refusedAfterEdit` (§9), so a reopen keeps it.
+  remembers, for a step `h` strictly above the edit:
+  - each input that halted `h` as `needsRepair` `ambiguous` under a claim below it;
+  - every input of `h` when `h` was rolled back or suppressed at the edit, because
+    the edit's own plan never resolved it. It is resolved under the claim when `h`
+    returns, and accepted if it binds.
+
+  The key is the operation, the unsuppressed records BELOW it and the reference
+  itself (identity and anchor). Any plan that would reach `h` with such an input,
+  `RevertToEnd` and `RegenToStep` included, carries `editedFrom` ≤ `h − 1`. If the
+  plan halts at `h` again, the lowered claim reaches no other op; an isolation pass
+  that excludes `h` does not inherit it, and claims only for the steps it runs.
+  Undoing the edit or re-picking the input lifts the refusal of that input. An edit
+  of another parameter of `h`, or a re-pick of another of its inputs, does not; a
+  re-picked input that is itself tied is then reported again until every refused
+  input of `h` is decided. An input that was bound, or picked with no edit
+  outstanding below it, on exactly this history is never remembered for it, so an
+  undo to an accepted history finds no refusal. A save writes the remembered inputs on their
+  record as `refusedInputs` (an array of `inputs[]` slots, empty for the operation
+  as a whole; document only, never on the wire), whether or not the operation is
+  shown, so a reopen keeps them. A claim of `0` is never combined with a checkpoint
+  base: the `checkpointFallbackReplay` re-plan would drop it.
   **Not covered.** An op input the edit's own plan did NOT refuse is replayed without a
-  veto: one bound through a checkpoint's partition or OCCT history, one refused by an
-  op that still publishes (a `PlaceComponent` mate), one whose own op is edited in
-  another parameter, and one saved before the edit's regen published. Its stale anchor
-  can still decide a tie there.
+  veto: one bound through a checkpoint's partition or OCCT history, and one refused by
+  an op that still publishes (a `PlaceComponent` mate). An input of a shown op in a
+  document saved after the edit but before the edit's regen published is not marked
+  either. Its stale anchor can still decide a tie there.
   Anchors of persisted ELEMENTS that predate an upstream edit are tracked separately,
   per element, and resolve with the §7.5 `ResolveRefs` `editContext`; that flag does
   not protect op inputs. Before resolverVersion 4 `from == 0` was treated as absent; the
@@ -6203,7 +6217,6 @@ STATE (see [§8](#8-error-taxonomy)).
   "resolvedAxis": [0, 0, -1],            // OPTIONAL — only with reason "mateAxisReversed"
   "frozenAxis": [0, 0, 1],               // OPTIONAL — only with reason "mateAxisReversed"
   "resolvedSidedness": "hole",           // OPTIONAL — only with reason "mateAxisReversed", when measured
-  "refusedAfterEdit": true,              // OPTIONAL — document only, never on the wire (§7.2)
   "candidates": [
     {
       "topoKey": "f:31",
@@ -6693,14 +6706,16 @@ and back Invariant 5 and checkpoint drift detection.
   (CTest `canonical_resolve_refs_edit_context`; real-worker Rust replay and the
   behaviour tests in
   `crates/onecad-app/tests/reference_lifecycle/edit_context.rs`).
-  An op input refused as `ambiguous` after an edit stays refused on later claim-free
-  replays: Rust lowers `editedFrom` for it (§7.2) and persists
-  `refusedAfterEdit` on the repair item (§9); neither changes a wire shape or the
-  worker. Cross-track review of the `editContext` change recorded 2026-12-22: a
-  schema-conformance review of the SCHEMA text, the Rust and C++ sides and the fixture
-  in both lanes (accept, minor findings) and an adversarial review (fix-required, two
-  major findings). The changes made in response, the op-input rule above included, were
-  made after both reviews and are not covered by them.
+  An op input refused as `ambiguous` after an edit, or hidden when the edit was made,
+  is resolved under the veto on later claim-free replays: Rust lowers `editedFrom`
+  for it and persists `refusedInputs` on its record (§7.2); neither changes a wire
+  shape or the worker. Cross-track review of the `editContext` change recorded
+  2026-12-22: a schema-conformance review of the SCHEMA text, the Rust and C++ sides
+  and the fixture in both lanes (accept, minor findings) and an adversarial review
+  (fix-required, two major findings). A second round of independent reviews covered
+  the changes made in response, a first form of the op-input rule included, and
+  returned fix-required. The op-input rule as written in §7.2 was made after that
+  round and is not covered by any of these reviews.
 
 - **2026-12-16 — §7.3 FeaturePattern instance displacement bound (ONECAD-538).**
   Additive refusal. A layout that displaces any instance more than `1e9` mm (or

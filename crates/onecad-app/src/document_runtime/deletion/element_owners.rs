@@ -3,6 +3,9 @@
 //! The persisted element index is the authority for which body an element belongs
 //! to; the id text says nothing. An owner that index cannot prove refuses the
 //! deletion instead of silently leaving a dependent feature behind.
+//!
+//! A later join does not blur an owner: it drops the consumed tool's rows and moves
+//! none of them to the target, so a row on the target was the target's all along.
 use super::*;
 
 impl DocumentRuntime {
@@ -14,9 +17,18 @@ impl DocumentRuntime {
         closure: &Closure,
     ) -> bool {
         let earlier = &self.session.document().timeline.records()[..index];
-        bare_elements(record)
+        let elements = bare_elements(record);
+        // A consumed element has left the index; what the edit published still says
+        // whose it was.
+        let modified = if elements.is_empty() || !names_modified_body(record) {
+            &[]
+        } else {
+            record.outputs.as_slice()
+        };
+        elements
             .into_iter()
             .filter_map(|id| self.indexed_owner(id))
+            .chain(modified.iter().copied())
             .any(|owner| {
                 closure.bodies.contains(&owner)
                     || self
@@ -37,15 +49,12 @@ impl DocumentRuntime {
         let Some(first) = first_body_effect(records, closure) else {
             return Ok(());
         };
-        for (index, record) in records.iter().enumerate().skip(first) {
+        for record in records.iter().skip(first) {
             if closure.records.contains(&record.record_id) || names_modified_body(record) {
                 continue;
             }
             for id in bare_elements(record) {
-                let proven = self
-                    .indexed_owner(id)
-                    .is_some_and(|owner| !merged_later(&records[index..], closure, owner));
-                if !proven {
+                if self.indexed_owner(id).is_none() {
                     return Err(ApiError::InvalidCommand(format!(
                         "Feature \"{}\" uses element {id}, but the document does not record \
                          which body owns it. Repair or delete that feature before deleting this \
@@ -112,14 +121,4 @@ fn names_modified_body(record: &OperationRecord) -> bool {
         )
     );
     in_place && !record.outputs.is_empty()
-}
-
-/// The index records the CURRENT owner. When a later Boolean in the closure fed
-/// another body into it, the element may have come from that other body.
-fn merged_later(later: &[OperationRecord], closure: &Closure, owner: BodyId) -> bool {
-    later.iter().any(|record| {
-        closure.records.contains(&record.record_id)
-            && matches!(&record.op, Operation::Known(KnownOperation::Boolean(p))
-                if p.target_body == owner)
-    })
 }

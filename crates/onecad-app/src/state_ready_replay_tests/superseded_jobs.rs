@@ -392,3 +392,80 @@ async fn shutdown_ends_the_waiter_of_a_running_job() {
     };
     shutdown_cancels_the_commit(binary, true).await;
 }
+
+/// The overtaken job was an ordinary edit and its successor plans nothing: the
+/// successor must still build the edited geometry, or its `noop` tells the edit's
+/// waiter that everything is up to date.
+async fn an_empty_plan_overtakes(binary: PathBuf, undo: bool) {
+    let (mut h, first) = seeded(binary).await;
+    let (second, _) = commit_feature(&h, SECOND, 20.).await;
+    assert_eq!(next_report(&mut h).await.outcome, "published");
+    let edit = |rt: &mut DocumentRuntime| {
+        let mut op = new_body_extrude(SketchId(Uuid::from_u128(0x5450_0000)));
+        let Operation::Known(KnownOperation::Extrude(params)) = &mut op else {
+            panic!("extrude");
+        };
+        params.distance = Scalar::new(9.);
+        let update = EditCommand::UpdateOperationParams { record: first, op };
+        rt.apply(update).unwrap()
+    };
+    let runtime = h.state.runtime.clone();
+    if undo {
+        let outcome = edit(runtime.lock().await.as_mut().unwrap());
+        sender(&h, outcome)();
+        assert_eq!(next_report(&mut h).await.outcome, "published");
+    }
+    drained_jobs(&mut h).await;
+    h.begun.store(0, Ordering::SeqCst);
+
+    let mut guard = runtime.lock().await;
+    let rt = guard.as_mut().unwrap();
+    if undo {
+        let request = rt.undo().unwrap().regen.unwrap();
+        h.state.scheduler.get().unwrap().request(request);
+    } else {
+        let outcome = edit(rt);
+        sender(&h, outcome)();
+    }
+    let revision = rt.revision().0;
+    let (_, cancel) = next_job(&mut h).await;
+    let removed = rt.apply(EditCommand::RemoveOperation { record: second });
+    sender(&h, removed.unwrap())();
+    cancel.cancelled().await;
+    drop(guard);
+
+    let (terminal, skipped) = await_terminal(&mut h, revision).await;
+    assert_eq!(terminal.outcome, "published", "{terminal:?}");
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(h.begun.load(Ordering::SeqCst), 1, "one replay");
+    assert_kept(&h, &[first], 1).await;
+    // Paid once: the next request that plans nothing has nothing to build.
+    let cursor = runtime
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .projection()
+        .features
+        .len();
+    let request = RegenRequest::ToEnd { from: cursor };
+    h.state.scheduler.get().unwrap().request(request);
+    assert_eq!(next_report(&mut h).await.outcome, "noop");
+    h.wm.retire();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_overtaken_by_an_empty_plan_is_still_built() {
+    let Some(binary) = real_worker() else {
+        return;
+    };
+    an_empty_plan_overtakes(binary, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_undo_overtaken_by_an_empty_plan_is_still_built() {
+    let Some(binary) = real_worker() else {
+        return;
+    };
+    an_empty_plan_overtakes(binary, true).await;
+}

@@ -119,6 +119,12 @@ pub struct OperationRecord {
     pub determinism: DeterminismSettings,
     /// Whether the op is suppressed (skipped during regen).
     pub suppressed: bool,
+    /// **Written at save only** (the open document keeps this in memory): the
+    /// `inputs[]` slots whose stored anchor an edit may have outdated on exactly the
+    /// records the file holds, so the next session resolves them under the SCHEMA
+    /// §7.2 edit claim. Empty means the operation as a whole. Not part of the
+    /// operation: no plan or history hash reads it.
+    pub refused_inputs: Option<Vec<usize>>,
     /// Unknown record-level keys, preserved verbatim.
     pub extra: Extra,
 }
@@ -143,6 +149,7 @@ impl OperationRecord {
             outputs: Vec::new(),
             determinism: DeterminismSettings::default(),
             suppressed: false,
+            refused_inputs: None,
             extra: Extra::new(),
         }
     }
@@ -178,6 +185,9 @@ impl OperationRecord {
         map.serialize_entry("outputs", outputs)?;
         map.serialize_entry("determinism", &self.determinism)?;
         map.serialize_entry("suppressed", &self.suppressed)?;
+        if let Some(inputs) = &self.refused_inputs {
+            map.serialize_entry("refusedInputs", inputs)?;
+        }
         for (k, v) in &self.extra {
             map.serialize_entry(k, v)?;
         }
@@ -214,6 +224,7 @@ impl<'de> Deserialize<'de> for OperationRecord {
         let outputs = take(&mut map, "outputs")?.unwrap_or_default();
         let determinism = take(&mut map, "determinism")?.unwrap_or_default();
         let suppressed = take(&mut map, "suppressed")?.unwrap_or(false);
+        let refused_inputs = take(&mut map, "refusedInputs")?;
 
         // Everything left is op-related (`opType`/`params`) plus record-level extra.
         let op_type = map
@@ -261,6 +272,7 @@ impl<'de> Deserialize<'de> for OperationRecord {
             outputs,
             determinism,
             suppressed,
+            refused_inputs,
             extra,
         })
     }

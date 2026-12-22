@@ -173,3 +173,103 @@ async fn a_restart_replay_carried_by_an_empty_plan_keeps_the_refusal() {
     assert_eq!(rt.repair_items().len(), 1);
     assert_eq!(*backend.plan_claims.lock().unwrap(), vec![Some(0)]);
 }
+
+/// A second remembered refusal lies inside the isolation pass: it must be claimed
+/// there too, and only as low as itself.
+#[tokio::test]
+async fn the_isolation_pass_claims_the_refusals_it_still_reaches() {
+    let (backend, mut rt) = refused_after_edit().await;
+    for (seed, from) in [(0x12, 2), (0x13, 3)] {
+        rt.apply(add_extrude(seed, 5.0)).unwrap();
+        published(&mut rt, RegenRequest::ToEnd { from }).await;
+    }
+    rt.refused_inputs = crate::document_runtime::refused_inputs::RefusedInputs::refusing(
+        &rt.regen.timeline,
+        &[1, 3],
+    );
+    for (request, isolated) in [
+        (RegenRequest::RevertToEnd { from: 0 }, Some(2)),
+        (RegenRequest::ToEnd { from: 3 }, Some(2)),
+    ] {
+        backend.plan_claims.lock().unwrap().clear();
+        let prepared = rt.begin_regen(request).unwrap();
+        let halted = prepared.drive(CancelToken::new()).await;
+        let isolation = rt
+            .begin_isolation_regen(&halted)
+            .expect("independent steps");
+        isolation.drive(CancelToken::new()).await;
+        assert_eq!(
+            *backend.plan_claims.lock().unwrap(),
+            vec![Some(0), isolated],
+            "{request:?}"
+        );
+    }
+}
+
+/// The executor drops `editedFrom: 0` from the replay that replaces a checkpoint it
+/// cannot restore, so a refusal at step 1 must not depend on a checkpoint.
+#[tokio::test]
+async fn a_refusal_at_step_one_never_starts_from_a_checkpoint() {
+    let (_, mut rt) = refused_after_edit().await;
+    rt.occt_fingerprint = String::new();
+    let below = &rt.regen.timeline.records()[..1];
+    let artifacts = CheckpointArtifacts {
+        step: 0,
+        artifacts: vec![],
+        element_map_partition: vec![],
+        signatures: sigs(0),
+        history_prefix_hash: onecad_core::regen::history_prefix_hash(below),
+    };
+    rt.checkpoints.save(0, artifacts);
+    let request = RegenRequest::RevertToEnd { from: 1 };
+    let refused = std::mem::take(&mut rt.refused_inputs);
+    rt.begin_regen(request).unwrap();
+    assert!(rt.last_regen_used_checkpoint, "control: it is selectable");
+    rt.refused_inputs = refused;
+    rt.begin_regen(request).unwrap();
+    assert!(!rt.last_regen_used_checkpoint);
+    published(&mut rt, request).await;
+    assert_eq!(last_step(&rt), Some(0));
+}
+
+/// A pick made while an edit still waits for its publish was made on geometry that
+/// edit replaces: it is refused, and that refusal is remembered.
+#[tokio::test]
+async fn a_pick_made_before_an_edit_is_published_is_not_an_accepted_one() {
+    use onecad_core::edit::{InputPath, InputRef};
+    let backend = Arc::new(FakeBackend {
+        modifies: [(1, body_id(BODY))].into(),
+        ..FakeBackend::default()
+    });
+    let mut rt = runtime_with(backend.clone());
+    rt.apply(add_extrude(BODY, 25.0)).unwrap();
+    published(&mut rt, RegenRequest::ToEnd { from: 0 }).await;
+    let id = promote_on(&mut rt, BODY, "f:1").await;
+    let params = serde_json::json!({
+        "openFaces": [id.as_str()], "faces": [face_ref(Some(&id), Some(1.0))],
+        "thickness": {"value": 2.0}, "targetBodyId": body_id(BODY),
+    });
+    let shell = KnownOperation::Shell(serde_json::from_value(params).unwrap());
+    let record = RecordId(Uuid::from_u128(TWIN));
+    rt.apply(EditCommand::AddOperation {
+        record: OperationRecord::new(record, 0, "Shell", Operation::Known(shell)),
+        at_cursor: true,
+    })
+    .unwrap();
+    published(&mut rt, RegenRequest::ToEnd { from: 1 }).await;
+    *backend.twin_step.lock().unwrap() = Some(1);
+    set_depth(&mut rt, 30.0);
+    rt.apply(EditCommand::EditOperationInput {
+        record,
+        path: InputPath::ShellOpenFaces { index: 0 },
+        reference: InputRef::Element(face_ref(Some(&id), Some(2.0))),
+    })
+    .unwrap();
+    for request in [
+        RegenRequest::ToEnd { from: 1 },
+        RegenRequest::RevertToEnd { from: 0 },
+    ] {
+        published(&mut rt, request).await;
+        assert_eq!(last_step(&rt), Some(0), "{request:?}");
+    }
+}

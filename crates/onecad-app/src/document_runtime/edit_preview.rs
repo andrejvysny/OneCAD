@@ -282,6 +282,7 @@ impl DocumentRuntime {
         lod: Lod,
     ) -> Result<EditPreviewPrep, ApiError> {
         let mut candidate = DocumentSession::new(self.session.document().clone());
+        let repicked = refused_inputs::repicked_inputs(std::slice::from_ref(&command));
         let outcome = candidate.apply(command)?;
         let doc = candidate.document();
         let edited_step = doc.timeline.index_of(record);
@@ -341,7 +342,9 @@ impl DocumentRuntime {
         let records = doc.timeline.records().to_vec();
         let graph = candidate.graph().clone();
         let edit_claim = self.edit_claim(request);
-        let refused = self.refusals_in_force();
+        let mut refused = self.refusals_in_force();
+        let outstanding = self.unaccepted_edit.map(|edit| edit.floor);
+        refused.accept_repicked(&mirror, &repicked, outstanding);
         let halted_claim = refused.claim(&mirror, plan.target_step, &BTreeSet::new());
         let job = self.next_job_id();
         let isolation_job = self.next_job_id();

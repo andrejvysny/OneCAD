@@ -339,13 +339,6 @@ pub struct RepairItem {
     /// [`RepairItem`] has no catch-all flatten, so an untyped key is dropped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_sidedness: Option<crate::document::record::MateSidedness>,
-    /// **Written by Rust at save, never by the worker.** The §10 edit veto refused
-    /// this input on the very records the file holds, so the replay that reopens
-    /// it must claim that edit again (SCHEMA §7.2 `editedFrom`): without the claim
-    /// the stale anchor would bind a congruent twin. Skipped when `false`, so every
-    /// other item stays byte-identical.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub refused_after_edit: bool,
 }
 
 /// `skip_serializing_if` predicate for a `false` flag (keeps the wire byte-stable).
@@ -449,13 +442,6 @@ impl RepairState {
             self.items.push(item);
         }
         self.sort();
-    }
-
-    /// Sets every item's [`refused_after_edit`](RepairItem::refused_after_edit).
-    pub fn mark_refused_after_edit(&mut self, refused: impl Fn(&RepairItem) -> bool) {
-        for item in &mut self.items {
-            item.refused_after_edit = refused(item);
-        }
     }
 
     /// Drops every seeded item for `step` (the repair flow closed the gate).
@@ -623,7 +609,6 @@ mod tests {
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
-            refused_after_edit: false,
         }
     }
 
