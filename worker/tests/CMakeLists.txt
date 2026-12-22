@@ -251,6 +251,11 @@ add_executable(test_tessellation_quality test_tessellation_quality.cpp)
 target_link_libraries(test_tessellation_quality PRIVATE worker_core)
 add_test(NAME tessellation_quality COMMAND test_tessellation_quality)
 
+# ONECAD-61: vertex normals follow the surface; poles, apexes and located faces included.
+add_executable(test_surface_normals test_surface_normals.cpp)
+target_link_libraries(test_surface_normals PRIVATE worker_core)
+add_test(NAME surface_normals COMMAND test_surface_normals)
+
 # ONECAD-391B: a point two faces share is one position in the mesh, whatever location
 # each face carries, so an f32-exact weld closes a closed solid.
 add_executable(test_shared_nodes test_shared_nodes.cpp)

@@ -226,6 +226,7 @@ add_library(worker_core STATIC
     src/session/BodyTopology.cpp
     src/tess/Mesh1.cpp
     src/tess/MeshHandle.cpp
+    src/tess/SurfaceNormals.cpp
     src/tess/Tessellate.cpp
     src/sketch/WireSketch.cpp
     src/sketch/RegionId.cpp

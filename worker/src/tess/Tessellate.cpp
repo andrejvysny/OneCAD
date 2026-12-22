@@ -33,6 +33,7 @@
 #include "tess/Mesh1.h"
 #include "tess/EdgeMetadata.h"
 #include "tess/SharedNodes.h"
+#include "tess/SurfaceNormals.h"
 
 namespace onecad::tess {
 
@@ -406,7 +407,6 @@ BodyMesh tessellate_body(const TopoDS_Shape& source, const std::string& body_id,
 
         const std::uint32_t base = static_cast<std::uint32_t>(mi.positions.size() / 3);
         const int nb_nodes = tri->NbNodes();
-        std::vector<gp_Vec> accum(static_cast<std::size_t>(nb_nodes), gp_Vec(0, 0, 0));
         std::vector<gp_Pnt> pts(static_cast<std::size_t>(nb_nodes));
         for (int i = 1; i <= nb_nodes; ++i) {
             gp_Pnt p = tri->Node(i).Transformed(trsf);
@@ -419,36 +419,25 @@ BodyMesh tessellate_body(const TopoDS_Shape& source, const std::string& body_id,
             Standard_Integer n1, n2, n3;
             tri->Triangle(t).Get(n1, n2, n3);
             if (reversed) std::swap(n2, n3);  // outward winding
-            const gp_Pnt& a = pts[static_cast<std::size_t>(n1 - 1)];
-            const gp_Pnt& b = pts[static_cast<std::size_t>(n2 - 1)];
-            const gp_Pnt& c = pts[static_cast<std::size_t>(n3 - 1)];
-            gp_Vec normal = gp_Vec(a, b).Crossed(gp_Vec(a, c));  // area-weighted
-            accum[static_cast<std::size_t>(n1 - 1)] += normal;
-            accum[static_cast<std::size_t>(n2 - 1)] += normal;
-            accum[static_cast<std::size_t>(n3 - 1)] += normal;
             mi.indices.push_back(base + static_cast<std::uint32_t>(n1 - 1));
             mi.indices.push_back(base + static_cast<std::uint32_t>(n2 - 1));
             mi.indices.push_back(base + static_cast<std::uint32_t>(n3 - 1));
             ++face_tris;
         }
 
+        const std::vector<gp_Vec> normals = vertex_normals(face, tri, pts);
         for (int i = 0; i < nb_nodes; ++i) {
             mi.positions.push_back(static_cast<float>(pts[static_cast<std::size_t>(i)].X()));
             mi.positions.push_back(static_cast<float>(pts[static_cast<std::size_t>(i)].Y()));
             mi.positions.push_back(static_cast<float>(pts[static_cast<std::size_t>(i)].Z()));
-            gp_Vec n = accum[static_cast<std::size_t>(i)];
-            if (n.Magnitude() > 1e-12) {
-                n.Normalize();
-            } else {
-                n = gp_Vec(0, 0, 1);  // degenerate fallback
-            }
+            const gp_Vec& n = normals[static_cast<std::size_t>(i)];
             mi.normals.push_back(static_cast<float>(n.X()));
             mi.normals.push_back(static_cast<float>(n.Y()));
             mi.normals.push_back(static_cast<float>(n.Z()));
         }
 
         // Vertices are NOT shared across faces (each face owns its node set), so
-        // normals are smoothed WITHIN a face and hard-split at every face boundary
+        // normals belong to one face's surface and hard-split at every face boundary
         // (crease-split — mesh_format.md). Correct flat shading for planar prisms.
         mi.face_ranges.emplace_back(first_tri, face_tris);
         tri_cursor += face_tris;
