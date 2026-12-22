@@ -95,14 +95,42 @@ const CASE_REGISTRY: [RegisteredCase; 9] = {
     use CaseKind as Kind;
     use CorpusClassification::{AntiGoal, Operation, Solver};
     [
-        registered("a_sketch_extrude_blind", Kind::SketchExtrudeBlind, Operation),
-        registered("b_extrude_throughall_symmetric_twodir", Kind::ExtrudeEndConditions, Operation),
-        registered("c_boolean_cut_fuse_bodyid", Kind::BooleanBodyIdentity, Operation),
-        registered("d_fillet_selected_edge", Kind::FilletSelectedEdge, Operation),
-        registered("e_naming_break_fillet_upstream_edit", Kind::NamingAfterEdit, AntiGoal),
+        registered(
+            "a_sketch_extrude_blind",
+            Kind::SketchExtrudeBlind,
+            Operation,
+        ),
+        registered(
+            "b_extrude_throughall_symmetric_twodir",
+            Kind::ExtrudeEndConditions,
+            Operation,
+        ),
+        registered(
+            "c_boolean_cut_fuse_bodyid",
+            Kind::BooleanBodyIdentity,
+            Operation,
+        ),
+        registered(
+            "d_fillet_selected_edge",
+            Kind::FilletSelectedEdge,
+            Operation,
+        ),
+        registered(
+            "e_naming_break_fillet_upstream_edit",
+            Kind::NamingAfterEdit,
+            AntiGoal,
+        ),
         registered("f_symmetric_ambiguity", Kind::SymmetricAmbiguity, AntiGoal),
-        registered("g_sketch_solver_drag_constraints", Kind::SketchSolver, Solver),
-        registered("h_rollback_dirty_timeline", Kind::RollbackTimeline, Operation),
+        registered(
+            "g_sketch_solver_drag_constraints",
+            Kind::SketchSolver,
+            Solver,
+        ),
+        registered(
+            "h_rollback_dirty_timeline",
+            Kind::RollbackTimeline,
+            Operation,
+        ),
         registered("i_multiregion_loop_detection", Kind::MultiRegion, Solver),
     ]
 };
@@ -132,16 +160,28 @@ fn registry_problems(
         let id = case.id;
         let files = disk.iter().filter(|on_disk| **on_disk == id).count();
         if files != 1 {
-            problems.push(format!("{id}: registered, but {files} corpus files carry it"));
+            problems.push(format!(
+                "{id}: registered, but {files} corpus files carry it"
+            ));
         }
         if registry.iter().filter(|other| other.id == id).count() != 1 {
             problems.push(format!("{id}: registered more than once"));
         }
-        if registry.iter().filter(|other| other.kind == case.kind).count() != 1 {
-            problems.push(format!("{id}: shares runner {:?} with another case", case.kind));
+        if registry
+            .iter()
+            .filter(|other| other.kind == case.kind)
+            .count()
+            != 1
+        {
+            problems.push(format!(
+                "{id}: shares runner {:?} with another case",
+                case.kind
+            ));
         }
         let Some(stated) = manifest.get(id) else {
-            problems.push(format!("{id}: the coverage manifest classifies no such case"));
+            problems.push(format!(
+                "{id}: the coverage manifest classifies no such case"
+            ));
             continue;
         };
         match serde_json::from_value::<CorpusClassification>(json!(stated)) {
@@ -158,7 +198,9 @@ fn registry_problems(
         problems.push(format!("{id}: a corpus file with no registered runner"));
     }
     for id in manifest.keys().filter(|id| !known(id)) {
-        problems.push(format!("{id}: classified by the manifest, but no runner is registered"));
+        problems.push(format!(
+            "{id}: classified by the manifest, but no runner is registered"
+        ));
     }
     problems
 }
@@ -323,16 +365,43 @@ enum CountClaim {
     AtLeastOne(String),
 }
 
+/// Every field of a region block is either asserted or listed in
+/// `UNASSERTED_REGION_FIELDS`; anything else fails to parse.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RegionClaim {
     regions: CountClaim,
     holes: Option<u64>,
+    /// `countWires` of the face carrying the hole: its outer loop plus its holes.
+    wires_in_face: Option<u64>,
+    #[serde(rename = "outerLoopArea_gt")]
+    outer_loop_area_gt: Option<f64>,
     new_stack: Option<Box<RegionClaim>>,
 }
 
+/// Region-block fields that are not oracle values: citations, prose, and
+/// `areaApprox`, which the case records for orientation only (`notes`).
+const UNASSERTED_REGION_FIELDS: [&str; 4] = ["provenance", "note", "reason", "areaApprox"];
+
+fn without_unasserted_region_fields(mut value: Value) -> Value {
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|key, _| !UNASSERTED_REGION_FIELDS.contains(&key.as_str()));
+        for child in fields.values_mut() {
+            *child = without_unasserted_region_fields(child.take());
+        }
+    }
+    value
+}
+
+impl RegionClaim {
+    fn read(value: &Value) -> Result<Self, String> {
+        serde_json::from_value(without_unasserted_region_fields(value.clone()))
+            .map_err(|e| format!("region claim schema: {e}"))
+    }
+}
+
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RegionsExpected {
     rectangle: RegionClaim,
     square_with_hole: RegionClaim,

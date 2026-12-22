@@ -28,8 +28,7 @@ async fn a_hole_on_the_inner_cell_fails_without_a_count_change() {
     let case = frozen_case(LOOP_CASE);
     let detected = detect(&wm, &case, "regions_square_hole").await;
     wm.shutdown().await;
-    let claim: RegionClaim =
-        serde_json::from_value(case.expected["squareWithHole"].clone()).expect("claim");
+    let claim = RegionClaim::read(&case.expected["squareWithHole"]).expect("claim");
     let judge = |regions: &[SketchRegionDto]| {
         check_region_claim("regions_square_hole", &claim, regions, "control")
     };
@@ -42,8 +41,9 @@ async fn a_hole_on_the_inner_cell_fails_without_a_count_change() {
         .expect("one hole");
     let hole = std::mem::take(&mut moved[owner].holes);
     moved[1 - owner].holes = hole;
-    let verdict = judge(&moved);
-    assert!(verdict.is_err(), "hole moved to the inner cell: {verdict:?}\n{moved:?}");
+    let error = judge(&moved).expect_err("a hole on the inner cell must fail");
+    assert!(error.contains(&moved[owner].region_id), "{error}");
+    assert!(error.contains("must own 1 hole(s), it has 0"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -53,7 +53,10 @@ async fn a_shrunk_ellipse_or_a_false_loop_claim_fails_without_a_count_change() {
     };
     let controls: [(&str, &str, Falsify); 3] = [
         ("shrunk ellipse", "area", |case| {
-            let op = case.op_script.iter_mut().find(|op| op.op_id == "regions_ellipse");
+            let op = case
+                .op_script
+                .iter_mut()
+                .find(|op| op.op_id == "regions_ellipse");
             let entity = &mut op.expect("ellipse").sketch.as_mut().expect("sketch")["entities"][0];
             entity["majorR"] = json!(3.0);
             entity["minorR"] = json!(1.5);

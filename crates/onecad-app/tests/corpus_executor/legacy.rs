@@ -2,6 +2,11 @@
 // Case runners
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The id of a case's entity label (`"e1"`) inside the sketch named `sketch`.
+fn corpus_entity_id(sketch: &str, entity: &str) -> EntityId {
+    EntityId(stable_uuid(&format!("{sketch}:{entity}")))
+}
+
 /// A core [`Sketch`] from a case's machine-readable entity list.
 ///
 /// The corpus states geometry the way the C++ oracle drew it — a Line by its two
@@ -44,10 +49,10 @@ fn sketch_from_corpus(label: &str, entities: &[Value]) -> Result<Sketch, String>
     };
 
     for entity in entities {
-        let id = EntityId(stable_uuid(&format!(
-            "{label}:{}",
-            entity.get("id").and_then(Value::as_str).unwrap_or("?")
-        )));
+        let id = corpus_entity_id(
+            label,
+            entity.get("id").and_then(Value::as_str).unwrap_or("?"),
+        );
         match entity.get("type").and_then(Value::as_str) {
             Some("Line") => {
                 let start = fresh(&mut sketch, vec2(entity, "p0")?)?;
@@ -326,79 +331,4 @@ async fn run_extrude_end_conditions(
         check_volume_claim(claim, volume_of(wm, body).await?, &what)?;
     }
     Ok(epoch)
-}
-
-/// `i_multiregion_loop_detection` — the loop-detector oracle, run through the
-/// solver lane's `SketchRegions` (the same verb the extrude profile pick uses).
-async fn run_loop_detection(wm: &WorkerManager, case: &CorpusCase) -> Result<(), String> {
-    let expected: RegionsExpected = serde_json::from_value(case.expected.clone())
-        .map_err(|e| format!("{} expected schema: {e}", case.id))?;
-    for op in &case.op_script {
-        let recorded = match op.op_id.as_str() {
-            "regions_rect" => &expected.rectangle,
-            "regions_square_hole" => &expected.square_with_hole,
-            "regions_arc_chord" => &expected.arc_and_chord,
-            "regions_ellipse" => &expected.ellipse,
-            _ => return Err(format!("no typed expected block for {}", op.op_id)),
-        };
-        let what = format!("{} / {}", case.id, op.op_id);
-        let entities = op
-            .sketch
-            .as_ref()
-            .and_then(|s| s.get("entities"))
-            .and_then(Value::as_array)
-            .ok_or_else(|| format!("{what}: no machine-readable entities"))?;
-
-        let sketch = sketch_from_corpus(&op.op_id, entities).map_err(|e| format!("{what}: {e}"))?;
-        wm.sketch_upsert(&sketch)
-            .await
-            .map_err(|e| format!("{what}: SketchUpsert failed: {e}"))?;
-        let detected = wm
-            .sketch_regions(&sketch.id.to_string())
-            .await
-            .map_err(|e| format!("{what}: SketchRegions failed: {e}"))?;
-
-        check_region_claim(&op.op_id, recorded, &detected.regions, &what)?;
-    }
-    Ok(())
-}
-
-fn check_region_claim(
-    _op_id: &str,
-    recorded: &RegionClaim,
-    detected: &[SketchRegionDto],
-    what: &str,
-) -> Result<(), String> {
-    let claim = recorded.new_stack.as_deref().unwrap_or(recorded);
-    // `regions` is either an exact count or the ">=1" the C++ test asserts.
-    match &claim.regions {
-        CountClaim::Exact(want) => {
-            if detected.len() as u64 != *want {
-                return Err(format!(
-                    "{what}: expected {want} region(s), detected {}",
-                    detected.len()
-                ));
-            }
-        }
-        CountClaim::AtLeastOne(token) if token == ">=1" => {
-            if detected.is_empty() {
-                return Err(format!(
-                    "{what}: expected at least one region, detected none"
-                ));
-            }
-        }
-        CountClaim::AtLeastOne(token) => {
-            return Err(format!("{what}: unreadable regions claim {token}"));
-        }
-    }
-
-    if let Some(holes) = claim.holes {
-        let detected_holes: usize = detected.iter().map(|r| r.holes.len()).sum();
-        if detected_holes as u64 != holes {
-            return Err(format!(
-                "{what}: expected {holes} hole(s), detected {detected_holes}"
-            ));
-        }
-    }
-    Ok(())
 }

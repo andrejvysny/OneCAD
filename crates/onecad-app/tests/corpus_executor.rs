@@ -68,6 +68,7 @@ include!("corpus_executor/model.rs");
 include!("corpus_executor/plan.rs");
 include!("corpus_executor/geometry.rs");
 include!("corpus_executor/legacy.rs");
+include!("corpus_executor/regions.rs");
 include!("corpus_executor/boolean_fillet.rs");
 include!("corpus_executor/solver.rs");
 include!("corpus_executor/entry.rs");

@@ -14,7 +14,10 @@ fn set(manifest: &mut BTreeMap<String, String>, id: &str, value: &str) {
 fn a_manifest_classification_mutation_fails_the_structure_check() {
     let cases = all_frozen_cases();
     let frozen = manifest_classifications();
-    assert_eq!(structure_problems(&cases, &frozen, &CASE_REGISTRY), Vec::<String>::new());
+    assert_eq!(
+        structure_problems(&cases, &frozen, &CASE_REGISTRY),
+        Vec::<String>::new()
+    );
 
     // (what changed, the case the problem must name, the mutation)
     let mutations: [(&str, &str, ManifestMutation); 6] = [
@@ -46,7 +49,11 @@ fn a_manifest_classification_mutation_fails_the_structure_check() {
             wrong.push(format!("{name}: {problems:?}"));
         }
     }
-    assert!(wrong.is_empty(), "accepted mutations:\n{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "accepted mutations:\n{}",
+        wrong.join("\n")
+    );
 }
 
 #[test]
