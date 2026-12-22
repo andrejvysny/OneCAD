@@ -419,6 +419,7 @@ pub(crate) fn viewport(
     let blocked = app.composing
         || app.doc.documents.confirm.is_some()
         || crate::constraint_authoring::editor_open(ui.ctx())
+        || crate::input::component_dialog_open(app)
         || crate::input::ui_owns_keyboard(&app.ui, app.doc.sketch_entry.open, ui.ctx());
     let Some(position) = pointer::canvas_position(ui, rect, blocked) else {
         return;

@@ -5,6 +5,9 @@ use crate::ui_state::UiState;
 pub(super) enum Owner {
     SketchEntry,
     Document,
+    Wizard,
+    Review,
+    Detach,
     Customize,
     Popup,
     Layers,
@@ -14,9 +17,15 @@ pub(super) enum Owner {
     Palette,
 }
 
-pub(super) fn owner(ui: &UiState, entry_open: bool, document: bool, popup: bool) -> Option<Owner> {
-    if document {
-        Some(Owner::Document)
+/// `modal` is the dialog or editor over the document, if one is open; it outranks the rest.
+pub(super) fn owner(
+    ui: &UiState,
+    entry_open: bool,
+    modal: Option<Owner>,
+    popup: bool,
+) -> Option<Owner> {
+    if modal.is_some() {
+        modal
     } else if entry_open {
         Some(Owner::SketchEntry)
     } else if popup {
@@ -45,12 +54,12 @@ pub(super) fn owner(ui: &UiState, entry_open: bool, document: bool, popup: bool)
 pub(super) fn navigation_blocked(
     ui: &UiState,
     entry_open: bool,
-    document: bool,
+    modal: Option<Owner>,
     popup: bool,
 ) -> bool {
-    document
+    modal.is_some()
         || popup
-        || owner(ui, entry_open, false, false).is_some_and(|owner| owner != Owner::SketchEntry)
+        || owner(ui, entry_open, None, false).is_some_and(|owner| owner != Owner::SketchEntry)
 }
 
 pub(super) fn dismiss(
@@ -60,6 +69,22 @@ pub(super) fn dismiss(
     raw: &mut egui::RawInput,
     text: bool,
 ) {
+    if matches!(owner, Owner::Wizard | Owner::Review | Owner::Detach) {
+        // The dialog closes itself, and only while it is the top one. A held Escape
+        // must not go on to close the dialog beneath.
+        raw.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                }
+            )
+        });
+        return;
+    }
     if !raw.focused || text || matches!(owner, Owner::Document | Owner::Popup) {
         return;
     }
@@ -96,7 +121,9 @@ pub(super) fn dismiss(
         Owner::Constraints => ui.constraints_open = false,
         Owner::Placement => ui.editor_facade.placing = None,
         Owner::Palette => ui.tool_palette = None,
-        Owner::Document | Owner::Popup => unreachable!(),
+        Owner::Document | Owner::Popup | Owner::Wizard | Owner::Review | Owner::Detach => {
+            unreachable!()
+        }
     }
     // A dismissed owner must not expose another command to the rest of this frame.
     raw.events
@@ -124,8 +151,8 @@ mod tests {
     fn native_extensions_palette_owns_and_consumes_its_escape() {
         let mut state = UiState::default();
         state.extensions.native.open_palette();
-        assert_eq!(owner(&state, false, false, false), Some(Owner::Extensions));
-        assert!(navigation_blocked(&state, false, false, false));
+        assert_eq!(owner(&state, false, None, false), Some(Owner::Extensions));
+        assert!(navigation_blocked(&state, false, None, false));
         let mut raw = egui::RawInput {
             focused: true,
             ..Default::default()
@@ -146,6 +173,6 @@ mod tests {
         );
         assert!(!state.extensions.native.palette_open);
         assert!(raw.events.is_empty());
-        assert_eq!(owner(&state, false, false, false), None);
+        assert_eq!(owner(&state, false, None, false), None);
     }
 }

@@ -236,6 +236,7 @@ pub(crate) fn route_raw(app: &mut App, ctx: &egui::Context, raw: &egui::RawInput
             .events
             .iter()
             .any(|event| matches!(event, egui::Event::PointerGone))
+        || crate::input::component_dialog_open(app)
         || crate::input::ui_owns_keyboard(&app.ui, app.doc.sketch_entry.open, ctx)
     {
         app.cancel_sketch_gesture();

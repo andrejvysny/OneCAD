@@ -98,6 +98,14 @@ pub(crate) fn blocks(app: &App) -> bool {
     app.doc.wizard.is_some()
 }
 
+/// The modal is on screen: not while a pick has the viewport, nor for a save that
+/// outlived its document.
+pub(crate) fn modal_open(app: &App) -> bool {
+    let scope = crate::component_instances::scope(app);
+    let wizard = app.doc.wizard.as_ref();
+    wizard.is_some_and(|w| w.phase != Phase::Picking && scope.as_ref() == Some(&w.scope))
+}
+
 pub(crate) fn picking(app: &App) -> bool {
     app.doc
         .wizard

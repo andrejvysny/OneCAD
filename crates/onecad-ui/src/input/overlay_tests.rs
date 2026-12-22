@@ -4,12 +4,17 @@ use crate::ui_state::UiState;
 #[test]
 fn support_chooser_keeps_navigation_but_not_document_or_popup_input() {
     let mut ui = UiState::default();
-    assert_eq!(owner(&ui, true, false, false), Some(Owner::SketchEntry));
-    assert!(!overlay::navigation_blocked(&ui, true, false, false));
-    assert!(overlay::navigation_blocked(&ui, true, true, false));
-    assert!(overlay::navigation_blocked(&ui, true, false, true));
+    assert_eq!(owner(&ui, true, None, false), Some(Owner::SketchEntry));
+    assert!(!overlay::navigation_blocked(&ui, true, None, false));
+    assert!(overlay::navigation_blocked(
+        &ui,
+        true,
+        Some(Owner::Document),
+        false
+    ));
+    assert!(overlay::navigation_blocked(&ui, true, None, true));
     ui.constraints_open = true;
-    assert!(overlay::navigation_blocked(&ui, false, false, false));
+    assert!(overlay::navigation_blocked(&ui, false, None, false));
 }
 
 fn escape() -> egui::Event {
@@ -34,7 +39,7 @@ fn one_escape_dismisses_only_highest_owner_before_retained_input_replay() {
         ..Default::default()
     };
     route_events(&mut state, 7, &mut raw, |raw| {
-        assert_eq!(owner(&ui, false, false, false), Some(Owner::Customize));
+        assert_eq!(owner(&ui, false, None, false), Some(Owner::Customize));
         dismiss(
             &mut ui,
             &mut Default::default(),
@@ -77,11 +82,14 @@ fn modal_ownership_blocks_native_model_actions_but_keeps_text_history() {
     }
     let mut ui = UiState::default();
     ui.shell_facade.customize_open = true;
-    assert_eq!(owner(&ui, false, true, true), Some(Owner::Document));
-    assert_eq!(owner(&ui, false, false, true), Some(Owner::Popup));
+    assert_eq!(
+        owner(&ui, false, Some(Owner::Document), true),
+        Some(Owner::Document)
+    );
+    assert_eq!(owner(&ui, false, None, true), Some(Owner::Popup));
     ui.shell_facade.customize_open = false;
     ui.shell_facade.layers_open = true;
-    assert_eq!(owner(&ui, false, false, true), Some(Owner::Popup));
+    assert_eq!(owner(&ui, false, None, true), Some(Owner::Popup));
 }
 
 #[test]
@@ -163,4 +171,26 @@ fn dismissed_overlay_blocks_retained_pass_but_not_later_direct_ui_frames() {
         assert!(!state.overlay_blocks(ui.ctx().cumulative_pass_nr()));
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn component_dialogs_outrank_chrome_and_leave_their_escape_to_the_dialog() {
+    let mut ui = UiState::default();
+    ui.shell_facade.layers_open = true;
+    for dialog in [Owner::Wizard, Owner::Review, Owner::Detach] {
+        assert_eq!(owner(&ui, false, Some(dialog), true), Some(dialog));
+        assert!(overlay::navigation_blocked(&ui, false, Some(dialog), false));
+        let mut raw = egui::RawInput {
+            events: vec![escape()],
+            ..Default::default()
+        };
+        dismiss(&mut ui, &mut Default::default(), dialog, &mut raw, false);
+        assert_eq!(raw.events, [escape()]);
+        assert!(ui.shell_facade.layers_open);
+        if let egui::Event::Key { repeat, .. } = &mut raw.events[0] {
+            *repeat = true;
+        }
+        dismiss(&mut ui, &mut Default::default(), dialog, &mut raw, false);
+        assert!(raw.events.is_empty());
+    }
 }

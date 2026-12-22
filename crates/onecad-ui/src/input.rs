@@ -7,11 +7,38 @@ mod tool_keys;
 
 pub(crate) fn overlay_owns_keyboard(app: &App, ctx: &egui::Context) -> bool {
     app.input_routing.overlay_blocks(ctx.cumulative_pass_nr())
-        || app.doc.documents.confirm.is_some()
+        || modal(app, ctx).is_some()
+        || ui_owns_keyboard(&app.ui, app.doc.sketch_entry.open, ctx)
+}
+
+/// The dialog or editor over the document that owns raw keys and menu actions alike.
+fn modal(app: &App, ctx: &egui::Context) -> Option<overlay::Owner> {
+    let document = app.doc.documents.confirm.is_some()
         || app.doc.items.blocks()
         || crate::constraint_authoring::editor_open(ctx)
-        || crate::sketch_numeric::editor_open(ctx)
-        || ui_owns_keyboard(&app.ui, app.doc.sketch_entry.open, ctx)
+        || crate::sketch_numeric::editor_open(ctx);
+    if document {
+        Some(overlay::Owner::Document)
+    } else {
+        component_dialog(app)
+    }
+}
+
+/// The top component dialog, in the reverse of the order `App::ui` draws them.
+fn component_dialog(app: &App) -> Option<overlay::Owner> {
+    if app.doc.instances.confirm_detach.is_some() {
+        Some(overlay::Owner::Detach)
+    } else if app.doc.instances.review.is_some() {
+        Some(overlay::Owner::Review)
+    } else if crate::component_wizard::modal_open(app) {
+        Some(overlay::Owner::Wizard)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn component_dialog_open(app: &App) -> bool {
+    component_dialog(app).is_some()
 }
 
 pub(crate) fn ui_owns_keyboard(
@@ -19,18 +46,14 @@ pub(crate) fn ui_owns_keyboard(
     entry_open: bool,
     ctx: &egui::Context,
 ) -> bool {
-    overlay::owner(ui, entry_open, false, egui::Popup::is_any_open(ctx)).is_some()
+    overlay::owner(ui, entry_open, None, egui::Popup::is_any_open(ctx)).is_some()
 }
 
 pub(crate) fn navigation_blocked(app: &App, ctx: &egui::Context) -> bool {
-    let document = app.doc.documents.confirm.is_some()
-        || app.doc.items.blocks()
-        || crate::constraint_authoring::editor_open(ctx)
-        || crate::sketch_numeric::editor_open(ctx);
     overlay::navigation_blocked(
         &app.ui,
         app.doc.sketch_entry.open,
-        document,
+        modal(app, ctx),
         egui::Popup::is_any_open(ctx),
     )
 }
@@ -89,11 +112,8 @@ fn history_shortcut(event: &egui::Event, text: bool, focused: bool) -> Option<Co
 pub fn route(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
     let mut state = std::mem::take(&mut app.input_routing);
     let pass = ctx.cumulative_pass_nr();
-    let owned = app.doc.documents.confirm.is_some()
-        || app.doc.items.blocks()
-        || crate::constraint_authoring::editor_open(ctx)
-        || crate::sketch_numeric::editor_open(ctx)
-        || ui_owns_keyboard(&app.ui, app.doc.sketch_entry.open, ctx);
+    let owned =
+        modal(app, ctx).is_some() || ui_owns_keyboard(&app.ui, app.doc.sketch_entry.open, ctx);
     state.overlay_blocked = owned || state.overlay_blocks(pass);
     route_events(&mut state, pass, raw, |raw| route_fresh(app, ctx, raw));
     app.input_routing = state;
@@ -170,17 +190,14 @@ fn route_fresh(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
         }
     };
     fence_previous_frame(app, ctx);
-    let blocked = app.doc.documents.confirm.is_some()
-        || app.doc.items.blocks()
-        || crate::constraint_authoring::editor_open(ctx)
-        || crate::sketch_numeric::editor_open(ctx);
+    let modal = modal(app, ctx);
     let popup = egui::Popup::is_any_open(ctx);
-    let owner = overlay::owner(&app.ui, app.doc.sketch_entry.open, blocked, popup);
+    let owner = overlay::owner(&app.ui, app.doc.sketch_entry.open, modal, popup);
     // The in-app File menu is itself a popup: enable its rows as if it were closed.
     let menu_owner = if cfg!(feature = "desktop") {
         owner
     } else {
-        overlay::owner(&app.ui, app.doc.sketch_entry.open, blocked, false)
+        overlay::owner(&app.ui, app.doc.sketch_entry.open, modal, false)
     };
     if let Some(menu) = &app.menu {
         let text = text_owns_keyboard(ctx);

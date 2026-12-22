@@ -198,10 +198,12 @@ fn viewport_gpu_configuration() -> egui_wgpu::WgpuConfiguration {
 
 #[cfg(all(test, feature = "desktop"))]
 mod app_logic_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod assembly_report_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
+mod component_dialog_tests;
+#[cfg(all(test, feature = "desktop"))]
 mod document_display_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod headless_app_tests;
 mod sketch_candidates;
