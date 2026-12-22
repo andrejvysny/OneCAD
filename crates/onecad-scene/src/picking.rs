@@ -19,6 +19,8 @@ pub enum PickPolicy {
     FacesAndEdges,
     /// Faces neither receive hits nor hide edges.
     EdgesOnly,
+    /// The face exactly under the pointer; edges neither attract nor receive hits.
+    FacesOnly,
 }
 
 /// Snapshot-scoped topology identity and anchor; never a persistent triangle ID.
@@ -185,7 +187,7 @@ fn pick_impl<'a>(
     }
     let ray = view.ray(query.logical)?;
     let mut face: Option<PickHit<'a>> = None;
-    if query.policy == PickPolicy::FacesAndEdges {
+    if query.policy != PickPolicy::EdgesOnly {
         for body in scene.bodies() {
             if !body.visible() || query.skip.is_some_and(|skip| skip(body.body_id())) {
                 continue;
@@ -193,6 +195,9 @@ fn pick_impl<'a>(
             let mesh = body.mesh()?;
             pick_body_faces(body, &mesh, view, ray, query.indexed, &mut face);
         }
+    }
+    if query.policy == PickPolicy::FacesOnly {
+        return Ok(face);
     }
     let mut edge: Option<PickHit<'a>> = None;
     for body in scene.bodies() {

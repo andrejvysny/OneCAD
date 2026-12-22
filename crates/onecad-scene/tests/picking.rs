@@ -56,6 +56,27 @@ fn wireframe_edges_remain_pickable_in_front_of_and_behind_faces() {
 }
 
 #[test]
+fn faces_only_sees_through_edges_to_the_face_beneath() {
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        let v = view(projection, 1.0);
+        let edge = [vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0]]];
+        let covered = scene(&FACE, &[[0, 1, 2]], &edge);
+        let bare = scene(&[], &[], &edge);
+        for picker in [pick_with_policy, pick_brute_force_with_policy] {
+            let hit = picker(&covered, &v, v.identity(), CENTER, PickPolicy::FacesOnly)
+                .unwrap()
+                .unwrap();
+            assert_eq!((hit.kind, hit.topology_id), (PickKind::Face, "f:1"));
+            assert!(
+                picker(&bare, &v, v.identity(), CENTER, PickPolicy::FacesOnly)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
 fn ray_triangle_resolves_snapshot_scoped_face_identity() {
     let s = scene(&FACE, &[[0, 1, 2]], &[]);
     let v = view(Projection::Perspective, 1.0);

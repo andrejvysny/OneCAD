@@ -40,7 +40,11 @@ fn indexed_and_brute_force_match_across_bvh_splits_clips_roll_and_dpi() {
                         ((i * 137) % 800) as f64 + 0.3,
                         ((i * 179) % 600) as f64 + 0.7,
                     );
-                    for policy in [PickPolicy::FacesAndEdges, PickPolicy::EdgesOnly] {
+                    for policy in [
+                        PickPolicy::FacesAndEdges,
+                        PickPolicy::EdgesOnly,
+                        PickPolicy::FacesOnly,
+                    ] {
                         let indexed =
                             pick_with_policy(&scene, &view, view.identity(), cursor, policy)
                                 .unwrap();

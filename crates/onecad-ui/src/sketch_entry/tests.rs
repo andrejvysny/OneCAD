@@ -76,6 +76,180 @@ fn named_patch_picking_uses_frozen_plane_coordinates_and_refuses_off_patch() {
     }
 }
 
+fn oblique(offset: DVec3, projection: Projection) -> onecad_scene::ViewSnapshot {
+    onecad_scene::ViewSnapshot::new(
+        onecad_scene::SceneIdentity {
+            session: 1,
+            scene: 1,
+        },
+        1,
+        Camera {
+            offset,
+            projection,
+            ..Camera::default()
+        },
+        onecad_scene::Viewport {
+            width: 900.0,
+            height: 560.0,
+            scale_factor: 1.0,
+        },
+    )
+    .unwrap()
+}
+
+fn world(plane: WorldPlane, x: f64, y: f64) -> DVec3 {
+    let point = plane
+        .plane()
+        .to_world(onecad_core::math::Vec2::new_unchecked(x, y));
+    DVec3::new(point.x, point.y, point.z)
+}
+
+/// The box fixture with its outer top edge `pixels` screen pixels inside (negative) or
+/// outside the pointer, `gap` nearer the eye than the XY patch point it covers.
+fn box_at_patch(
+    projection: Projection,
+    gap: f64,
+    pixels: f64,
+) -> (
+    onecad_scene::ViewSnapshot,
+    onecad_scene::SceneSnapshot,
+    onecad_scene::DVec2,
+) {
+    use onecad_scene::{BodyId, MeshLimits, SceneBody, SceneLimits, SceneSnapshot};
+    let view = oblique(DVec3::Z * 400.0, projection);
+    let extent = picking::patch_extent(&view);
+    let (sx, sy) = picking::facing(&view, WorldPlane::XY);
+    let target = world(WorldPlane::XY, sx * 0.5 * extent, sy * 0.5 * extent);
+    let side = target.x.signum();
+    let pointer = view.project(target).unwrap().logical;
+    let ray = view.ray(pointer).unwrap();
+    let at = target - ray.direction * gap;
+    let body = SceneBody::new(
+        BodyId::new(),
+        1,
+        Arc::from(&include_bytes!("../../../../fixtures/render/edge-policy/box.mesh1")[..]),
+        MeshLimits::default(),
+    )
+    .unwrap();
+    let (min, max) = (body.bounds().min, body.bounds().max);
+    let outer = if side < 0.0 { min.x } else { max.x };
+    let edge = DVec3::new(outer, (min.y + max.y) * 0.5, max.z);
+    let shift = DVec3::X * (side * pixels * view.world_per_pixel(view.depth(at)));
+    let placed = body
+        .instance(
+            BodyId::new(),
+            onecad_scene::instances::OccurrencePath(vec![onecad_scene::instances::OccurrenceKey(
+                1,
+            )]),
+            onecad_scene::DMat4::from_translation(at - edge - shift),
+            true,
+        )
+        .unwrap();
+    let scene =
+        SceneSnapshot::new(view.identity().scene, vec![placed], SceneLimits::default()).unwrap();
+    (view, scene, pointer)
+}
+
+#[test]
+fn a_body_edge_occludes_the_origin_patch_behind_it() {
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        // Just inside the silhouette the edge wins the pick, but a face is visible there.
+        let (view, scene, pointer) = box_at_patch(projection, 100.0, -4.0);
+        let hit = onecad_scene::pick(&scene, &view, view.identity(), pointer)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.kind, onecad_render::HighlightKind::Edge);
+        let body = scene.bodies()[0].body_id();
+        let candidate = picking::nearest(&view, &scene, pointer);
+        assert!(
+            matches!(&candidate, Some(Candidate::Face(id, _)) if *id == body),
+            "{projection:?}: {candidate:?}"
+        );
+        // Just outside it only the edge is under the pointer: no support at all.
+        let (view, scene, pointer) = box_at_patch(projection, 100.0, 4.0);
+        let candidate = picking::nearest(&view, &scene, pointer);
+        assert_eq!(candidate, None, "{projection:?}");
+    }
+}
+
+#[test]
+fn an_origin_patch_nearer_than_the_body_or_clear_of_it_still_wins() {
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        for (gap, pixels) in [(-100.0, -4.0), (-100.0, 4.0), (100.0, 40.0)] {
+            let (view, scene, pointer) = box_at_patch(projection, gap, pixels);
+            assert_eq!(
+                picking::nearest(&view, &scene, pointer),
+                Some(Candidate::Named(WorldPlane::XY)),
+                "{projection:?} {gap} {pixels}"
+            );
+        }
+    }
+}
+
+/// Every patch lies in the viewer's quadrant, is hit at its center at the exact ray
+/// distance, and is not hit at the center of the mirrored quadrants.
+fn assert_patches_face(offset: DVec3, projection: Projection, planes: &[WorldPlane]) {
+    let view = oblique(offset, projection);
+    let extent = picking::patch_extent(&view);
+    for plane in planes.iter().copied() {
+        let (sx, sy) = picking::facing(&view, plane);
+        let center = world(plane, sx * 0.6 * extent, sy * 0.6 * extent);
+        for axis in 0..3 {
+            assert!(
+                center[axis].abs() < 1e-9 || center[axis].signum() == offset[axis].signum(),
+                "{plane:?} {projection:?} {offset:?}: patch at {center:?}"
+            );
+        }
+        let pointer = view.project(center).unwrap().logical;
+        let ray = view.ray(pointer).unwrap();
+        let distance = picking::patch_distance(&view, pointer, plane, extent)
+            .unwrap_or_else(|| panic!("{plane:?} {projection:?} {offset:?}: center missed"));
+        assert!((distance - (center - ray.origin).dot(ray.direction)).abs() < 1e-6);
+        for (mx, my) in [(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            let mirrored = world(plane, mx * sx * 0.6 * extent, my * sy * 0.6 * extent);
+            let pointer = view.project(mirrored).unwrap().logical;
+            assert_eq!(
+                picking::patch_distance(&view, pointer, plane, extent),
+                None,
+                "{plane:?} {projection:?} {offset:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn patches_face_the_viewer_in_every_oblique_octant() {
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        for octant in 0..8 {
+            let sign = |bit: i32| if octant & (1 << bit) == 0 { 1.0 } else { -1.0 };
+            let offset = DVec3::new(400.0 * sign(0), 330.0 * sign(1), 270.0 * sign(2));
+            assert_patches_face(
+                offset,
+                projection,
+                &[WorldPlane::XY, WorldPlane::XZ, WorldPlane::YZ],
+            );
+        }
+    }
+}
+
+#[test]
+fn patches_flip_across_a_quadrant_boundary() {
+    for projection in [Projection::Perspective, Projection::Orthographic] {
+        // The plane normal to the crossed axis is seen edge-on, so only the others count.
+        for (axis, planes) in [
+            (0, [WorldPlane::XY, WorldPlane::XZ]),
+            (1, [WorldPlane::XY, WorldPlane::YZ]),
+            (2, [WorldPlane::XZ, WorldPlane::YZ]),
+        ] {
+            for side in [-0.01, 0.01] {
+                let mut offset = DVec3::new(400.0, -330.0, 270.0);
+                offset[axis] = side;
+                assert_patches_face(offset, projection, &planes);
+            }
+        }
+    }
+}
+
 #[test]
 fn exact_face_preview_requires_current_candidate_and_capture() {
     let (mut entry, sender) = pending_preview(capture(1));
