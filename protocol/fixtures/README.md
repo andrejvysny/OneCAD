@@ -35,7 +35,9 @@ The harness reads the next worker frame and asserts a **subset match**: every ke
 present in the matcher must be present and equal in the actual frame; keys absent
 from the matcher are not checked (so worker-assigned stamps like `seq`,
 `snapshotId` need not be enumerated). Arrays match element-by-element, each element
-subset-matched.
+subset-matched, and must have **exactly** the expected length: `[]` matches only an
+empty array, and an element whose content does not matter is written `"$any"`. A list
+that is open by intent ends with `"$rest"`.
 
 Matcher leaf values:
 
@@ -45,6 +47,7 @@ Matcher leaf values:
 | `"$any"` | key must be present, any value |
 | `"$capture:<name>"` | must be present; bind its value to `<name>` for later `$ref` |
 | `"$ref:<name>"` | must equal a previously captured `<name>` |
+| `"$rest"` | only as the LAST element of an array: any number of further elements may follow, so the length is a minimum |
 | `"$hex64"` | must be a 16-char lowercase-hex string (a 64-bit hash) |
 | `"$hex256"` | must be a 64-char lowercase-hex string (a SHA-256) |
 

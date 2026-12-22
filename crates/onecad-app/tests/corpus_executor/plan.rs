@@ -143,7 +143,7 @@ fn scenario_ops<'a>(case: &'a CorpusCase, scenario: Option<&str>) -> Vec<&'a Cor
 }
 
 /// Changes the planned records of a case after they are built from it.
-type Tamper = fn(&mut Vec<OperationRecord>);
+type Tamper = fn(&mut [OperationRecord]);
 
 fn records_of(
     case: &CorpusCase,

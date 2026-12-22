@@ -1137,6 +1137,16 @@ add_test(
             ${PROTOCOL_FIXTURES}
 )
 
+# ONECAD-242: the harness must fail a wrong envelope field, a wrong residual, an
+# array of another length and an unknown directive.
+add_test(
+    NAME harness_matcher_controls
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/interop/check_matcher_controls.sh
+            $<TARGET_FILE:worker_harness>
+            $<TARGET_FILE:onecad-worker>
+            ${PROTOCOL_FIXTURES}
+)
+
 # ---------------------------------------------------------------------------
 # W-WP2 ported kernel prototypes (assert-style standalone mains).
 # All link worker_core (kernel port + OCCT + vendored planegcs) and inherit

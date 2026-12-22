@@ -70,6 +70,7 @@ use onecad_app::worker::{
 use onecad_protocol::mesh::{f32_le, u32_le, validate_mesh_blob, MeshHeaderView};
 
 include!("corpus_executor/model.rs");
+include!("corpus_executor/registry.rs");
 include!("corpus_executor/plan.rs");
 include!("corpus_executor/geometry.rs");
 include!("corpus_executor/legacy.rs");

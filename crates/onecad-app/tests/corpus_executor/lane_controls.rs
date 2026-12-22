@@ -12,7 +12,7 @@ fn planned_sketch_params(records: &mut [OperationRecord]) -> &mut SketchOpParams
 }
 
 /// A second, disjoint square: the case still has one region, the plan has two.
-fn add_a_second_square(records: &mut Vec<OperationRecord>) {
+fn add_a_second_square(records: &mut [OperationRecord]) {
     let mut extra = rectangle_entities([30.0, 34.0], [30.0, 34.0]);
     for (index, entity) in extra.as_array_mut().expect("lines").iter_mut().enumerate() {
         entity["id"] = json!(stable_uuid(&format!("extra-square:{index}")).to_string());
@@ -40,7 +40,7 @@ async fn a_changed_planned_sketch_does_not_pass_the_case_region_count() {
 }
 
 /// The profile keeps naming the frozen sketch, which this plan no longer carries.
-fn rename_the_planned_sketch(records: &mut Vec<OperationRecord>) {
+fn rename_the_planned_sketch(records: &mut [OperationRecord]) {
     planned_sketch_params(records).sketch = SketchId(stable_uuid("another-sketch"));
 }
 

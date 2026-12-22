@@ -42,9 +42,9 @@
 # else about them; the absences are pinned in test_solver_residual.cpp.
 #
 # THE RUST WORKER-STUB implements none of the solver lane, so — exactly as for
-# `sketch_entity_states.ndjson` — this file binds the C++ lane only and is not in
-# the stub's replay list. The Rust lane parses it
-# (`onecad-protocol` `ndjson_fixtures_parse_into_message_types`).
+# `sketch_entity_states.ndjson` — this file is not in the stub's replay list. It binds
+# the C++ worker, driven by the C++ harness and by the Rust client
+# (`crates/onecad-app/tests/protocol_fixture_replay.rs`).
 #
 # Consume the unsolicited hello (SCHEMA §6) first.
 {"expect":{"v":1,"t":"hello","seq":0}}
@@ -89,5 +89,6 @@
 {"expect":{"v":1,"t":"resp","id":6,"ok":true,"tolerance":{"abs":1e-4},"result":{"gestureId":91,"status":"success","dof":3,"conflicting":[],"sketchRevision":2,"maxResidual":0.0}}}
 
 # Solver policy 2 refuses Begin on conflicting exact truth before opening a gesture.
+# The violated residual leads; `$rest` leaves the solver free to add rank diagnostics.
 {"send":{"v":1,"t":"req","id":7,"verb":"BeginGesture","args":{"sketchId":"cx","sketchRevision":1,"gestureId":92,"drag":{"pointId":"q2"}}}}
-{"expect":{"v":1,"t":"resp","id":7,"ok":false,"error":{"code":"OP_FAILED","detail":{"diagnostics":[{"code":"OP_FAILED","severity":"error","reasonCode":"residualViolation"}]}}}}
+{"expect":{"v":1,"t":"resp","id":7,"ok":false,"error":{"code":"OP_FAILED","detail":{"diagnostics":[{"code":"OP_FAILED","severity":"error","reasonCode":"residualViolation"},"$rest"]}}}}

@@ -72,7 +72,7 @@
 # for WHICH constraints are at fault. The untouched circle keeps its own state, so
 # the projection is targeted rather than a sketch-wide repaint.
 {"send":{"v":1,"t":"req","id":4,"verb":"SketchUpsert","args":{"sketchId":"cf","plane":{"kind":"XY"},"entities":[{"id":"p1","type":"Point","at":[0,0]},{"id":"p2","type":"Point","at":[10,0]},{"id":"L","type":"Line","p0Ref":"p1","p1Ref":"p2"},{"id":"C","type":"Circle","center":[50,50],"radius":4}],"constraints":[{"id":"f1","type":"Fixed","entities":["p1"]},{"id":"f2","type":"Fixed","entities":["p2"]},{"id":"hd","type":"HorizontalDistance","entities":["p1","p2"],"value":25.0}]}}}
-{"expect":{"v":1,"t":"resp","id":4,"ok":true,"result":{"upserted":true,"sketchId":"cf","sketchRevision":1,"state":"Conflicting","conflicting":["$any"],"entityStates":{"p1":"conflicting","p2":"conflicting","L":"conflicting","C":"underConstrained"}}}}
+{"expect":{"v":1,"t":"resp","id":4,"ok":true,"result":{"upserted":true,"sketchId":"cf","sketchRevision":1,"state":"Conflicting","conflicting":["$any","$rest"],"entityStates":{"p1":"conflicting","p2":"conflicting","L":"conflicting","C":"underConstrained"}}}}
 
 # --- ROUND 5: GESTURE-FIXED — the map rides both ENDS of a gesture, never a step ---
 # `BeginGesture` and `EndGesture` carry `entityStates`; `SolveDrag` does not, and the

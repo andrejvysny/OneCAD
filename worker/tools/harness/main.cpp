@@ -10,11 +10,15 @@
 //   { "expect": { ... } } subset matcher checked against the next response frame
 //
 // Subset match: every field present in the matcher must be present, and equal,
-// in the response (recursively). Extra response fields are allowed. Matcher
-// value placeholders:
+// in the response (recursively). Extra response fields are allowed; an array must
+// have exactly the expected number of elements, each subset-matched. The Rust
+// matcher (crates/onecad-app/tests/fixtures/replay.rs) follows the same rule.
+// Matcher value placeholders:
 //   "$any" / "$present"  assert the key exists without pinning its value.
 //   "$hex64"             assert a lowercase-hex string (16 or 64 chars) — a
 //                        64-bit (or SHA-256) hash per SCHEMA §2.
+//   "$rest"              as the LAST element of an array: any number of further
+//                        elements, so the length is a minimum instead of exact.
 //
 // Numeric leaves compare EXACTLY by default. A matcher may relax that for
 // itself with the reserved key `"tolerance": {"abs": …, "rel": …}` (the
@@ -178,11 +182,21 @@ bool json_subset(const json& expected, const json& actual, std::string& where,
         return true;
     }
     if (expected.is_array()) {
-        if (!actual.is_array() || actual.size() < expected.size()) {
-            where = "array size/type mismatch";
+        if (!actual.is_array()) {
+            where = "expected array, got " + std::string(actual.type_name());
             return false;
         }
-        for (std::size_t i = 0; i < expected.size(); ++i) {
+        // Exact length: a longer actual would otherwise pass a prefix, and an
+        // expected `[]` would accept every array. A list that is open by intent
+        // says so with a final "$rest".
+        const bool open = !expected.empty() && expected.back() == "$rest";
+        const std::size_t listed = expected.size() - (open ? 1 : 0);
+        if (open ? actual.size() < listed : actual.size() != listed) {
+            where = "array length: expected " + std::string(open ? "at least " : "") +
+                    std::to_string(listed) + ", got " + std::to_string(actual.size());
+            return false;
+        }
+        for (std::size_t i = 0; i < listed; ++i) {
             std::string sub;
             if (!json_subset(expected[i], actual[i], sub, tol)) {
                 where = "[" + std::to_string(i) + "]" + (sub.empty() ? "" : "." + sub);

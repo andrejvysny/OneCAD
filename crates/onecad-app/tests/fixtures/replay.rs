@@ -15,45 +15,106 @@ fn is_hex_hash(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn matches(expected: &Value, actual: &Value, tolerance: f64) {
-    if expected == "$any" || expected == "$present" {
-        return;
+/// Per-`expect` float tolerance (protocol/fixtures/README.md); zero means exact.
+#[derive(Clone, Copy)]
+struct Tolerance {
+    abs: f64,
+    rel: f64,
+}
+
+impl Tolerance {
+    fn of(expect: &Value) -> Result<Self, String> {
+        let Some(spec) = expect.get("tolerance") else {
+            return Ok(Self { abs: 0.0, rel: 0.0 });
+        };
+        let spec = spec.as_object().ok_or("'tolerance' must be an object")?;
+        let read = |key: &str| match spec.get(key) {
+            None => Ok(0.0),
+            Some(value) => value
+                .as_f64()
+                .ok_or(format!("tolerance.{key} is no number")),
+        };
+        Ok(Self {
+            abs: read("abs")?,
+            rel: read("rel")?,
+        })
     }
-    if expected == "$hex64" {
-        assert!(
-            actual.as_str().is_some_and(is_hex_hash),
-            "expected $hex64 hex hash, got {actual}"
-        );
-        return;
+
+    fn accepts(self, expected: &Value, actual: &Value) -> bool {
+        let (Some(want), Some(got)) = (expected.as_f64(), actual.as_f64()) else {
+            return false;
+        };
+        let allowed = self.abs.max(self.rel * want.abs());
+        // Exact integers stay exact beyond the range an f64 can tell apart.
+        let integers = !expected.is_f64() && !actual.is_f64();
+        if allowed == 0.0 && integers {
+            return expected == actual;
+        }
+        (want - got).abs() <= allowed
     }
+}
+
+/// Subset match on object KEYS, exact match on array LENGTH (a minimum when the last
+/// expected element is `"$rest"`) — the same rule as
+/// `json_subset` in worker/tools/harness/main.cpp. The error starts with the path.
+fn matches(expected: &Value, actual: &Value, tolerance: Tolerance) -> Result<(), String> {
+    let differs = || Err(format!(": expected {expected}, got {actual}"));
     match expected {
-        Value::Object(fields) => {
-            let actual = actual.as_object().expect("expected object");
-            for (key, value) in fields {
-                if key != "tolerance" {
-                    matches(
-                        value,
-                        actual.get(key).expect("missing expected key"),
-                        tolerance,
-                    );
-                }
+        Value::String(token) if token == "$any" || token == "$present" => Ok(()),
+        Value::String(token) if token == "$hex64" => {
+            if actual.as_str().is_some_and(is_hex_hash) {
+                Ok(())
+            } else {
+                differs()
             }
+        }
+        Value::Object(fields) => {
+            let Some(found) = actual.as_object() else {
+                return differs();
+            };
+            for (key, value) in fields {
+                let found = found.get(key).ok_or(format!(".{key}: missing key"))?;
+                matches(value, found, tolerance).map_err(|e| format!(".{key}{e}"))?;
+            }
+            Ok(())
         }
         Value::Array(values) => {
-            let found = actual.as_array().expect("expected array");
-            // A prefix match, as in the C++ harness.
-            assert!(found.len() >= values.len(), "{expected} versus {actual}");
-            for (value, found) in values.iter().zip(found) {
-                matches(value, found, tolerance);
+            let Some(found) = actual.as_array() else {
+                return differs();
+            };
+            let (listed, open) = match values.split_last() {
+                Some((last, listed)) if last == "$rest" => (listed, true),
+                _ => (values.as_slice(), false),
+            };
+            if found.len() < listed.len() || (!open && found.len() > listed.len()) {
+                return Err(format!(
+                    ": array length: expected {}{}, got {} in {actual}",
+                    if open { "at least " } else { "" },
+                    listed.len(),
+                    found.len()
+                ));
             }
+            for (index, (value, found)) in listed.iter().zip(found).enumerate() {
+                matches(value, found, tolerance).map_err(|e| format!("[{index}]{e}"))?;
+            }
+            Ok(())
         }
-        Value::Number(number) => assert!(
-            (number.as_f64().unwrap() - actual.as_f64().expect("expected number")).abs()
-                <= tolerance,
-            "{expected} versus {actual}, tolerance {tolerance}"
-        ),
-        _ => assert_eq!(expected, actual),
+        Value::Number(_) if tolerance.accepts(expected, actual) => Ok(()),
+        Value::Number(_) => differs(),
+        _ if expected == actual => Ok(()),
+        _ => differs(),
     }
+}
+
+fn match_frame(expect: &Value, frame: &Value) -> Result<(), String> {
+    let tolerance = Tolerance::of(expect)?;
+    let mut expect = expect.clone();
+    // A matcher directive, not a field of the frame. Only at the top: a nested
+    // `tolerance` is payload and must match.
+    if let Some(fields) = expect.as_object_mut() {
+        fields.remove("tolerance");
+    }
+    matches(&expect, frame, tolerance)
 }
 
 async fn connect(worker: &Path) -> (tokio::process::Child, ProtocolClient) {
@@ -100,16 +161,20 @@ fn check_truth(sketch: &str, last: &Value) {
 pub async fn replay(worker: &Path, fixture: &Path) {
     let (mut child, client) = connect(worker).await;
     let source = std::fs::read_to_string(fixture).unwrap();
-    let mut last = serde_json::json!({"v":1,"t":"hello","seq":0,"result":client.hello()});
     let mut sketch = String::new();
-    // Frames not yet matched: a streaming verb's `event`s, then its `resp`. One
-    // `expect` consumes one frame, as in the C++ harness.
+    // Frames not yet matched: the hello, then per request a streaming verb's
+    // `event`s and its `resp`. One `expect` consumes one frame, as in the C++
+    // harness, so an `expect` with no frame left and a `send` over an unmatched one
+    // are both fixture errors here.
     let mut frames: VecDeque<Value> = VecDeque::new();
-    for line in source
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-    {
-        let round: Value = serde_json::from_str(line).unwrap();
+    frames.push_back(serde_json::json!({"v":1,"t":"hello","seq":0,"result":client.hello()}));
+    for (index, line) in source.lines().enumerate() {
+        let at = format!("{}:{}", fixture.display(), index + 1);
+        let line = line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let round: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("{at}: {e}"));
         if let Some(send) = round.get("send") {
             let verb = send["verb"].as_str().unwrap();
             if let Some(id) = send["args"]["sketchId"].as_str() {
@@ -123,7 +188,10 @@ pub async fn replay(worker: &Path, fixture: &Path) {
             .await
             .unwrap()
             .unwrap();
-            frames.clear();
+            assert!(
+                frames.is_empty(),
+                "{at}: unmatched before this send: {frames:?}"
+            );
             while let Ok(event) = events.try_recv() {
                 if let WorkerEvent::Event(frame) = event {
                     if frame.id == response.id {
@@ -133,7 +201,7 @@ pub async fn replay(worker: &Path, fixture: &Path) {
                     }
                 }
             }
-            last = serde_json::to_value(response).unwrap();
+            let mut last = serde_json::to_value(response).unwrap();
             last["v"] = serde_json::json!(1);
             last["t"] = serde_json::json!("resp");
             frames.push_back(last.clone());
@@ -168,9 +236,12 @@ pub async fn replay(worker: &Path, fixture: &Path) {
                 check_truth(&sketch, &last);
             }
         } else if let Some(expect) = round.get("expect") {
-            let tolerance = expect["tolerance"]["abs"].as_f64().unwrap_or(0.0);
-            let frame = frames.pop_front().unwrap_or_else(|| last.clone());
-            matches(expect, &frame, tolerance);
+            let frame = frames
+                .pop_front()
+                .unwrap_or_else(|| panic!("{at}: no worker frame left to match"));
+            match_frame(expect, &frame).unwrap_or_else(|e| panic!("{at}: MISMATCH at {e}"));
+        } else {
+            panic!("{at}: unknown directive {round}, expected 'send' or 'expect'");
         }
     }
     child.kill().await.unwrap();
