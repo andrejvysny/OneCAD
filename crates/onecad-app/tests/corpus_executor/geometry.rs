@@ -303,7 +303,7 @@ fn top_face(view: &MeshHeaderView, blob: &[u8]) -> Result<(ElementId, Vec3), Str
 }
 
 async fn mesh_for(
-    wm: &WorkerManager,
+    wm: &Session,
     body: BodyId,
     snapshot: SnapshotId,
 ) -> Result<Vec<u8>, String> {
@@ -329,7 +329,7 @@ fn check_volume_claim(claim: &VolumeClaim, actual: f64, what: &str) -> Result<()
     check_measured_volume(claim.value()?, claim.tol.unwrap_or(1e-6), actual, what)
 }
 
-async fn volume_of(wm: &WorkerManager, body: BodyId) -> Result<f64, String> {
+async fn volume_of(wm: &Session, body: BodyId) -> Result<f64, String> {
     let label = format!("body_{}", body.0);
     wm.query_mass_properties(body, label)
         .await
@@ -338,7 +338,7 @@ async fn volume_of(wm: &WorkerManager, body: BodyId) -> Result<f64, String> {
 }
 
 async fn topology_of(
-    wm: &WorkerManager,
+    wm: &Session,
     body: BodyId,
 ) -> Result<onecad_app::dto::BodyTopologyDto, String> {
     let label = format!("body_{}", body.0);

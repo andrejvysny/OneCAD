@@ -508,13 +508,17 @@ fn manifest_classifications() -> BTreeMap<String, String> {
 /// same document and the same sketch, or a "stable across replay" assertion is
 /// only ever asserting that random ids differ.
 fn stable_uuid(label: &str) -> Uuid {
+    stable_uuid_of(label.as_bytes())
+}
+
+fn stable_uuid_of(bytes: &[u8]) -> Uuid {
     let fnv = |seed: u64, bytes: &[u8]| {
         bytes.iter().fold(seed, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
         })
     };
-    let high = fnv(0xcbf2_9ce4_8422_2325, label.as_bytes());
-    let low = fnv(high, label.as_bytes());
+    let high = fnv(0xcbf2_9ce4_8422_2325, bytes);
+    let low = fnv(high, bytes);
     Uuid::from_u128((u128::from(high) << 64) | u128::from(low))
 }
 

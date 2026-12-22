@@ -117,7 +117,7 @@ fn add_corpus_entities(
 /// the sketch step's region count, the extrude step's body events, solid count and
 /// volume, and the derived face count.
 async fn run_sketch_extrude_blind(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     epoch: WorkerEpoch,
     tamper: Tamper,
@@ -217,7 +217,7 @@ async fn run_sketch_extrude_blind(
 }
 
 async fn run_and_accept(
-    wm: &WorkerManager,
+    wm: &Session,
     plan: PlanRequest,
     job: u128,
     epoch: WorkerEpoch,
@@ -238,7 +238,7 @@ async fn run_and_accept(
 /// the same head: the base box is accepted and measured first, then the cut runs on
 /// it. Measured only at the end, a wrong base whose cut compensates looks correct.
 async fn run_through_all_cut(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     claim: &ThroughAllClaim,
     epoch: WorkerEpoch,
@@ -299,7 +299,7 @@ async fn run_through_all_cut(
 /// `b_extrude_throughall_symmetric_twodir` — three INDEPENDENT scenarios (the C++
 /// oracles are separate documents), each its own plan against a reset session.
 async fn run_extrude_end_conditions(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     mut epoch: WorkerEpoch,
 ) -> Result<WorkerEpoch, String> {

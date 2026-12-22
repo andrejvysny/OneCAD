@@ -203,12 +203,13 @@ fn plan_request_from(tl: &Timeline, job: u128, epoch: WorkerEpoch, from: usize) 
 
 /// Runs a plan and returns the prepare plus the per-step body events, which are
 /// the only channel the lifecycle claims (`created` / `modified`) can be read from.
-async fn run_plan(wm: &WorkerManager, plan: PlanRequest) -> Result<PlanOutcome, String> {
+async fn run_plan(wm: &Session, plan: PlanRequest) -> Result<PlanOutcome, String> {
     let mut rx = wm.execute_plan(plan).await;
     let mut stream = Vec::new();
     while let Some(ev) = rx.recv().await {
         stream.push(ev);
     }
+    wm.record_plan(&stream);
     outcome_of(stream)
 }
 
@@ -249,7 +250,7 @@ fn outcome_of(stream: Vec<PlanEvent>) -> Result<PlanOutcome, String> {
     }
 }
 
-async fn accept(wm: &WorkerManager, job: u128, epoch: WorkerEpoch) -> Result<(), String> {
+async fn accept(wm: &Session, job: u128, epoch: WorkerEpoch) -> Result<(), String> {
     wm.accept_prepared(
         JobId(Uuid::from_u128(job)),
         Fencing {
@@ -258,8 +259,8 @@ async fn accept(wm: &WorkerManager, job: u128, epoch: WorkerEpoch) -> Result<(),
         },
     )
     .await
-    .map(|_| ())
-    .map_err(|e| format!("accept failed: {e}"))
+    .map_err(|e| format!("accept failed: {e}"))?;
+    wm.record_accepted_bodies().await
 }
 
 /// A fresh worker DOCUMENT for the next scenario. Cases and scenarios must not see
@@ -268,7 +269,7 @@ async fn accept(wm: &WorkerManager, job: u128, epoch: WorkerEpoch) -> Result<(),
 /// worker epoch, and every subsequent plan must be fenced with the new value, so
 /// the epoch is threaded rather than assumed.
 async fn reset_document(
-    wm: &WorkerManager,
+    wm: &Session,
     label: &str,
     epoch: WorkerEpoch,
 ) -> Result<WorkerEpoch, String> {

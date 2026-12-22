@@ -79,9 +79,10 @@ async fn a_profile_must_name_a_region_detected_on_a_sketch_of_its_own_plan() {
     assert!(unplanned.contains("is not planned"), "{unplanned:?}");
     let foreign = foreign.expect_err("a foreign region id must fail before the plan runs");
     assert!(foreign.contains("was not detected on sketch"), "{foreign}");
-    let stopped = ran.map(|(prepared, _)| prepared.stopped_reason);
-    assert!(
-        !matches!(stopped, Ok(StoppedReason::Completed)),
-        "the geometry lane fell back to another region: {stopped:?}"
+    let (prepared, _) = ran.expect("a refused region is a stopped plan, not a crash");
+    assert_eq!(
+        prepared.stopped_reason,
+        StoppedReason::OpFailed,
+        "the geometry lane fell back to another region: {prepared:?}"
     );
 }

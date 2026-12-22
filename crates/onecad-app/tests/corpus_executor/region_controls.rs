@@ -11,7 +11,7 @@ fn corpus_op<'a>(case: &'a CorpusCase, op_id: &str) -> &'a CorpusOp {
 }
 
 /// The real detection of one loop-detector scenario.
-async fn detect(wm: &WorkerManager, case: &CorpusCase, op_id: &str) -> Vec<SketchRegionDto> {
+async fn detect(wm: &Session, case: &CorpusCase, op_id: &str) -> Vec<SketchRegionDto> {
     let sketch = corpus_op(case, op_id).sketch.as_ref().expect("sketch");
     let entities = sketch["entities"].as_array().expect("entities");
     let sketch = sketch_from_corpus(op_id, entities).expect("translatable");

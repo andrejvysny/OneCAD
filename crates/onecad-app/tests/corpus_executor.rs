@@ -47,15 +47,20 @@ use onecad_core::ids::{
 };
 use onecad_core::math::{Vec2, Vec3};
 use onecad_core::regen::{
-    EngineError, Fencing, GeometryEngine, HistoryPrefixHash, Lod, OpenSessionRequest,
-    PlanArtifacts, PlanContext, PlanEvent, PlanPrepared, PlanRequest, PolicyVersions, RegenPlanner,
-    RegenRequest, ResolveOutcome, ResolveRef, ResolveRequest, SessionMode, StoppedReason,
+    ElementMapDelta, EngineError, Fencing, GeometryEngine, HistoryPrefixHash, Lod,
+    OpenSessionRequest, PlanArtifacts, PlanContext, PlanEvent, PlanPrepared, PlanRequest,
+    PlanStepEvent, PolicyVersions, RefResolution, RegenPlanner, RegenRequest, ResolveOutcome,
+    ResolveRef, ResolveRequest, SessionMode, Signature, StepResult, StepSignatures, StepStatus,
+    StoppedReason,
 };
 use onecad_core::sketch::{
     Constraint, CurvePosition, Sketch, SketchAttachment, SketchEntity, WorldPlane,
 };
 
-use onecad_app::dto::{FinishSketchDto, SketchRegionDto};
+use onecad_app::dto::{
+    BodyTopologyDto, DragSolveDto, FinishSketchDto, MassPropertiesDto, SketchRegionDto,
+    SketchUpsertDto,
+};
 use onecad_app::worker::manager::SupervisorConfig;
 use onecad_app::worker::wire::{sketch_wire, GestureTarget};
 use onecad_app::worker::{
@@ -73,7 +78,9 @@ include!("corpus_executor/planned_region.rs");
 include!("corpus_executor/boolean_fillet.rs");
 include!("corpus_executor/solver.rs");
 include!("corpus_executor/entry.rs");
+include!("corpus_executor/evidence.rs");
 include!("corpus_executor/controls.rs");
 include!("corpus_executor/registry_controls.rs");
 include!("corpus_executor/region_controls.rs");
 include!("corpus_executor/lane_controls.rs");
+include!("corpus_executor/replay_controls.rs");

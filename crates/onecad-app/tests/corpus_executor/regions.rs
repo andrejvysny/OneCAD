@@ -1,6 +1,6 @@
 /// `i_multiregion_loop_detection` — the loop-detector oracle, run through the
 /// solver lane's `SketchRegions` (the same verb the extrude profile pick uses).
-async fn run_loop_detection(wm: &WorkerManager, case: &CorpusCase) -> Result<(), String> {
+async fn run_loop_detection(wm: &Session, case: &CorpusCase) -> Result<(), String> {
     let expected = without_unasserted_region_fields(case.expected.clone());
     let expected: RegionsExpected = serde_json::from_value(expected)
         .map_err(|e| format!("{} expected schema: {e}", case.id))?;

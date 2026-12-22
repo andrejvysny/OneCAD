@@ -24,7 +24,7 @@ fn check_lifecycle_claims(
 }
 
 async fn run_feature_boolean_scenario(
-    wm: &WorkerManager,
+    wm: &Session,
     label: &str,
     epoch: WorkerEpoch,
     job_base: u128,
@@ -75,7 +75,7 @@ struct BooleanBase {
 }
 
 async fn prepare_boolean_base(
-    wm: &WorkerManager,
+    wm: &Session,
     label: &str,
     epoch: WorkerEpoch,
     job_base: u128,
@@ -120,7 +120,7 @@ async fn prepare_boolean_base(
 }
 
 async fn check_boolean_direction(
-    wm: &WorkerManager,
+    wm: &Session,
     (body, base_volume): (BodyId, f64),
     boolean_mode: BooleanMode,
     label: &str,
@@ -139,7 +139,7 @@ async fn check_boolean_direction(
     Ok(())
 }
 
-async fn run_standalone_boolean(wm: &WorkerManager, epoch: WorkerEpoch) -> Result<(), String> {
+async fn run_standalone_boolean(wm: &Session, epoch: WorkerEpoch) -> Result<(), String> {
     let a = rectangle_sketch("c:standalone:a", -10.0, -10.0, 20.0, 20.0);
     let b = rectangle_sketch("c:standalone:b", 5.0, -5.0, 10.0, 10.0);
     let target_record = 0xC203;
@@ -181,7 +181,7 @@ async fn run_standalone_boolean(wm: &WorkerManager, epoch: WorkerEpoch) -> Resul
 }
 
 async fn run_boolean_body_identity(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     mut epoch: WorkerEpoch,
 ) -> Result<WorkerEpoch, String> {
@@ -214,7 +214,7 @@ async fn run_boolean_body_identity(
 }
 
 async fn run_fillet_selected_edge(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     epoch: WorkerEpoch,
 ) -> Result<(), String> {
@@ -266,7 +266,7 @@ async fn run_fillet_selected_edge(
 }
 
 async fn run_naming_after_upstream_edit(
-    wm: &WorkerManager,
+    wm: &Session,
     epoch: WorkerEpoch,
 ) -> Result<(), String> {
     let (body, edge, anchor) = prepare_initial_naming_fillet(wm, epoch).await?;
@@ -289,7 +289,7 @@ async fn run_naming_after_upstream_edit(
 }
 
 async fn prepare_initial_naming_fillet(
-    wm: &WorkerManager,
+    wm: &Session,
     epoch: WorkerEpoch,
 ) -> Result<(BodyId, ElementId, Vec3), String> {
     let before = rectangle_sketch("corpus-e-profile", -5.0, -5.0, 10.0, 10.0);
@@ -326,7 +326,7 @@ async fn prepare_initial_naming_fillet(
 }
 
 async fn check_edited_fillet(
-    wm: &WorkerManager,
+    wm: &Session,
     body: BodyId,
     prepared: &PlanPrepared,
 ) -> Result<(), String> {

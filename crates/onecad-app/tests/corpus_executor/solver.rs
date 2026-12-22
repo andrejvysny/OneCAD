@@ -1,4 +1,4 @@
-async fn run_symmetric_ambiguity(wm: &WorkerManager, epoch: WorkerEpoch) -> Result<(), String> {
+async fn run_symmetric_ambiguity(wm: &Session, epoch: WorkerEpoch) -> Result<(), String> {
     let sketch = rectangle_sketch("corpus-f-box", -20.0, -10.0, 40.0, 20.0);
     let body_record = 0xF011;
     let body = body_of_record(RecordId(Uuid::from_u128(body_record)));
@@ -92,7 +92,7 @@ fn line_sketch(label: &str, a: Vec2, b: Vec2) -> (Sketch, EntityId, EntityId, En
 }
 
 async fn drag_constrained_line(
-    wm: &WorkerManager,
+    wm: &Session,
     id: &str,
     vertical: bool,
     target: [f64; 2],
@@ -144,7 +144,7 @@ async fn drag_constrained_line(
 }
 
 async fn solve_point_drag(
-    wm: &WorkerManager,
+    wm: &Session,
     sketch: &Sketch,
     dragged: EntityId,
     target: [f64; 2],
@@ -268,7 +268,7 @@ fn add_rectangle_constraints(
     Ok(())
 }
 
-async fn drag_rectangle_corner(wm: &WorkerManager, tolerance: f64) -> Result<(), String> {
+async fn drag_rectangle_corner(wm: &Session, tolerance: f64) -> Result<(), String> {
     let (sketch, points) = rectangle_drag_fixture()?;
     let (solve, end) =
         solve_point_drag(wm, &sketch, points[0], [-2.0, -1.0], 0x7103, "rectangle").await?;
@@ -301,7 +301,7 @@ fn dof_claim<'a>(expected: &'a SolverExpected, state: &str) -> Result<&'a DofCla
         .ok_or_else(|| format!("missing typed DOF claim {state}"))
 }
 
-async fn verify_dof(wm: &WorkerManager, expected: &SolverExpected) -> Result<(), String> {
+async fn verify_dof(wm: &Session, expected: &SolverExpected) -> Result<(), String> {
     let (mut dof_sketch, _p0, _p1, line) = line_sketch(
         "corpus-g-dof",
         Vec2::new_unchecked(0.0, 0.0),
@@ -357,7 +357,7 @@ fn drag_claim<'a>(expected: &'a SolverExpected, id: &str) -> Result<&'a DragClai
 }
 
 async fn verify_drags(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     expected: &SolverExpected,
 ) -> Result<(), String> {
@@ -411,7 +411,7 @@ async fn verify_drags(
     Ok(())
 }
 
-async fn run_sketch_solver(wm: &WorkerManager, case: &CorpusCase) -> Result<(), String> {
+async fn run_sketch_solver(wm: &Session, case: &CorpusCase) -> Result<(), String> {
     let expected: SolverExpected = serde_json::from_value(case.expected.clone())
         .map_err(|e| format!("{} expected schema: {e}", case.id))?;
     verify_dof(wm, &expected).await?;

@@ -44,7 +44,7 @@ fn corpus_region_index(region: &RegionId) -> Result<usize, String> {
 }
 
 async fn plan_case(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     scenario: Option<&str>,
     tamper: Tamper,

@@ -1,4 +1,4 @@
-fn run_rollback_timeline(case: &CorpusCase) -> Result<(), String> {
+fn run_rollback_timeline(case: &CorpusCase) -> Result<Observation, String> {
     let expected: RollbackExpected = serde_json::from_value(case.expected.clone())
         .map_err(|e| format!("{} expected schema: {e}", case.id))?;
     let sketch = SketchId(stable_uuid("corpus-h-profile"));
@@ -49,7 +49,10 @@ fn run_rollback_timeline(case: &CorpusCase) -> Result<(), String> {
     if timeline.cursor() != expected.full_regen.to_applied_count {
         return Err("full regen cursor must cover all three ops".into());
     }
-    Ok(())
+    Ok(Observation::Timeline {
+        order: timeline.records().iter().map(|r| r.record_id).collect(),
+        cursor: timeline.cursor(),
+    })
 }
 
 /// Structure, provenance and the disk/manifest/registry agreement, all judged before
@@ -86,7 +89,7 @@ fn load_cases() -> (Vec<PathBuf>, Vec<CorpusCase>) {
 }
 
 async fn execute_case(
-    wm: &WorkerManager,
+    wm: &Session,
     case: &CorpusCase,
     epoch: WorkerEpoch,
 ) -> Result<WorkerEpoch, String> {
@@ -105,7 +108,10 @@ async fn execute_case(
             .map(|()| epoch),
         CaseKind::SymmetricAmbiguity => run_symmetric_ambiguity(wm, epoch).await.map(|()| epoch),
         CaseKind::SketchSolver => run_sketch_solver(wm, case).await.map(|()| epoch),
-        CaseKind::RollbackTimeline => run_rollback_timeline(case).map(|()| epoch),
+        CaseKind::RollbackTimeline => run_rollback_timeline(case).map(|timeline| {
+            wm.record(timeline);
+            epoch
+        }),
         CaseKind::MultiRegion => run_loop_detection(wm, case).await.map(|()| epoch),
     }
 }
@@ -126,7 +132,7 @@ fn assert_complete(paths: &[PathBuf], executed: &[String], failures: &[String]) 
 }
 
 /// A connected real worker, or `None` where the environment does not require one.
-async fn connected_worker() -> Option<WorkerManager> {
+async fn connected_worker() -> Option<Session> {
     let Some(bin) = real_worker() else {
         assert!(
             std::env::var("ONECAD_REQUIRE_WORKER").as_deref() != Ok("1"),
@@ -140,7 +146,7 @@ async fn connected_worker() -> Option<WorkerManager> {
         wm.wait_ready(Duration::from_secs(10)).await,
         "worker must connect"
     );
-    Some(wm)
+    Some(Session::new(wm))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -151,27 +157,8 @@ async fn corpus_cases_execute_9_of_9() {
         return;
     };
 
-    let mut epoch = WorkerEpoch(1);
-    let mut executed: Vec<String> = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
-
-    for case in &cases {
-        epoch = match reset_document(&wm, &case.id, epoch).await {
-            Ok(next) => next,
-            Err(e) => {
-                failures.push(format!("{}: {e}", case.id));
-                continue;
-            }
-        };
-        match execute_case(&wm, case, epoch).await {
-            Ok(next_epoch) => {
-                epoch = next_epoch;
-                executed.push(case.id.clone());
-            }
-            Err(e) => failures.push(format!("{}: {e}", case.id)),
-        }
-    }
-
+    let (evidence, failures, _) = run_corpus(&wm, &cases, WorkerEpoch(1)).await;
+    let executed: Vec<String> = evidence.into_iter().map(|run| run.case).collect();
     wm.shutdown().await;
     assert_complete(&paths, &executed, &failures);
     eprintln!(
