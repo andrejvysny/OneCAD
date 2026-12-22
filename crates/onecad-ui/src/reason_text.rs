@@ -18,7 +18,10 @@ pub(crate) fn text(diagnostic: &Diagnostic) -> Option<String> {
             field("extrude", "leg").as_ref(),
             field("extrude", "resolvedDistance").as_ref(),
         )),
-        "SHELL_CONSTRUCTION_FAILED" => Some(shell(field("shell", "offsetError").as_ref())),
+        "SHELL_CONSTRUCTION_FAILED" => Some(
+            shell_facts(&diagnostic.message)
+                .unwrap_or_else(|| shell(field("shell", "offsetError").as_ref())),
+        ),
         "STEP_GEOMETRY_OMITTED" => Some(format!(
             "STEP import kept only solids and skipped surface geometry: {}",
             diagnostic.message
@@ -99,6 +102,15 @@ fn wrong_side(leg: Option<&Value>, resolved: Option<&Value>) -> String {
         "{leg} reaches its target on the other side{depth}. \
          Choose a target on that direction's own side."
     )
+}
+
+/// The opening facts the worker measured (SCHEMA §7.3), when it named any. The prefix
+/// is dropped so the longest clause, with its advice, survives the toast's length cap.
+fn shell_facts(message: &str) -> Option<String> {
+    let clause = message.strip_prefix("Shell operation failed: ")?.trim();
+    let mut chars = clause.chars();
+    let first = chars.next()?;
+    Some(first.to_uppercase().chain(chars).collect())
 }
 
 fn shell(offset_error: Option<&Value>) -> String {

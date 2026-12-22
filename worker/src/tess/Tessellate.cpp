@@ -13,8 +13,10 @@
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <GeomAdaptor_Curve.hxx>
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_Shape.hxx>
+#include <Geom_OffsetCurve.hxx>
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TColStd_Array1OfReal.hxx>
@@ -142,29 +144,73 @@ CurveSample sample_interval_end(const BRepAdaptor_Curve& curve, double end, doub
     return sample;
 }
 
-// Interior probes per span. A polynomial piece of degree d leaves its chord in at
-// most d-1 lobes, so four probes per lobe cannot all land on crossings. Never fewer
-// than seven, which also serves rational and non-spline curves.
-int interior_probes(const BRepAdaptor_Curve& curve) {
-    const auto type = curve.GetType();
-    if (type != GeomAbs_BSplineCurve && type != GeomAbs_BezierCurve) return 7;
-    return std::max(7, 4 * (curve.Degree() - 1) - 1);
+bool has_degree(GeomAbs_CurveType type) {
+    return type == GeomAbs_BSplineCurve || type == GeomAbs_BezierCurve;
 }
 
-bool span_needs_split(const BRepAdaptor_Curve& curve, const CurveSample& start,
-                      const CurveSample& end, double lin, double ang, int probes) {
+// Degree that bounds how often one natural interval can cross a chord; 0 when the
+// curve kind has none. An offset adds distance * normal to its basis: for a basis of
+// degree d the normal varies, to leading order, with the squared slope, of degree
+// 2(d-1). That is an estimate for steep curves, where the angular criterion splits.
+int lobe_degree(const BRepAdaptor_Curve& curve) {
+    if (has_degree(curve.GetType())) return curve.Degree();
+    if (curve.GetType() != GeomAbs_OffsetCurve || !curve.Is3DCurve()) return 0;
+    const GeomAdaptor_Curve basis(curve.Curve().OffsetCurve()->BasisCurve());
+    if (!has_degree(basis.GetType())) return 0;
+    return std::max(basis.Degree(), 2 * (basis.Degree() - 1));
+}
+
+// Interior probes per natural interval. A piece of degree d leaves its chord in at
+// most d-1 lobes, so four probes per lobe cannot all land on crossings. Never fewer
+// than seven, which is all a curve kind without a degree gets.
+int interior_probes(const BRepAdaptor_Curve& curve) {
+    return std::max(7, 4 * (lobe_degree(curve) - 1) - 1);
+}
+
+// Whether `sample` is too far from the chord start-end, or turned too far from
+// either end of it.
+bool leaves_chord(const CurveSample& sample, const CurveSample& start, const CurveSample& end,
+                  double lin, double ang) {
     // A lobe peaks between probes: with four per lobe the nearest one still reads
     // cos(pi/8) = 0.92 of a sinusoidal peak, hence the margin. This is sampling, not
     // a certified enclosure.
     constexpr double kProbeMargin = 0.9;
-    if (exceeds_angular_deflection(start, end, ang)) return true;
+    return point_to_segment_distance(sample.point, start.point, end.point) > kProbeMargin * lin ||
+           exceeds_angular_deflection(start, sample, ang) ||
+           exceeds_angular_deflection(sample, end, ang);
+}
+
+// Probes the parameter range from-to, within one natural interval, against the chord.
+bool range_leaves_chord(const BRepAdaptor_Curve& curve, double from, double to,
+                        const CurveSample& start, const CurveSample& end, double lin, double ang,
+                        int probes) {
     for (int i = 1; i <= probes; ++i) {
         const double fraction = static_cast<double>(i) / (probes + 1);
-        const CurveSample probe = sample_curve(
-            curve, start.parameter + (end.parameter - start.parameter) * fraction);
-        if (point_to_segment_distance(probe.point, start.point, end.point) > kProbeMargin * lin ||
-            exceeds_angular_deflection(start, probe, ang) ||
-            exceeds_angular_deflection(probe, end, ang)) {
+        const CurveSample probe = sample_curve(curve, from + (to - from) * fraction);
+        if (leaves_chord(probe, start, end, lin, ang)) return true;
+    }
+    return false;
+}
+
+bool span_needs_split(const BRepAdaptor_Curve& curve, const CurveSample& start,
+                      const CurveSample& end, double lin, double ang, int probes) {
+    return exceeds_angular_deflection(start, end, ang) ||
+           range_leaves_chord(curve, start.parameter, end.parameter, start, end, lin, ang, probes);
+}
+
+// Whether the natural intervals breaks[lo]..breaks[hi] need more than one chord. Every
+// interval gets its full probe count and both one-sided tangents at every inner knot,
+// so a merged run is held to the same evidence as a single interval.
+bool run_needs_split(const BRepAdaptor_Curve& curve, const std::vector<double>& breaks,
+                     std::size_t lo, std::size_t hi, double lin, double ang, int probes) {
+    const CurveSample start = sample_interval_end(curve, breaks[lo], breaks[lo + 1]);
+    const CurveSample end = sample_interval_end(curve, breaks[hi], breaks[hi - 1]);
+    if (exceeds_angular_deflection(start, end, ang)) return true;
+    for (std::size_t i = lo; i < hi; ++i) {
+        const double from = breaks[i], to = breaks[i + 1];
+        if (leaves_chord(sample_interval_end(curve, from, to), start, end, lin, ang) ||
+            leaves_chord(sample_interval_end(curve, to, from), start, end, lin, ang) ||
+            range_leaves_chord(curve, from, to, start, end, lin, ang, probes)) {
             return true;
         }
     }
@@ -176,8 +222,9 @@ bool span_needs_split(const BRepAdaptor_Curve& curve, const CurveSample& start,
 //
 // A circular arc deviates most at its parameter midpoint, so that single probe is
 // exact and arcs keep it. Any other curve can cross its chord at the midpoint with
-// equal end tangents (a symmetric S), so it starts from its natural intervals and is
-// probed throughout each span (ONECAD-60).
+// equal end tangents (a symmetric S), so it is probed throughout each natural interval
+// (ONECAD-60). Runs of intervals are halved by knot index until one chord fits, so a
+// dense spline costs points for its shape, not for its knots.
 std::vector<gp_Pnt> sample_edge(const BRepAdaptor_Curve& curve, double lin,
                                 double ang) {
     const bool circle = curve.GetType() == GeomAbs_Circle;
@@ -208,11 +255,21 @@ std::vector<gp_Pnt> sample_edge(const BRepAdaptor_Curve& curve, double lin,
         return points;
     }
     const std::vector<double> breaks = natural_breaks(curve);
-    for (std::size_t i = 1; i < breaks.size(); ++i) {
-        const CurveSample start = sample_interval_end(curve, breaks[i - 1], breaks[i]);
-        if (i == 1) points.push_back(start.point);
-        subdivide(start, sample_interval_end(curve, breaks[i], breaks[i - 1]), 0);
-    }
+    points.push_back(sample_curve(curve, breaks.front()).point);
+    std::function<void(std::size_t, std::size_t)> subdivide_run;
+    subdivide_run = [&](std::size_t lo, std::size_t hi) {
+        if (hi - lo == 1) {
+            subdivide(sample_interval_end(curve, breaks[lo], breaks[hi]),
+                      sample_interval_end(curve, breaks[hi], breaks[lo]), 0);
+        } else if (run_needs_split(curve, breaks, lo, hi, lin, ang, probes)) {
+            const std::size_t middle = lo + (hi - lo) / 2;
+            subdivide_run(lo, middle);
+            subdivide_run(middle, hi);
+        } else {
+            points.push_back(sample_curve(curve, breaks[hi]).point);
+        }
+    };
+    subdivide_run(0, breaks.size() - 1);
     return points;
 }
 

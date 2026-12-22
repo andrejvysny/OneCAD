@@ -28,6 +28,7 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_Curve.hxx>
+#include <Geom_OffsetCurve.hxx>
 #include <Standard_Failure.hxx>
 #include <TColStd_Array1OfInteger.hxx>
 #include <TColStd_Array1OfReal.hxx>
@@ -248,6 +249,73 @@ void test_other_spline_families() {
                  {.smooth = false, .max_points = 80});
 }
 
+// Clamped uniform cubic through many poles: one knot span per pole, as imported and
+// intersection curves have.
+Handle(Geom_Curve) dense_cubic(const std::function<double(double)>& height) {
+    constexpr int kPoles = 1200;
+    std::vector<gp_Pnt> poles;
+    std::vector<double> knots;
+    std::vector<int> mults;
+    for (int i = 0; i < kPoles; ++i) {
+        const double x = 100.0 * i / (kPoles - 1);
+        poles.emplace_back(x, height(x), 0);
+    }
+    for (int i = 0; i <= kPoles - 3; ++i) {
+        knots.push_back(i);
+        mults.push_back(i == 0 || i == kPoles - 3 ? 4 : 1);
+    }
+    return bspline(poles, knots, mults, 3);
+}
+
+// The point count follows the shape, not the knot count: every point is a segment of
+// the 500,000-segment scene budget. A feature a few spans wide must still show.
+void test_dense_knots() {
+    check_curved("dense_smooth",
+                 swept(dense_cubic([](double x) { return 2.0 * std::sin(0.03 * x); })),
+                 {.max_points = 40});
+    check_curved("dense_local_bump", swept(dense_cubic([](double x) {
+                     const double d = (x - 61.7) / 0.5;
+                     return 2.0 * std::exp(-d * d);
+                 })),
+                 {.max_points = 200});
+}
+
+// Height prod (x - k/8)^2, k = 0..8: touches its chord tangentially at every eighth, so
+// seven evenly spaced probes read a straight line. An offset of it does the same.
+void test_offset_of_a_high_degree_curve() {
+    std::vector<double> c{1.0};  // power basis, low order first
+    for (int k = 0; k <= 8; ++k) {
+        for (int twice = 0; twice < 2; ++twice) {
+            std::vector<double> next(c.size() + 1, 0.0);
+            for (std::size_t i = 0; i < c.size(); ++i) {
+                next[i + 1] += c[i];
+                next[i] -= c[i] * k / 8.0;
+            }
+            c = next;
+        }
+    }
+    double peak = 0.0;
+    for (int i = 0; i <= 1000; ++i) {
+        double value = 1.0;
+        for (int k = 0; k <= 8; ++k) value *= (i / 1000.0 - k / 8.0) * (i / 1000.0 - k / 8.0);
+        peak = std::max(peak, value);
+    }
+    const auto choose = [](int n, int k) {
+        return std::exp(std::lgamma(n + 1) - std::lgamma(k + 1) - std::lgamma(n - k + 1));
+    };
+    const int degree = static_cast<int>(c.size()) - 1;
+    std::vector<gp_Pnt> poles;
+    for (int j = 0; j <= degree; ++j) {
+        double b = 0.0;
+        for (int i = 0; i <= j; ++i) b += choose(j, i) / choose(degree, i) * c[i];
+        poles.emplace_back(100.0 * j / degree, 3.0 * b / peak, 0);
+    }
+    const Handle(Geom_Curve) basis = new Geom_BezierCurve(poles_of(poles));
+    check_curved("dyadic_tangencies", swept(basis));
+    check_curved("offset_dyadic_tangencies",
+                 swept(new Geom_OffsetCurve(basis, 0.5, gp_Dir(0, 0, 1))));
+}
+
 std::uint64_t fnv(const std::vector<std::uint8_t>& bytes) {
     std::uint64_t hash = 1469598103934665603ULL;
     for (const std::uint8_t b : bytes) hash = (hash ^ b) * 1099511628211ULL;
@@ -315,6 +383,8 @@ int main() {
     try {
         test_curves_that_defeat_a_midpoint_probe();
         test_other_spline_families();
+        test_dense_knots();
+        test_offset_of_a_high_degree_curve();
         test_lines_and_circles_are_unchanged();
     } catch (const Standard_Failure& failure) {
         check(false, std::string("OCCT exception ") + failure.GetMessageString());

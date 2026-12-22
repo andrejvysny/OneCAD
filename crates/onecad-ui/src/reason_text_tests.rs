@@ -96,6 +96,42 @@ fn shell_construction_names_offset_error() {
     }
 }
 
+// Real worker texts (ShellOp.cpp limits_clause): the toast must show the measured
+// fact and the whole advice, not the generic hole advice, which is a dead end when
+// the opening is also tangent to a fillet (ONECAD-243/244).
+#[test]
+fn shell_construction_prefers_the_measured_opening_facts() {
+    let hole_and_fillet = "the selected opening is crossed by a hole and is tangent-continuous \
+         to a kept face (for example a fillet); Shell does not support this opening. \
+         Choose a different opening.";
+    let hole = "the selected opening is crossed by a hole. Try a smaller thickness or a \
+         different opening.";
+    for clause in [hole_and_fillet, hole] {
+        let message = format!("Shell operation failed: {clause}");
+        let d = diag(
+            Severity::Error,
+            "SHELL_CONSTRUCTION_FAILED",
+            &message,
+            Some(json!({ "shell": { "offsetError": "UnknownError" } })),
+        );
+        assert_eq!(shown(&d), format!("T{}", &clause[1..]));
+        let refused = onecad_app::error::ApiError::OpFailed {
+            message: message.clone(),
+            diagnostics: vec![d.clone()],
+        };
+        assert_eq!(api_error(&refused), shown(&d));
+        assert_eq!(
+            feature_status(&feature(Some(&message), vec![d.clone()])),
+            text(&d)
+        );
+    }
+    // No clause: the generic text stays.
+    for message in ["Shell operation failed", "Shell operation failed: "] {
+        let d = diag(Severity::Error, "SHELL_CONSTRUCTION_FAILED", message, None);
+        assert!(shown(&d).starts_with("Kernel could not build this shell. "));
+    }
+}
+
 #[test]
 fn a_mapped_warning_never_replaces_an_unmapped_failure() {
     let invalid = error("GEOMETRY_INVALID", json!({}));

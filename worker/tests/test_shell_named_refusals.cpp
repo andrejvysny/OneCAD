@@ -222,8 +222,16 @@ void test_through_hole_opening() {
         const auto& d = r.outcome.diagnostics;
         check(!d.empty() && d[0].value("code", "") == "SHELL_CONSTRUCTION_FAILED",
               tag + ": keeps SHELL_CONSTRUCTION_FAILED");
+        // The exact text crates/onecad-ui/src/reason_text_tests.rs presents: the host drops
+        // the prefix and its toast cuts at 180 characters, which would lose the advice.
+        check(!d.empty() && d[0].value("message", "") ==
+                                "Shell operation failed: the selected opening is crossed by a hole and "
+                                "is tangent-continuous to a kept face (for example a fillet); Shell does "
+                                "not support this opening. Choose a different opening.",
+              tag + ": diagnostic text the host presents (" + m + ")");
     }
 }
+
 // The hole alone is not the ONECAD-244 cause on the pinned kernel: without the fillet
 // the same Ø6.6 block shells exactly (cavity minus the tube of outer radius rh + t
 // the hole wall keeps). A through-holed body that DOES fail (Ø12 box, measured
