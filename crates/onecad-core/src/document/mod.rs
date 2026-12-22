@@ -174,6 +174,15 @@ impl Document {
         quarantine::validate_consumers(self)
     }
 
+    /// Makes this content a document of its own under `id` (a copy of a template).
+    ///
+    /// Only the document id changes. `root_definition_id` was derived from the first
+    /// id, but occurrences, joints and quarantined bindings name it, and like every
+    /// other stored id it has meaning only inside this document.
+    pub fn assume_identity(&mut self, id: DocumentId) {
+        self.id = id;
+    }
+
     /// A fresh, empty document with the current schema version.
     #[must_use]
     pub fn new(id: DocumentId) -> Self {
@@ -616,6 +625,21 @@ mod tests {
         assert_eq!(back.timeline.state(1), Some(&StepState::NeedsRepair));
         assert_eq!(back.timeline.state(0), Some(&StepState::Dirty));
         assert_eq!(back.timeline.state(2), Some(&StepState::Dirty));
+    }
+
+    #[test]
+    fn a_new_identity_changes_the_document_id_and_nothing_else() {
+        let mut doc = Document::new(DocumentId(Uuid::from_u128(1)));
+        doc.timeline.insert_at_cursor(extrude(0x10));
+        let mut expected = serde_json::to_value(&doc).unwrap();
+        let fresh = DocumentId(Uuid::from_u128(2));
+        doc.assume_identity(fresh);
+        expected["id"] = serde_json::to_value(fresh).unwrap();
+        let stored = serde_json::to_value(&doc).unwrap();
+        assert_eq!(stored, expected);
+        let back: Document = serde_json::from_value(stored).unwrap();
+        assert_eq!(back.id, fresh);
+        assert_eq!(back.root_definition_id, doc.root_definition_id);
     }
 
     #[test]

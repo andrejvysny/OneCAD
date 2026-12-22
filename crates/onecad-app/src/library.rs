@@ -2087,7 +2087,7 @@ async fn replay_and_bake(
         engine,
         meshes,
         solver,
-        false,
+        crate::document_runtime::OpenMode::Part,
         budget.clone(),
     )
     .map_err(|e| {
@@ -2735,8 +2735,9 @@ pub async fn save_as_template(
 
 /// Starts a NEW untitled document from a template (spec §8).
 ///
-/// The template's container is opened like any other document and then
-/// DETACHED from its file, so the copy is untitled and dirty and the first Save
+/// The template's container is opened under a fresh document id, so any number of
+/// copies can be open at once, each with its own autosave and crash marker. It is
+/// then DETACHED from its file, so the copy is untitled and dirty and the first Save
 /// prompts for a location. That detach is the whole of the template's
 /// immutability: nothing marks the file read-only, it simply is never the save
 /// target.
@@ -2752,12 +2753,13 @@ pub async fn new_from_template(
     })?;
 
     state.ensure_document_capacity()?;
-    let mut rt =
-        crate::api::open_runtime_over_new_backend_blocking(state, entry.document_path.clone())
-            .await?;
+    let mut rt = crate::api::open_runtime_over_new_backend_blocking(
+        state,
+        entry.document_path.clone(),
+        crate::document_runtime::OpenMode::Copy,
+    )
+    .await?;
     rt.detach_from_file(&entry.name);
-    // The copy keeps the template's identity, so a second untitled copy open in
-    // another host is refused rather than sharing its autosave and recovery state.
     let claim = match state.claim_document(rt.document_uuid()) {
         Ok(claim) => claim,
         Err(error) => {

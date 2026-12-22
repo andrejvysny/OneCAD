@@ -488,6 +488,28 @@ enum SessionSquash {
     NetStep,
 }
 
+/// What opening a container makes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenMode {
+    /// The stored document, refused when it holds an assembly.
+    Part,
+    /// The stored document, assembly included.
+    Assembly,
+    /// A new document with the stored part's content. Its id is minted before anything
+    /// is keyed by it: ownership, autosave, crash marker and component sessions.
+    Copy,
+}
+
+impl OpenMode {
+    pub(crate) fn stored(assembly: bool) -> Self {
+        if assembly {
+            Self::Assembly
+        } else {
+            Self::Part
+        }
+    }
+}
+
 /// An admitted checkpoint mint (SCHEMA §7.7): the head step to save, plus the
 /// fencing tokens the artifacts must still match when they come back.
 /// [`DocumentRuntime::prepare_checkpoint`] issues one; only
@@ -1033,7 +1055,14 @@ impl DocumentRuntime {
         meshes: Arc<dyn MeshProvider>,
         solver: Arc<dyn SolverEngine>,
     ) -> Result<Self, IoError> {
-        Self::open_with_assembly(path, engine, meshes, solver, false, Default::default())
+        Self::open_with_budget(
+            path,
+            engine,
+            meshes,
+            solver,
+            OpenMode::Part,
+            Default::default(),
+        )
     }
 
     /// Opens an assembly for an explicit assembly-aware host; geometry must be replayed.
@@ -1046,7 +1075,14 @@ impl DocumentRuntime {
         meshes: Arc<dyn MeshProvider>,
         solver: Arc<dyn SolverEngine>,
     ) -> Result<Self, IoError> {
-        Self::open_with_assembly(path, engine, meshes, solver, true, Default::default())
+        Self::open_with_budget(
+            path,
+            engine,
+            meshes,
+            solver,
+            OpenMode::Assembly,
+            Default::default(),
+        )
     }
 
     pub(crate) fn open_with_budget(
@@ -1054,25 +1090,11 @@ impl DocumentRuntime {
         engine: Arc<dyn GeometryEngine>,
         meshes: Arc<dyn MeshProvider>,
         solver: Arc<dyn SolverEngine>,
-        allow_assembly: bool,
-        budget: crate::resource_admission::ArchiveBudget,
-    ) -> Result<Self, IoError> {
-        Self::open_with_assembly(path, engine, meshes, solver, allow_assembly, budget)
-    }
-
-    pub(crate) fn set_archive_budget(&mut self, budget: crate::resource_admission::ArchiveBudget) {
-        self.archive_budget = budget;
-    }
-    fn open_with_assembly(
-        path: &Path,
-        engine: Arc<dyn GeometryEngine>,
-        meshes: Arc<dyn MeshProvider>,
-        solver: Arc<dyn SolverEngine>,
-        allow_assembly: bool,
+        mode: OpenMode,
         budget: crate::resource_admission::ArchiveBudget,
     ) -> Result<Self, IoError> {
         let loaded = ContainerReader::open(path)?;
-        if !allow_assembly
+        if mode != OpenMode::Assembly
             && (!loaded.document().definitions.is_empty()
                 || !loaded.document().assembly.occurrences.is_empty()
                 || !loaded.document().assembly.joints.is_empty())
@@ -1087,7 +1109,10 @@ impl DocumentRuntime {
             .migration_report
             .as_ref()
             .is_some_and(|report| report.applied);
-        let doc = loaded.document().clone();
+        let mut doc = loaded.document().clone();
+        if mode == OpenMode::Copy {
+            doc.assume_identity(DocumentId::new());
+        }
         let title = title_for_path(path);
         let mut rt = Self::from_document(
             doc,
@@ -1110,6 +1135,10 @@ impl DocumentRuntime {
         rt.load_open_caches(&loaded);
         rt.repair_loaded_parameters()?;
         Ok(rt)
+    }
+
+    pub(crate) fn set_archive_budget(&mut self, budget: crate::resource_admission::ArchiveBudget) {
+        self.archive_budget = budget;
     }
 
     fn from_document(

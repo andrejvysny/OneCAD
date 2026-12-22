@@ -99,7 +99,7 @@ use onecad_core::regen::{
 };
 
 use crate::autosave;
-use crate::document_runtime::{DocumentRuntime, RegenReport, SaveCaches};
+use crate::document_runtime::{DocumentRuntime, OpenMode, RegenReport, SaveCaches};
 use crate::dto::{dimension_name, variable_dtos, EvaluatedExpressionDto};
 use crate::dto::{
     BeginGestureDto, CancelSketchDto, DocumentModuleDto, DocumentProjection, DocumentSnapshotDto,
@@ -132,7 +132,8 @@ pub fn open_runtime_over_new_backend(
     path: &Path,
 ) -> Result<DocumentRuntime, ApiError> {
     let (engine, meshes, solver, query) = state.make_backend_with_query();
-    DocumentRuntime::open_with_budget(path, engine, meshes, solver, false, state.archive_budget())
+    let budget = state.archive_budget();
+    DocumentRuntime::open_with_budget(path, engine, meshes, solver, OpenMode::Part, budget)
         .map(|mut rt| {
             rt.bind_geometry_read_query(query)
                 .expect("fresh runtime has no geometry-read provider");
@@ -158,23 +159,15 @@ pub fn open_runtime_over_new_backend(
 /// (`JoinError` — a panic) — either way [`AppState::make_backend`]'s staged swap
 /// must not be left dangling, or a surviving document loses its worker for
 /// nothing.
-pub async fn open_runtime_over_new_backend_blocking(
+pub(crate) async fn open_runtime_over_new_backend_blocking(
     state: &AppState,
     path: PathBuf,
-) -> Result<DocumentRuntime, ApiError> {
-    open_runtime_over_new_backend_blocking_mode(state, path, false).await
-}
-
-async fn open_runtime_over_new_backend_blocking_mode(
-    state: &AppState,
-    path: PathBuf,
-    assembly: bool,
+    mode: OpenMode,
 ) -> Result<DocumentRuntime, ApiError> {
     let (engine, meshes, solver, query) = state.make_backend_with_query();
     let budget = state.archive_budget();
     match tokio::task::spawn_blocking(move || {
-        let result =
-            DocumentRuntime::open_with_budget(&path, engine, meshes, solver, assembly, budget);
+        let result = DocumentRuntime::open_with_budget(&path, engine, meshes, solver, mode, budget);
         result.map(|mut rt| {
             rt.bind_geometry_read_query(query)
                 .expect("fresh runtime has no geometry-read provider");
@@ -388,8 +381,12 @@ async fn open_document_mode(
     // Ownership first: a path open elsewhere is focused, not opened twice.
     let path_claim = state.claim_path(Path::new(&path))?;
     state.ensure_document_capacity()?;
-    let rt =
-        open_runtime_over_new_backend_blocking_mode(state, PathBuf::from(&path), assembly).await?;
+    let rt = open_runtime_over_new_backend_blocking(
+        state,
+        PathBuf::from(&path),
+        OpenMode::stored(assembly),
+    )
+    .await?;
     let document_claim = match state.claim_document(rt.document_uuid()) {
         Ok(claim) => claim,
         Err(error) => {
@@ -1430,9 +1427,12 @@ async fn recover_document_mode(
     state.ensure_document_capacity()?;
     // Restore: open the autosave container as the live document. Anything below that
     // fails leaves the offer pending, so the user can try again or discard.
-    let mut rt =
-        open_runtime_over_new_backend_blocking_mode(state, offer.autosave_path.clone(), assembly)
-            .await?;
+    let mut rt = open_runtime_over_new_backend_blocking(
+        state,
+        offer.autosave_path.clone(),
+        OpenMode::stored(assembly),
+    )
+    .await?;
     if rt.document_uuid() != id {
         state.rollback_backend();
         return Err(ApiError::InvalidCommand(

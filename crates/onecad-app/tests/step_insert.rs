@@ -43,6 +43,8 @@ use onecad_protocol::mesh::validate_mesh_blob;
 
 #[path = "step_insert/omission.rs"]
 mod omission;
+#[path = "step_insert/template.rs"]
+mod template;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Host harness

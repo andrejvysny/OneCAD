@@ -5693,7 +5693,9 @@ Rust-readable envelope. Blobs stream on the bulk lane.
   retained step that is neither listed nor `stepIndex` itself. A listed step the
   worker does not hold is ignored; `[]` keeps only `stepIndex`. Rust always sends the
   list as it stood BEFORE this save, so a save whose artifacts Rust then discards
-  (an edit overtook it) has erased nothing Rust still offers.
+  (an edit overtook it) has erased nothing Rust still offers. A save the worker serves
+  only after a newer one can erase that newer step; its restore then answers
+  `restored:false`, which costs a replay and nothing else.
 - **Hard cap.** The worker never holds more than **8** checkpoints. Above it the least
   recently saved step goes first, listed or not; the step just saved never goes. The
   cap exists for a caller that sends no list and MUST stay above Rust's ladder width
