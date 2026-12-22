@@ -12,21 +12,30 @@
 //
 // No test framework (matches the prototype style): exit code == failure count.
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "BRepPrimAPI_MakeBox.hxx"
+#include "BRep_Builder.hxx"
 #include "TopExp.hxx"
+#include "TopExp_Explorer.hxx"
 #include "TopTools_IndexedMapOfShape.hxx"
+#include "TopoDS_Face.hxx"
 #include "TopoDS_Shape.hxx"
+#include "TopoDS_Shell.hxx"
+#include "TopoDS_Solid.hxx"
 #include "elementmap/ElementMapPartition.h"
+#include "io/BrepCodec.h"
 #include "nlohmann/json.hpp"
 #include "session/PlanExecutor.h"
 #include "session/PreviewOp.h"
 #include "session/HistoryHash.h"
 #include "session/ScratchJob.h"
 #include "session/ShapeMetrics.h"
+#include "source_hash_util.h"
 
 using nlohmann::json;
 using onecad::protocol::Envelope;
@@ -167,6 +176,64 @@ void check_head_untouched(Session& s, const HeadFingerprint& before, const char*
                      static_cast<unsigned long long>(before.snapshot_id),
                      static_cast<unsigned long long>(after.snapshot_id));
     }
+}
+
+/// A box solid whose last face has no surface, so the mesher cannot cover it.
+TopoDS_Shape box_with_missing_face() {
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    TopExp_Explorer faces(BRepPrimAPI_MakeBox(4.0, 4.0, 4.0).Shape(), TopAbs_FACE);
+    for (int i = 0; i < 5; ++i, faces.Next()) builder.Add(shell, faces.Current());
+    TopoDS_Face missing;
+    builder.MakeFace(missing);
+    builder.Add(shell, missing);
+    TopoDS_Solid solid;
+    builder.MakeSolid(solid);
+    builder.Add(solid, shell);
+    return solid;
+}
+
+/// ONECAD-71. Modeling operations refuse such a body as input, but an import admits it
+/// quarantined, so a preview of the import is where an incomplete body reaches the mesh.
+void test_incomplete_body_is_refused_by_name(Session& session, const HeadFingerprint& base) {
+    std::vector<std::uint8_t> bytes;
+    CHECK(onecad::io::write_brep_compound(
+              {BRepPrimAPI_MakeBox(2.0, 2.0, 2.0).Shape(), box_with_missing_face()}, bytes)
+              .empty());
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() /
+        ("onecad-preview-incomplete-" + onecad::hashing::sha256_hex(bytes.data(), bytes.size()) +
+         ".brep");
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<std::streamsize>(bytes.size()));
+    const json op = {{"opType", "ImportStep"},
+                     {"opId", "op_import"},
+                     {"params",
+                      {{"sourceSha256", source_file_hash(path.string())},
+                       {"sourceName", "incomplete.brep"},
+                       {"sourceCodec", "brep"},
+                       {"healPolicy", "v1"},
+                       {"unitScale", 1.0},
+                       {"brepFormat", onecad::io::kBrepFormatVersion},
+                       {"path", path.string()}}}};
+    const Envelope resp =
+        onecad::session::handle_preview_op(session, preview_req(json{{"op", op}}));
+    std::filesystem::remove(path);
+    CHECK(resp.error.has_value());
+    if (resp.error) {
+        std::fprintf(stderr, "preview incomplete body: %s: %s\n", resp.error->code.c_str(),
+                     resp.error->message.c_str());
+        CHECK(resp.error->code == "GEOMETRY_INVALID");
+        CHECK(resp.error->message.find("no preview mesh") != std::string::npos);
+        // Ordinal 1 is the incomplete solid; ordinal 0 is healthy and meshed first.
+        CHECK(resp.error->message.find("body_op_import:1") != std::string::npos);
+    }
+    CHECK(resp.out_bin.empty());
+    CHECK(resp.bin.empty());
+    check_head_untouched(session, base, "incomplete body");
+    CHECK(!session.has_scratch());
 }
 
 }  // namespace
@@ -555,6 +622,9 @@ int main() {
         CHECK(resp.out_bin.empty());
         check_head_untouched(session, base, "cancelled fillet");
     }
+
+    // ── 15. A changed body the mesher cannot cover is an error, never a partial mesh
+    test_incomplete_body_is_refused_by_name(session, base);
 
     if (g_failures == 0) std::fprintf(stderr, "preview_op: all checks passed\n");
     return g_failures;

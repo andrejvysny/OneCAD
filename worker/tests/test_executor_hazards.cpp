@@ -334,12 +334,64 @@ void test_incomplete_body_artifact_is_a_warning() {
     CHECK(warned, "real incomplete geometry produces body-specific artifact diagnostic");
 }
 
+// ONECAD-71: the warning belongs to the LAST executed step alone, and the mesh of the
+// healthy body built before the incomplete one is dropped with the artifact.
+void test_incomplete_body_warning_belongs_to_the_last_step() {
+    Session session;
+    session.open("partial-face-two-steps", 0, 3, "determinism");
+    BRep_Builder builder;
+    TopoDS_Compound partial;
+    builder.MakeCompound(partial);
+    builder.Add(partial, BRepPrimAPI_MakeBox(2, 2, 2).Shape());
+    TopoDS_Face missing;
+    builder.MakeFace(missing);
+    builder.Add(partial, missing);
+    ScratchJob seed;
+    seed.job_id = 40;
+    seed.plan_document_revision = 0;
+    seed.prepared_snapshot_id = 1;
+    seed.history_prefix_hash = "partial-head";
+    seed.bodies.create("zz-partial", "fixture", partial);
+    session.store_prepared(std::move(seed));
+    CHECK(session.accept_prepared(40, 0, 3).ok, "two-step fixture seeds");
+    CancelToken token;
+    HandlerContext context{token, [](int) {}, [](Envelope&) {}};
+    const auto response = onecad::session::handle_execute_plan(session,
+        Envelope::request(41, "ExecutePlan", {
+            {"jobId", 41}, {"documentRevision", 0}, {"workerEpoch", 3},
+            {"expectedBaseHash", "partial-head"}, {"prefixHashes", json::array({"h1", "h2"})},
+            {"targetStep", 2},
+            {"ops", json::array({rect_sketch("op0", "sk", 3, 3), extrude_op("op1", "sk", 1, 5.0)})},
+            {"artifacts", {{"tessellate", {{"lod", "coarse"}, {"includeEdges", true}}}}}}), context);
+    CHECK(response.ok.value_or(false) && response.result.value("planPrepared", false),
+          "the two-step plan still prepares");
+    CHECK(!response.result.contains("artifacts") && response.bin.empty() && response.out_bin.empty(),
+          "no mesh is attached, not even the healthy body's (got %zu sections)",
+          response.bin.size());
+    const json steps = response.result.value("perStepResults", json::array());
+    CHECK(steps.size() == 2, "both steps report (got %zu)", steps.size());
+    std::vector<int> warnings;
+    for (const auto& step : steps) {
+        int count = 0;
+        for (const auto& diagnostic : step.value("diagnostics", json::array())) {
+            if (diagnostic.value("code", "") != "ARTIFACT_TESSELLATE_FAILED") continue;
+            ++count;
+            CHECK(diagnostic.value("message", std::string()).find("zz-partial") != std::string::npos,
+                  "the warning names the incomplete body, got %s", diagnostic.dump().c_str());
+        }
+        warnings.push_back(count);
+    }
+    CHECK((warnings == std::vector<int>{0, 1}), "exactly the last step owns the warning, got %s",
+          steps.dump().c_str());
+}
+
 }  // namespace
 
 int main() {
     test_late_cancel_does_not_strand_scratch();
     test_attach_tessellate_hook_is_a_warning();
     test_incomplete_body_artifact_is_a_warning();
+    test_incomplete_body_warning_belongs_to_the_last_step();
     const bool a = test_attach_tessellate_failure_is_a_warning("unbounded-face",
                                                               unbounded_face_shape());
     const bool b = test_attach_tessellate_failure_is_a_warning("surfaceless-face",
