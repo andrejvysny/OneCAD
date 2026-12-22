@@ -492,9 +492,12 @@ enum SessionSquash {
 /// fencing tokens the artifacts must still match when they come back.
 /// [`DocumentRuntime::prepare_checkpoint`] issues one; only
 /// [`DocumentRuntime::adopt_checkpoint`] consumes it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct CheckpointTicket {
     step: usize,
+    /// The steps cached when the mint was admitted. The ladder may prune one once the
+    /// mint is adopted, but a discarded mint leaves all of them on offer.
+    retain_steps: Vec<usize>,
     fencing: (DocumentRevision, WorkerEpoch),
 }
 
@@ -506,6 +509,12 @@ impl CheckpointTicket {
     #[must_use]
     pub fn step(&self) -> usize {
         self.step
+    }
+
+    /// The earlier steps the worker must keep (`SaveCheckpoint.retainSteps`).
+    #[must_use]
+    pub fn retain_steps(&self) -> &[usize] {
+        &self.retain_steps
     }
 }
 
@@ -4482,7 +4491,11 @@ impl DocumentRuntime {
         let Some(ticket) = self.prepare_checkpoint() else {
             return;
         };
-        if let Ok(artifacts) = self.engine.save_checkpoint(ticket.step).await {
+        let saved = self
+            .engine
+            .save_checkpoint(ticket.step, &ticket.retain_steps)
+            .await;
+        if let Ok(artifacts) = saved {
             self.adopt_checkpoint(ticket, artifacts);
         }
     }
@@ -4545,6 +4558,7 @@ impl DocumentRuntime {
         }
         Some(CheckpointTicket {
             step: head_step,
+            retain_steps: self.checkpoint_steps(),
             fencing,
         })
     }
@@ -4589,7 +4603,7 @@ impl DocumentRuntime {
         self.checkpoints.list().len()
     }
 
-    /// The steps the cached checkpoints sit at, ascending (tests / diagnostics).
+    /// The steps the cached checkpoints sit at, ascending.
     #[must_use]
     pub fn checkpoint_steps(&self) -> Vec<usize> {
         let mut steps: Vec<usize> = self.checkpoints.list().iter().map(|m| m.step).collect();

@@ -569,11 +569,29 @@ bool Session::discard_prepared(std::uint64_t /*job_id*/) {
     return true;
 }
 
-CheckpointState Session::save_checkpoint(std::uint64_t step) {
+void Session::evict_checkpoints(std::uint64_t saved,
+                                const std::optional<std::set<std::uint64_t>>& retain) {
+    if (retain.has_value()) {
+        std::erase_if(checkpoints_, [&](const auto& entry) {
+            return entry.first != saved && !retain->contains(entry.first);
+        });
+    }
+    while (checkpoints_.size() > kMaxRetainedCheckpoints) {
+        checkpoints_.erase(std::min_element(
+            checkpoints_.begin(), checkpoints_.end(), [](const auto& a, const auto& b) {
+                return a.second.save_order < b.second.save_order;
+            }));
+    }
+}
+
+CheckpointState Session::save_checkpoint(std::uint64_t step,
+                                         const std::optional<std::set<std::uint64_t>>& retain) {
     std::lock_guard<std::mutex> lk(mu_);
     CheckpointState st{bodies_, partition_, input_evidence_, *topology_owners_,
                        history_prefix_hash_, gear_bodies_};
-    checkpoints_[step] = st;  // supersede any earlier checkpoint at this step
+    // Supersede any earlier checkpoint at this step.
+    checkpoints_[step] = RetainedCheckpoint{st, ++checkpoint_save_counter_};
+    evict_checkpoints(step, retain);
     return st;
 }
 
@@ -587,7 +605,7 @@ RestoreOutcome Session::restore_checkpoint(std::uint64_t step, const std::string
         out.restored = false;  // absent (e.g. post-restart) ⇒ Rust replays from 0
         return out;
     }
-    const CheckpointState& st = it->second;
+    const CheckpointState& st = it->second.state;
     if (st.solver_policy_version != policy::kSolverPolicyVersion) {
         out.restored = false;
         return out;

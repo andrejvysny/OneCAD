@@ -12,8 +12,8 @@
 // and the plan that names the base in §7.2 `baseCheckpoint` still sees the head. Fenced
 // on workerEpoch; an ABSENT checkpoint (e.g. after a worker restart) reports
 // `restored:false` so Rust replays from 0 (Invariant 7 — the cache degrades to replay,
-// never a wrong result). Rust persists the SaveCheckpoint bytes into the .onecad
-// container for durability.
+// never a wrong result). SaveCheckpoint's optional `retainSteps` names the steps Rust
+// still offers; the others are erased, and a hard cap bounds a caller without a list.
 #pragma once
 
 #include "protocol/Envelope.h"

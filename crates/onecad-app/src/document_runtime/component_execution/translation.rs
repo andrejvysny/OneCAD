@@ -326,7 +326,7 @@ async fn save_bound_checkpoint(
         .prepare_checkpoint()
         .ok_or_else(|| invalid("component checkpoint is not current"))?;
     let artifacts = worker
-        .save_component_checkpoint(ticket.step)
+        .save_component_checkpoint(ticket.step, &ticket.retain_steps)
         .await
         .map_err(|e| ApiError::Worker(e.to_string()))?;
     runtime.adopt_checkpoint(ticket, artifacts);

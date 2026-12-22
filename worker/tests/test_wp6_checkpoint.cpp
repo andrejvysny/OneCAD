@@ -11,8 +11,10 @@
 // the base's contents and the plan that consumes them are test_restored_base.cpp.
 // An absent step ⇒ restored:false (Rust would replay from 0).
 // No framework: exit code == failure count.
+#include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "io/Checkpoint.h"
 #include "nlohmann/json.hpp"
@@ -63,6 +65,106 @@ std::string build_box(Session& s, double w, double h, double dist) {
         s, Envelope::request(1, "AcceptPrepared",
                              json{{"jobId", 1}, {"documentRevision", 0}, {"workerEpoch", 3}}));
     return onecad::session::geometry_signature(s.bodies_copy());
+}
+Envelope save_step(Session& s, std::uint64_t step, const json& retain = json()) {
+    json args = {{"stepIndex", step}};
+    if (!retain.is_null()) args["retainSteps"] = retain;
+    return onecad::io::handle_save_checkpoint(s, Envelope::request(20, "SaveCheckpoint", args));
+}
+
+json restore_step(Session& s, std::uint64_t step, const std::string& expected_hash) {
+    return onecad::io::handle_restore_checkpoint(
+               s, Envelope::request(21, "RestoreCheckpoint",
+                                    json{{"stepIndex", step}, {"checkpointId", "ckpt_probe"},
+                                         {"expectedHistoryPrefixHash", expected_hash},
+                                         {"workerEpoch", 3}}))
+        .result;
+}
+
+// The steps the worker still holds. A hash no head ever had makes a held step answer
+// drift and an absent one answer neither, so the probe never parks a base.
+std::vector<std::uint64_t> held_steps(Session& s, std::uint64_t limit) {
+    std::vector<std::uint64_t> held;
+    for (std::uint64_t step = 0; step < limit; ++step) {
+        if (restore_step(s, step, "no-such-hash").value("driftDetected", false)) held.push_back(step);
+    }
+    return held;
+}
+
+std::string text(const std::vector<std::uint64_t>& steps) { return json(steps).dump(); }
+
+// ONECAD-374: a full head per saved step was kept until the session closed.
+void saves_without_a_retain_list_stay_bounded() {
+    Session s;
+    s.open("doc", 0, 3, "determinism");
+    const std::string small = build_box(s, 10, 10, 10);
+    save_step(s, 0);
+    const std::string big = build_box(s, 20, 20, 20);
+    check(restore_step(s, 0, "b").value("restored", false), "retention: step 0 restores");
+    for (std::uint64_t step = 1; step < 50; ++step) save_step(s, step);
+    const auto held = held_steps(s, 60);
+    check(held == std::vector<std::uint64_t>{42, 43, 44, 45, 46, 47, 48, 49},
+          "retention: 50 saves without a list hold the newest 8, got " + text(held));
+
+    const auto head = s.head();
+    const json gone = restore_step(s, 0, "b");
+    check(!gone.value("restored", true) && !gone.value("driftDetected", true),
+          "retention: an evicted step answers restored:false without drift");
+    check(gone.value("snapshotId", std::uint64_t{0}) == head.snapshot_id &&
+              s.head().snapshot_id == head.snapshot_id &&
+              s.head().history_prefix_hash == head.history_prefix_hash &&
+              onecad::session::geometry_signature(s.bodies_copy()) == big,
+          "retention: eviction and the failed restore leave the head unchanged");
+
+    // The base was restored BEFORE its step was evicted: it is a copy of its own.
+    check(s.has_restored_base(), "retention: eviction leaves the restored base in place");
+    CancelToken tok;
+    HandlerContext ctx{tok, [](int) {}, [](Envelope&) {}};
+    const json plan = {{"jobId", 9}, {"documentRevision", 0}, {"workerEpoch", 3},
+                       {"expectedBaseHash", "b"}, {"prefixHashes", json::array()},
+                       {"targetStep", 0}, {"ops", json::array()},
+                       {"baseCheckpoint", {{"stepIndex", 0}, {"checkpointId", "ckpt_probe"}}}};
+    const Envelope prepared =
+        onecad::session::handle_execute_plan(s, Envelope::request(9, "ExecutePlan", plan), ctx);
+    check(prepared.ok.value_or(false), "retention: a plan over the base of an evicted step prepares");
+    onecad::session::handle_accept_prepared(
+        s, Envelope::request(9, "AcceptPrepared",
+                             json{{"jobId", 9}, {"documentRevision", 0}, {"workerEpoch", 3}}));
+    check(onecad::session::geometry_signature(s.bodies_copy()) == small,
+          "retention: that plan publishes the geometry of the evicted step");
+}
+
+// The list names what Rust still offers: it decides, never the age of a save.
+void a_retain_list_erases_exactly_the_other_steps() {
+    Session s;
+    s.open("doc", 0, 3, "determinism");
+    build_box(s, 10, 10, 10);
+    for (std::uint64_t step = 0; step < 6; ++step) save_step(s, step);
+    save_step(s, 6, json::array({0, 3, 77}));
+    check(held_steps(s, 80) == std::vector<std::uint64_t>{0, 3, 6},
+          "retention: listed steps and the saved one stay, got " + text(held_steps(s, 80)));
+    for (std::uint64_t step = 7; step < 50; ++step) save_step(s, step, json::array({0, 3}));
+    check(held_steps(s, 80) == std::vector<std::uint64_t>{0, 3, 49},
+          "retention: the oldest listed step is never aged out, got " + text(held_steps(s, 80)));
+
+    // §4: a malformed optional is an absent one, so it may not erase anything itself.
+    for (const json& bad : {json("0"), json{{"0", 1}}, json::array({0, -3}), json::array({0, "3"}),
+                            json::array({0, 1.5}), json(nullptr)}) {
+        json args = {{"stepIndex", 49}, {"retainSteps", bad}};
+        onecad::io::handle_save_checkpoint(s, Envelope::request(22, "SaveCheckpoint", args));
+        check(held_steps(s, 80) == std::vector<std::uint64_t>{0, 3, 49},
+              "retention: malformed retainSteps " + bad.dump() + " erases nothing");
+    }
+
+    json all = json::array();
+    for (std::uint64_t step = 0; step < 50; ++step) {
+        all.push_back(step);
+        save_step(s, step, all);
+    }
+    check(held_steps(s, 80).size() == 8,
+          "retention: the cap bounds a list too, got " + text(held_steps(s, 80)));
+    save_step(s, 50, json::array());
+    check(held_steps(s, 80) == std::vector<std::uint64_t>{50}, "retention: an empty list keeps one");
 }
 }  // namespace
 
@@ -125,6 +227,9 @@ int main() {
                              json{{"stepIndex", 99}, {"workerEpoch", 3}}));
     check(absent.ok.value_or(false), "checkpoint: absent-step RestoreCheckpoint is ok (not an error)");
     check(!absent.result.value("restored", true), "checkpoint: absent step ⇒ restored:false");
+
+    saves_without_a_retain_list_stay_bounded();
+    a_retain_list_erases_exactly_the_other_steps();
 
     if (g_failures == 0) std::fprintf(stderr, "wp6_checkpoint: OK\n");
     return g_failures;

@@ -43,6 +43,8 @@ use onecad_app::document_runtime::{DocumentRuntime, RegenReport};
 use onecad_app::worker::manager::{SupervisorConfig, WorkerState};
 use onecad_app::worker::{resolve_worker_path, MeshProvider, SolverEngine, WorkerManager};
 
+#[path = "checkpoints/retention.rs"]
+mod retention;
 #[path = "checkpoints/status_retention.rs"]
 mod status_retention;
 
@@ -386,7 +388,7 @@ async fn restore_leaves_head_untouched_until_the_plan() {
 
     // ── the restore, and NOTHING else: no plan consumes it yet ─────────────────
     let artifacts = wm
-        .save_checkpoint(1)
+        .save_checkpoint(1, &[])
         .await
         .expect("SaveCheckpoint at the box-A head");
     let restore = wm
@@ -849,7 +851,10 @@ async fn legacy_container_checkpoint_cache_is_ignored() {
         build_suffix(&mut rt);
         let _ = published(&regen(&mut rt, 0).await, "boxes A+B");
         rt.save(&path, save_meta()).expect("save");
-        let artifacts = wm.save_checkpoint(3).await.expect("SaveCheckpoint at head");
+        let artifacts = wm
+            .save_checkpoint(3, &[])
+            .await
+            .expect("SaveCheckpoint at head");
         let json = serde_json::to_vec(&artifacts).unwrap();
         wm.shutdown().await;
         inject_checkpoint_cache(&path, 3, &json);

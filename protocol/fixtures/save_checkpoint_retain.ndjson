@@ -1,0 +1,40 @@
+# CANONICAL cross-track fixture (SCHEMA §13) — `SaveCheckpoint.retainSteps` (§7.7,
+# ONECAD-374): the steps Rust still offers stay, every other retained step is erased.
+#
+# The head is empty throughout: retention is keyed by step, not by geometry.
+#
+#   * a save WITHOUT the list erases nothing below the cap (an older Rust);
+#   * a save WITH it keeps the listed steps and the one being saved;
+#   * an erased step is an ordinary `restored:false` without drift, and the
+#     restore echoes the unchanged head;
+#   * an empty list keeps only the step being saved.
+#
+# The cap, malformed lists and a restored base outliving its step are the
+# `wp6_checkpoint` ctest.
+{"expect":{"v":1,"t":"hello","seq":0}}
+{"send":{"v":1,"t":"req","id":1,"verb":"OpenSession","args":{"documentId":"doc_retain","documentRevision":0,"workerEpoch":3,"mode":"determinism"}}}
+{"expect":{"v":1,"t":"resp","id":1,"ok":true,"result":{"sessionOpen":true}}}
+{"send":{"v":1,"t":"req","id":2,"verb":"SaveCheckpoint","args":{"stepIndex":1}}}
+{"expect":{"v":1,"t":"resp","id":2,"ok":true,"result":{"checkpointId":"ckpt_1","stepIndex":1,"historyPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}
+{"send":{"v":1,"t":"req","id":3,"verb":"SaveCheckpoint","args":{"stepIndex":3}}}
+{"expect":{"v":1,"t":"resp","id":3,"ok":true,"result":{"checkpointId":"ckpt_3","stepIndex":3,"historyPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}
+{"send":{"v":1,"t":"req","id":4,"verb":"RestoreCheckpoint","args":{"checkpointId":"ckpt_1","stepIndex":1,"expectedHistoryPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":4,"ok":true,"result":{"restored":true,"snapshotId":0,"driftDetected":false,"driftDetail":null}}}
+{"send":{"v":1,"t":"req","id":5,"verb":"SaveCheckpoint","args":{"stepIndex":5,"retainSteps":[1]}}}
+{"expect":{"v":1,"t":"resp","id":5,"ok":true,"result":{"checkpointId":"ckpt_5","stepIndex":5,"historyPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}
+{"send":{"v":1,"t":"req","id":6,"verb":"RestoreCheckpoint","args":{"checkpointId":"ckpt_3","stepIndex":3,"expectedHistoryPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":6,"ok":true,"result":{"restored":false,"snapshotId":0,"driftDetected":false,"driftDetail":null}}}
+{"send":{"v":1,"t":"req","id":7,"verb":"RestoreCheckpoint","args":{"checkpointId":"ckpt_1","stepIndex":1,"expectedHistoryPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":7,"ok":true,"result":{"restored":true,"snapshotId":0,"driftDetected":false,"driftDetail":null}}}
+{"send":{"v":1,"t":"req","id":8,"verb":"RestoreCheckpoint","args":{"checkpointId":"ckpt_5","stepIndex":5,"expectedHistoryPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":8,"ok":true,"result":{"restored":true,"snapshotId":0,"driftDetected":false,"driftDetail":null}}}
+{"send":{"v":1,"t":"req","id":9,"verb":"SaveCheckpoint","args":{"stepIndex":7,"retainSteps":[]}}}
+{"expect":{"v":1,"t":"resp","id":9,"ok":true,"result":{"checkpointId":"ckpt_7","stepIndex":7,"historyPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}
+{"send":{"v":1,"t":"req","id":10,"verb":"RestoreCheckpoint","args":{"checkpointId":"ckpt_1","stepIndex":1,"expectedHistoryPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":10,"ok":true,"result":{"restored":false,"snapshotId":0,"driftDetected":false,"driftDetail":null}}}
+{"send":{"v":1,"t":"req","id":11,"verb":"RestoreCheckpoint","args":{"checkpointId":"ckpt_5","stepIndex":5,"expectedHistoryPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":11,"ok":true,"result":{"restored":false,"snapshotId":0,"driftDetected":false,"driftDetail":null}}}
+{"send":{"v":1,"t":"req","id":12,"verb":"RestoreCheckpoint","args":{"checkpointId":"ckpt_7","stepIndex":7,"expectedHistoryPrefixHash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","workerEpoch":3}}}
+{"expect":{"v":1,"t":"resp","id":12,"ok":true,"result":{"restored":true,"snapshotId":0,"driftDetected":false,"driftDetail":null}}}
+{"send":{"v":1,"t":"req","id":13,"verb":"Shutdown","args":{}}}
+{"expect":{"v":1,"t":"resp","id":13,"ok":true,"result":{"goodbye":true}}}

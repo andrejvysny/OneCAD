@@ -2,6 +2,8 @@
 #include "io/Checkpoint.h"
 
 #include <cstdint>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -31,6 +33,22 @@ std::string get_str(const json& o, const char* key, const std::string& dflt = ""
     return dflt;
 }
 
+// OPTIONAL `retainSteps` (§7.7). Per §4 a malformed value is an absent one: a list
+// read in part would evict a step the caller still offers.
+std::optional<std::set<std::uint64_t>> get_retain_steps(const json& args) {
+    if (!args.is_object() || !args.contains("retainSteps")) return std::nullopt;
+    const json& list = args["retainSteps"];
+    if (!list.is_array()) return std::nullopt;
+    std::set<std::uint64_t> steps;
+    for (const json& step : list) {
+        const bool index = step.is_number_unsigned() ||
+                           (step.is_number_integer() && step.get<std::int64_t>() >= 0);
+        if (!index) return std::nullopt;
+        steps.insert(step.get<std::uint64_t>());
+    }
+    return steps;
+}
+
 // Serialize a shape to BinTools bytes ("" codec failure ⇒ empty vector).
 std::vector<std::uint8_t> bintools_write(const TopoDS_Shape& shape) {
     std::ostringstream oss(std::ios::binary);
@@ -53,7 +71,7 @@ json signatures_json(const session::BodyStore& bodies) {
 
 Envelope handle_save_checkpoint(session::Session& session, const Envelope& req) {
     const std::uint64_t step = get_u64(req.args, "stepIndex");
-    const session::CheckpointState st = session.save_checkpoint(step);
+    const session::CheckpointState st = session.save_checkpoint(step, get_retain_steps(req.args));
 
     Envelope resp = Envelope::ok_response(req.id, json::object());
     json artifacts = json::array();

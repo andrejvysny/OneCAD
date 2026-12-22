@@ -49,7 +49,10 @@ async fn mint_checkpoint(h: &Harness) {
         let rt = guard.as_ref().unwrap();
         (rt.prepare_checkpoint().unwrap(), rt.engine_arc())
     };
-    let artifacts = engine.save_checkpoint(ticket.step()).await.unwrap();
+    let artifacts = engine
+        .save_checkpoint(ticket.step(), ticket.retain_steps())
+        .await
+        .unwrap();
     h.state
         .runtime
         .lock()

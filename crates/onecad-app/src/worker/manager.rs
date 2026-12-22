@@ -1751,7 +1751,11 @@ impl GeometryEngine for WorkerManager {
         Ok(TessellateResult { meshes: vec![] })
     }
 
-    async fn save_checkpoint(&self, step_index: usize) -> Result<CheckpointArtifacts, EngineError> {
+    async fn save_checkpoint(
+        &self,
+        step_index: usize,
+        retain_steps: &[usize],
+    ) -> Result<CheckpointArtifacts, EngineError> {
         // SaveCheckpoint (SCHEMA §7.7): the worker serializes its head (per-body BREP
         // via BinTools + signatures + historyPrefixHash) into the resp binary tail;
         // Rust stores the bytes + parsed envelope metadata for its checkpoint cache.
@@ -1759,7 +1763,7 @@ impl GeometryEngine for WorkerManager {
         let inflight = client
             .start_request(
                 "SaveCheckpoint",
-                wire::save_checkpoint_args(step_index),
+                wire::save_checkpoint_args(step_index, retain_steps),
                 Lane::Control,
             )
             .await

@@ -42,7 +42,11 @@ impl GeometryEngine for EpochBackend {
     async fn tessellate(&self, _r: TessellateRequest) -> Result<TessellateResult, EngineError> {
         Err(Self::not_ready())
     }
-    async fn save_checkpoint(&self, _s: usize) -> Result<CheckpointArtifacts, EngineError> {
+    async fn save_checkpoint(
+        &self,
+        _s: usize,
+        _r: &[usize],
+    ) -> Result<CheckpointArtifacts, EngineError> {
         Err(Self::not_ready())
     }
     async fn restore_checkpoint(&self, _r: RestoreRequest) -> Result<RestoreResult, EngineError> {

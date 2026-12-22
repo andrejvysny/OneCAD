@@ -234,6 +234,55 @@ async fn a_refusal_at_step_one_never_starts_from_a_checkpoint() {
     assert_eq!(last_step(&rt), Some(0));
 }
 
+/// ONECAD-374: the worker may have evicted the checkpoint a plan starts from. The
+/// replay that replaces it must refuse the unaccepted input all the same.
+#[tokio::test]
+async fn an_evicted_checkpoint_keeps_the_refusal_above_it() {
+    let (backend, mut rt) = refused_after_edit().await;
+    *backend.twin_step.lock().unwrap() = None;
+    rt.apply(add_extrude(0x12, 5.0)).unwrap();
+    published(&mut rt, RegenRequest::ToEnd { from: 0 }).await;
+    *backend.twin_step.lock().unwrap() = Some(2);
+    rt.accepted_inputs =
+        crate::document_runtime::accepted_inputs::AcceptedInputs::all_but(&rt.regen.timeline, &[2]);
+    rt.occt_fingerprint = String::new();
+    let artifacts = CheckpointArtifacts {
+        step: 1,
+        artifacts: vec![],
+        element_map_partition: vec![],
+        signatures: sigs(1),
+        history_prefix_hash: onecad_core::regen::history_prefix_hash(
+            &rt.regen.timeline.records()[..2],
+        ),
+    };
+    rt.checkpoints.save(1, artifacts);
+    backend.plan_claims.lock().unwrap().clear();
+    // The fake worker restores nothing, so the executor replays from 0.
+    published(&mut rt, RegenRequest::RevertToEnd { from: 2 }).await;
+    assert_eq!(*backend.plan_claims.lock().unwrap(), vec![Some(1)]);
+    assert_eq!(last_step(&rt), Some(1), "step 2 is still refused");
+    assert_eq!(rt.repair_items().len(), 1);
+}
+
+/// The worker is told to keep exactly what the planner may still be offered.
+#[tokio::test]
+async fn a_checkpoint_ticket_retains_every_offered_step() {
+    let backend = Arc::new(FakeBackend::with_checkpoints());
+    let mut rt = runtime_with(backend);
+    for (step, seed) in (0x10..0x18).enumerate() {
+        rt.apply(add_extrude(seed, 5.0)).unwrap();
+        published(&mut rt, RegenRequest::ToEnd { from: step }).await;
+        let ticket = rt.prepare_checkpoint().unwrap();
+        assert_eq!(ticket.retain_steps(), rt.checkpoint_steps());
+        rt.take_checkpoint_at_head().await;
+    }
+    assert_eq!(
+        rt.checkpoint_steps(),
+        [0, 1, 2, 6, 7],
+        "the ladder pruned, so the ticket shrank with it"
+    );
+}
+
 /// A pick made while an edit still waits for its publish was made on geometry that
 /// edit replaces: it is refused, and that refusal is remembered.
 #[tokio::test]

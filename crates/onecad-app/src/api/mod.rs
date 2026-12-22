@@ -725,7 +725,10 @@ pub async fn save_document(
     //    durable acceleration base of the current head so a later edit regens
     //    incrementally. Best-effort: a worker failure just skips it (Invariant 7).
     if let Some(ticket) = ticket {
-        if let Ok(artifacts) = engine.save_checkpoint(ticket.step()).await {
+        let saved = engine
+            .save_checkpoint(ticket.step(), ticket.retain_steps())
+            .await;
+        if let Ok(artifacts) = saved {
             let mut guard = state.runtime.lock().await;
             if let Some(rt) = guard
                 .as_mut()

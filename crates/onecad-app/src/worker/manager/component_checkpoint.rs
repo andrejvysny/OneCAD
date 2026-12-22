@@ -8,12 +8,13 @@ impl WorkerManager {
     pub(crate) async fn save_component_checkpoint(
         &self,
         step: usize,
+        retain_steps: &[usize],
     ) -> Result<CheckpointArtifacts, EngineError> {
         let client = self.client_or_err()?;
         let (resp, tail) = client
             .start_request_bounded(
                 "SaveCheckpoint",
-                wire::save_checkpoint_args(step),
+                wire::save_checkpoint_args(step, retain_steps),
                 Lane::Control,
                 crate::worker::MAX_PREVIEW_RESPONSE_JSON_BYTES,
                 MAX_BINARY_BYTES,

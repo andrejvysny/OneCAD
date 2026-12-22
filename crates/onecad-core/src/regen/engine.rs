@@ -1092,7 +1092,14 @@ pub trait GeometryEngine: Send + Sync {
     async fn tessellate(&self, req: TessellateRequest) -> Result<TessellateResult, EngineError>;
 
     /// `SaveCheckpoint` (SCHEMA §7.7) — emits the atomic artifact set for a step.
-    async fn save_checkpoint(&self, step_index: usize) -> Result<CheckpointArtifacts, EngineError>;
+    ///
+    /// `retain_steps` names every earlier checkpoint the caller still offers to the
+    /// planner. The engine may drop any other, so omitting one costs a full replay.
+    async fn save_checkpoint(
+        &self,
+        step_index: usize,
+        retain_steps: &[usize],
+    ) -> Result<CheckpointArtifacts, EngineError>;
 
     /// `RestoreCheckpoint` (SCHEMA §7.7) — restores a checkpoint as the base and
     /// reports drift.

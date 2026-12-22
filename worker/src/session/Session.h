@@ -25,11 +25,13 @@
 // contention. Live PlaneGCS solve state stays lane-local in SolverLane.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -101,6 +103,11 @@ struct CheckpointState {
     std::map<std::string, ops::GearBodyInfo> gear_bodies;
     unsigned solver_policy_version = policy::kSolverPolicyVersion;
 };
+
+// Hard bound on the retained checkpoints, for a caller that names none (SCHEMA §7.7).
+// It must exceed Rust's ladder width plus the step being saved (LADDER_WIDTH in
+// onecad-core/src/regen/checkpoint.rs), or it would evict a step Rust still offers.
+inline constexpr std::size_t kMaxRetainedCheckpoints = 8;
 
 // Outcome of RestoreCheckpoint.
 struct RestoreOutcome {
@@ -251,7 +258,13 @@ public:
     // Save the current head as an in-session checkpoint at `step`. Returns a copy of
     // the saved state (bodies + partition + hash) so the caller can serialize it for
     // Rust-side persistence. A later save at the same step supersedes.
-    CheckpointState save_checkpoint(std::uint64_t step);
+    //
+    // Evicts (ONECAD-374): with `retain`, every other step it does not name; then, on
+    // every call, the least recently saved steps above kMaxRetainedCheckpoints. An
+    // evicted step answers `restored=false`. The head and the restored base are
+    // copies of their own and stay.
+    CheckpointState save_checkpoint(std::uint64_t step,
+                                    const std::optional<std::set<std::uint64_t>>& retain = std::nullopt);
     // Install the in-session checkpoint at `step` into the RESTORED-BASE SLOT
     // (WP-H). The head is untouched — `snapshot_id`, `history_prefix_hash` and the
     // published bodies do not move, and `out.snapshot_id` echoes the unchanged
@@ -288,7 +301,13 @@ private:
     SketchStore sketches_;                      // self-locked, shared with solver lane
     std::optional<ScratchJob> scratch_;         // the single prepared job
     std::uint64_t snapshot_counter_ = 0;        // monotonic prepared-snapshot ids
-    std::map<std::uint64_t, CheckpointState> checkpoints_;  // step → retained head (§7.7)
+    struct RetainedCheckpoint {
+        CheckpointState state;
+        std::uint64_t save_order = 0;
+    };
+    void evict_checkpoints(std::uint64_t saved, const std::optional<std::set<std::uint64_t>>& retain);
+    std::map<std::uint64_t, RetainedCheckpoint> checkpoints_;  // step → retained head (§7.7)
+    std::uint64_t checkpoint_save_counter_ = 0;
     // WP-H restored-base slot (§7.2/§7.7). Guarded by `mu_` like the head; read by
     // the status thread through `head()`/`has_restored_base()` (a bool, no shape).
     std::optional<RestoredBase> restored_base_;

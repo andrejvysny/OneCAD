@@ -2183,10 +2183,11 @@ pub fn parse_inspect_step(result: &Value) -> StepInspection {
 // Checkpoints (SCHEMA §7.7)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// `SaveCheckpoint.args` (SCHEMA §7.7): `{stepIndex}`.
+/// `SaveCheckpoint.args` (SCHEMA §7.7): `{stepIndex, retainSteps}`. The list is always
+/// sent, even empty; a worker that predates it ignores it and drops nothing.
 #[must_use]
-pub fn save_checkpoint_args(step_index: usize) -> Value {
-    json!({ "stepIndex": step_index })
+pub fn save_checkpoint_args(step_index: usize, retain_steps: &[usize]) -> Value {
+    json!({ "stepIndex": step_index, "retainSteps": retain_steps })
 }
 
 /// `RestoreCheckpoint.args` (SCHEMA §7.7 + `workerEpoch` for D4 fencing +

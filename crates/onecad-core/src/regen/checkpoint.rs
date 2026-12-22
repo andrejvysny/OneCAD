@@ -242,7 +242,8 @@ pub trait CheckpointStore {
     fn invalidate_from(&mut self, step: usize);
 }
 
-/// How many checkpoints [`InMemoryCheckpointStore`] retains (the ladder width).
+/// How many checkpoints [`InMemoryCheckpointStore`] retains (the ladder width). The
+/// worker's `kMaxRetainedCheckpoints` must stay above this plus the step being saved.
 const LADDER_WIDTH: usize = 5;
 
 /// A bounded in-memory [`CheckpointStore`] — the vertical-slice default. With **no

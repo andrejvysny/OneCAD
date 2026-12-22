@@ -284,7 +284,7 @@ async fn restore_does_not_roll_back_the_head_readers_see() {
 
     // ── (2) checkpoint the head (step 1 = the extrude) ─────────────────────────
     let artifacts = wm
-        .save_checkpoint(1)
+        .save_checkpoint(1, &[])
         .await
         .expect("SaveCheckpoint at the box-A head");
 

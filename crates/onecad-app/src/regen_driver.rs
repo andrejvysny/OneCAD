@@ -343,7 +343,10 @@ async fn mint_rollback_checkpoint(runtime: &Arc<Mutex<Option<DocumentRuntime>>>)
         };
         (ticket, rt.engine_arc(), rt.document_uuid())
     };
-    let Ok(artifacts) = engine.save_checkpoint(ticket.step()).await else {
+    let Ok(artifacts) = engine
+        .save_checkpoint(ticket.step(), ticket.retain_steps())
+        .await
+    else {
         return;
     };
     let mut guard = runtime.lock().await;

@@ -845,6 +845,13 @@ add_test(
             --worker $<TARGET_FILE:onecad-worker>
             --fixture ${PROTOCOL_FIXTURES}/restore_checkpoint_base.ndjson
 )
+# ONECAD-374 (SCHEMA §7.7 `retainSteps`): Rust names the checkpoints to keep.
+add_test(
+    NAME canonical_save_checkpoint_retain
+    COMMAND worker_harness
+            --worker $<TARGET_FILE:onecad-worker>
+            --fixture ${PROTOCOL_FIXTURES}/save_checkpoint_retain.ndjson
+)
 # ONECAD-369 (SCHEMA §7.6 PreviewPlan): a full-replay edit preview leaves the
 # head byte-identical and meshes only the body whose B-rep changed.
 add_test(

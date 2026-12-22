@@ -545,7 +545,11 @@ impl GeometryEngine for FakeBackend {
     async fn tessellate(&self, _r: TessellateRequest) -> Result<TessellateResult, EngineError> {
         Ok(TessellateResult { meshes: vec![] })
     }
-    async fn save_checkpoint(&self, step: usize) -> Result<CheckpointArtifacts, EngineError> {
+    async fn save_checkpoint(
+        &self,
+        step: usize,
+        _retain: &[usize],
+    ) -> Result<CheckpointArtifacts, EngineError> {
         if !self.checkpoints_work {
             return Err(EngineError::OpFailed {
                 code: OpFailureCode::Unsupported,
@@ -2303,7 +2307,10 @@ async fn checkpoint_ticket_is_discarded_when_an_edit_lands_during_save_checkpoin
     let ticket = rt.prepare_checkpoint().expect("head is checkpointable");
     let engine = rt.engine_arc();
     // …the lock is released here in production; an edit lands and bumps the revision.
-    let artifacts = engine.save_checkpoint(ticket.step()).await.unwrap();
+    let artifacts = engine
+        .save_checkpoint(ticket.step(), ticket.retain_steps())
+        .await
+        .unwrap();
     rt.apply(add_extrude(0x11, 40.0)).unwrap();
     rt.adopt_checkpoint(ticket, artifacts);
     assert_eq!(
@@ -2316,7 +2323,10 @@ async fn checkpoint_ticket_is_discarded_when_an_edit_lands_during_save_checkpoin
     rt.run_regen(RegenRequest::ToEnd { from: 0 }, CancelToken::new())
         .await;
     let ticket = rt.prepare_checkpoint().expect("head is checkpointable");
-    let artifacts = engine.save_checkpoint(ticket.step()).await.unwrap();
+    let artifacts = engine
+        .save_checkpoint(ticket.step(), ticket.retain_steps())
+        .await
+        .unwrap();
     rt.adopt_checkpoint(ticket, artifacts);
     assert_eq!(rt.checkpoint_count(), 1, "a quiet round-trip adopts");
 }

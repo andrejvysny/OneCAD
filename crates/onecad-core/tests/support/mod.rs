@@ -543,6 +543,7 @@ impl GeometryEngine for FakeEngine {
     async fn save_checkpoint(
         &self,
         _step_index: usize,
+        _retain_steps: &[usize],
     ) -> Result<CheckpointArtifacts, EngineError> {
         Err(EngineError::OpFailed {
             code: OpFailureCode::Unsupported,

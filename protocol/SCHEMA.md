@@ -5659,7 +5659,7 @@ Rust-readable envelope. Blobs stream on the bulk lane.
 
 ```json
 // req.args
-{ "stepIndex": 4 }
+{ "stepIndex": 4, "retainSteps": [1, 3] }   // retainSteps optional
 // result
 {
   "checkpointId": "ckpt_9",
@@ -5687,6 +5687,27 @@ Rust-readable envelope. Blobs stream on the bulk lane.
   "signatures": { "geometry": "…", "bodyLifecycle": "…", "referencedBinding": "…" }
 }
 ```
+
+- `retainSteps` (optional array of unsigned step indices): every earlier checkpoint
+  Rust still offers to its planner. After storing `stepIndex` the worker erases each
+  retained step that is neither listed nor `stepIndex` itself. A listed step the
+  worker does not hold is ignored; `[]` keeps only `stepIndex`. Rust always sends the
+  list as it stood BEFORE this save, so a save whose artifacts Rust then discards
+  (an edit overtook it) has erased nothing Rust still offers.
+- **Hard cap.** The worker never holds more than **8** checkpoints. Above it the least
+  recently saved step goes first, listed or not; the step just saved never goes. The
+  cap exists for a caller that sends no list and MUST stay above Rust's ladder width
+  plus one (5 + 1), so it never erases a step a listing Rust still offers.
+- **Compatibility.** Absent, or malformed as a whole or in any element (§4), means "no
+  list": only the cap applies. An older Rust therefore stays bounded, and may be
+  answered `restored:false` for a step it still offers. An older worker ignores the
+  field and keeps every step until the session closes, as before.
+- **What eviction does not touch.** Neither the head nor the restored-base slot: the
+  slot holds its own copy, so a base restored before its step was erased still serves
+  the plan that names it. Restoring an erased step answers `restored:false` without
+  drift and Rust replays from 0. That replay keeps an `editedFrom > 0` claim, and a
+  plan claiming `0` never starts from a checkpoint (§7.2), so an input not accepted
+  stays refused whether or not the step was erased.
 
 Each artifact carries outer `bodyId`, `bin` (the `ckpt:body:<bodyId>` binary
 section name), `codec`, `size`, `contentHash`, plus an `envelope` containing
@@ -5726,7 +5747,8 @@ Normative consequences:
 * A reader that finds `checkpoints/` entries (a legacy container) **MUST ignore them**
   and log once; the next save drops them and the container shrinks.
 * Rust keeps a **bounded** in-session ladder and evicts every checkpoint at or above a
-  mutated timeline step (those prefixes are hash-stale by definition).
+  mutated timeline step (those prefixes are hash-stale by definition). It names what is
+  left in `SaveCheckpoint.retainSteps`, so the worker's map is bounded with it.
 * Nothing above is a correctness dependency: with zero checkpoints every plan replays
   from 0 and produces the identical head (Invariant 7).
 
@@ -6705,6 +6727,17 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-22 — §7.7 `SaveCheckpoint` gains OPTIONAL `retainSteps` and a worker cap
+  (ONECAD-374).** Additive request key. The worker kept a full head per distinct saved
+  step until the session closed, while Rust's ladder keeps at most 5. It now erases
+  the steps Rust no longer offers, and holds at most 8 for a caller that sends no
+  list. Result shape, `protocolVersion` 1 and all policy axes unchanged; no new
+  capability, since either side tolerates the other without the key. Fixture:
+  `protocol/fixtures/save_checkpoint_retain.ndjson` (CTest
+  `canonical_save_checkpoint_retain`); behaviour: CTest `wp6_checkpoint` and
+  `crates/onecad-app/tests/checkpoints/retention.rs`. When to save, and byte budgets,
+  are not part of this change. Cross-track review pending.
 
 - **2026-12-22 — §7.3 Shell: measured opening facts named in the refusal message**
   (**text-only, no wire change, no fixture bump**). ONECAD-243/244. The

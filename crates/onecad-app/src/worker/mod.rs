@@ -1098,8 +1098,12 @@ impl GeometryEngine for AdoptingEngine {
     async fn tessellate(&self, req: TessellateRequest) -> Result<TessellateResult, EngineError> {
         self.inner.tessellate(req).await
     }
-    async fn save_checkpoint(&self, step_index: usize) -> Result<CheckpointArtifacts, EngineError> {
-        self.inner.save_checkpoint(step_index).await
+    async fn save_checkpoint(
+        &self,
+        step_index: usize,
+        retain_steps: &[usize],
+    ) -> Result<CheckpointArtifacts, EngineError> {
+        self.inner.save_checkpoint(step_index, retain_steps).await
     }
     async fn restore_checkpoint(&self, req: RestoreRequest) -> Result<RestoreResult, EngineError> {
         let started = Instant::now();
@@ -1181,7 +1185,11 @@ impl GeometryEngine for PendingBackend {
     async fn tessellate(&self, _r: TessellateRequest) -> Result<TessellateResult, EngineError> {
         Err(Self::not_ready())
     }
-    async fn save_checkpoint(&self, _s: usize) -> Result<CheckpointArtifacts, EngineError> {
+    async fn save_checkpoint(
+        &self,
+        _s: usize,
+        _r: &[usize],
+    ) -> Result<CheckpointArtifacts, EngineError> {
         Err(Self::not_ready())
     }
     async fn restore_checkpoint(&self, _r: RestoreRequest) -> Result<RestoreResult, EngineError> {

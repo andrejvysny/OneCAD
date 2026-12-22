@@ -128,6 +128,7 @@ terminal frame is left for the following `expect`. Use for `ExecutePlan`, whose
 | [`resolve_refs_snapshot_echo.ndjson`](./resolve_refs_snapshot_echo.ndjson) | §7.5 — every resolution echoes `{snapshotId, revision, refId, bodyId}`, on the `needsRepair` branch too; a stale snapshot is refused outright |
 | [`resolve_refs.ndjson`](./resolve_refs.ndjson) | §7.5 — `ResolveRefs` dry run without an edit context, all three outcomes |
 | [`resolve_refs_edit_context.ndjson`](./resolve_refs_edit_context.ndjson) | §7.5 `editContext` — the edit-scoped veto turns an anchor-decided twin into `needsRepair` `ambiguous`; malformed values are refused |
+| [`save_checkpoint_retain.ndjson`](./save_checkpoint_retain.ndjson) | §7.7 `retainSteps` — unlisted checkpoints are erased and answer `restored:false`; without the list none is below the cap |
 | [`circular_pattern_lineage.ndjson`](./circular_pattern_lineage.ndjson) | §7.3 Pattern V2 — `count-1` children `body_<opId>:<k>`, source preserved with no lifecycle event |
 
 Every `*.ndjson` here is executed by BOTH lanes automatically — the C++ side globs
