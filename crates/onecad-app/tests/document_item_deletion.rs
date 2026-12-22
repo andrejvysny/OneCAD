@@ -4,6 +4,8 @@ mod additional;
 #[path = "sketch_finish_stability/fixture.rs"]
 #[allow(dead_code)]
 mod fixture;
+#[path = "document_item_deletion/legacy_elements.rs"]
+mod legacy_elements;
 #[allow(dead_code)]
 mod native_plate_support;
 

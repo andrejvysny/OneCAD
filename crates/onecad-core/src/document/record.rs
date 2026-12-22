@@ -479,6 +479,49 @@ impl KnownOperation {
         }
     }
 
+    /// Elements this op reads by bare id while its record names no body for them.
+    ///
+    /// `derive_inputs` reports such ids without a body, so a dependency on their
+    /// owner is invisible there. A caller that needs it must look the owner up in
+    /// the document's element index, or refuse. Exhaustive on purpose: a new
+    /// operation must be judged here.
+    #[must_use]
+    pub fn unowned_element_inputs(&self) -> Vec<&ElementId> {
+        fn untyped<'a>(ids: &'a [ElementId], refs: &[ElementRef]) -> Vec<&'a ElementId> {
+            let typed = |id: &ElementId| {
+                refs.iter()
+                    .filter_map(|reference| reference.primary.as_ref())
+                    .any(|primary| primary.element == *id)
+            };
+            ids.iter().filter(|id| !typed(id)).collect()
+        }
+        match self {
+            KnownOperation::Fillet(p) => untyped(&p.edge_ids, &p.edges),
+            KnownOperation::Chamfer(p) => untyped(&p.edge_ids, &p.edges),
+            KnownOperation::Shell(p) if p.target_body.is_none() => untyped(&p.open_faces, &p.faces),
+            KnownOperation::Sweep(p) => p.path_edge.iter().collect(),
+            // These carry a body beside every element id (a legacy Revolve axis
+            // included), or read no element at all.
+            KnownOperation::Shell(_)
+            | KnownOperation::Sketch(_)
+            | KnownOperation::Extrude(_)
+            | KnownOperation::Revolve(_)
+            | KnownOperation::Boolean(_)
+            | KnownOperation::LinearPattern(_)
+            | KnownOperation::CircularPattern(_)
+            | KnownOperation::FeaturePattern(_)
+            | KnownOperation::Loft(_)
+            | KnownOperation::MirrorBody(_)
+            | KnownOperation::ImportStep(_)
+            | KnownOperation::TransformBody(_)
+            | KnownOperation::Hole(_)
+            | KnownOperation::Gear(_)
+            | KnownOperation::OffsetFace(_)
+            | KnownOperation::PlaceComponent(_)
+            | KnownOperation::DetachComponent(_) => Vec::new(),
+        }
+    }
+
     /// All stored topological references, including inactive Extrude targets.
     #[must_use]
     pub fn stored_element_refs_mut(&mut self) -> Vec<&mut ElementRef> {

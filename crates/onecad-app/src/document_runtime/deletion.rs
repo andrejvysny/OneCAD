@@ -2,6 +2,8 @@
 use super::*;
 use crate::{error::ApiError, read::PreviewContext};
 
+mod element_owners;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteTarget {
     Body(BodyId),
@@ -216,11 +218,13 @@ impl DocumentRuntime {
                 break;
             }
         }
-        self.reject_opaque_deletion(closure)
+        self.reject_opaque_deletion(closure)?;
+        self.reject_unowned_elements(closure)
     }
 
     fn expand_deleted_records(&self, closure: &mut Closure) -> Result<(), ApiError> {
-        for record in self.session.document().timeline.records() {
+        let records = self.session.document().timeline.records();
+        for (index, record) in records.iter().enumerate() {
             let input = record.op.derive_inputs();
             let produced_sketch = match &record.op {
                 Operation::Known(KnownOperation::Sketch(p)) => Some(p.sketch),
@@ -239,6 +243,7 @@ impl DocumentRuntime {
                     .any(|id| closure.bodies.contains(id))
                 || input.records.iter().any(|id| closure.records.contains(id))
                 || record.outputs.iter().any(|id| closure.bodies.contains(id))
+                || self.bare_inputs_depend_on(index, record, closure)
             {
                 closure.records.insert(record.record_id);
             }
