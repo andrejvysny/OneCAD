@@ -1,4 +1,4 @@
-//! Transient viewport settings, applied by the host after GPU work completes.
+//! Transient viewport settings of one document, applied by the host after GPU work completes.
 
 use crate::app::App;
 use crate::camera_fov::{MAX_FOV_DEGREES, MIN_FOV_DEGREES};
@@ -6,19 +6,99 @@ use onecad_render::{DisplayMode, RenderOptions};
 use onecad_scene::Projection;
 use onecad_widgets::components::lists::{MenuRow, SectionLabel, Segment, SegmentedControl};
 
+/// What one document asked to be shown with. The renderer is shared by every open document
+/// and holds what is drawn now, which may be another document's choice or a downgrade.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Choice {
+    wanted: RenderOptions,
+    pending: bool,
+    /// Quality steps given up because the GPU refused the wanted ones; never stored in `wanted`.
+    downgrades: u8,
+    /// The section this document's own picks were last reconciled with.
+    pub(crate) picked_section: [f32; 4],
+}
+
+impl Choice {
+    pub(crate) fn wanted(&self) -> &RenderOptions {
+        &self.wanted
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.pending
+    }
+
+    pub(crate) fn choose(&mut self, options: RenderOptions) {
+        let quality = |options: &RenderOptions| (options.display_mode, options.ssaa);
+        if quality(&options) != quality(&self.wanted) {
+            self.downgrades = 0;
+        }
+        self.wanted = options;
+        self.pending = true;
+    }
+
+    /// Applies the choice again: the renderer may hold another document's.
+    pub(crate) fn reapply(&mut self) {
+        self.downgrades = 0;
+        self.pending = true;
+    }
+
+    pub(crate) fn settled(&mut self) {
+        self.pending = false;
+    }
+
+    /// The GPU refused the wanted quality: keep the choice, ask for one step less.
+    pub(crate) fn downgrade(&mut self) -> bool {
+        let before = lowered(self.wanted, self.downgrades);
+        let lower = lowered(self.wanted, self.downgrades.saturating_add(1)) != before;
+        self.downgrades += u8::from(lower);
+        lower
+    }
+
+    /// The wanted options as far as this GPU and render profile can show them.
+    pub(crate) fn shown(&self, xray: bool, supersampling: bool) -> RenderOptions {
+        let mut options = lowered(self.wanted, self.downgrades);
+        if !supersampling {
+            options.ssaa = 1.0;
+        }
+        if !xray && options.display_mode == DisplayMode::Xray {
+            options.display_mode = DisplayMode::ShadedEdges;
+        }
+        options
+    }
+}
+
+/// Supersampling goes first, then X-ray's accumulation targets.
+fn lowered(mut options: RenderOptions, steps: u8) -> RenderOptions {
+    for _ in 0..steps {
+        if options.ssaa > 1.0 {
+            options.ssaa = 1.0;
+        } else if options.display_mode == DisplayMode::Xray {
+            options.display_mode = DisplayMode::ShadedEdges;
+        }
+    }
+    options
+}
+
+fn xray_supported(app: &App) -> bool {
+    app.gpu
+        .device
+        .features()
+        .contains(wgpu::Features::FLOAT32_BLENDABLE)
+}
+
+/// What the renderer should show for the active document.
+pub(crate) fn shown(app: &App) -> RenderOptions {
+    app.doc
+        .display_options
+        .shown(xray_supported(app), app.renderer.profile().supersampling())
+}
+
 /// Menu body; hosted by the title menu and by the floating chrome's popups.
 pub fn contents(app: &mut App, ui: &mut egui::Ui) {
     ui.set_width(268.0);
     ui.spacing_mut().item_spacing.y = 6.0;
-    let mut options = *app
-        .pending_display_options
-        .as_ref()
-        .unwrap_or_else(|| app.renderer.options());
-    let xray_supported = app
-        .gpu
-        .device
-        .features()
-        .contains(wgpu::Features::FLOAT32_BLENDABLE);
+    let mut options = *app.doc.display_options.wanted();
+    let xray_supported = xray_supported(app);
     // The Mobile render profile has no supersampling (target memory).
     let supersampling_offered = app.renderer.profile().supersampling();
     let mut changed = display_modes(ui, &mut options, xray_supported);
@@ -36,7 +116,7 @@ pub fn contents(app: &mut App, ui: &mut egui::Ui) {
         )
         .inner;
     if changed {
-        app.pending_display_options = Some(options);
+        app.doc.display_options.choose(options);
         app.draw_dirty = true;
         ui.ctx().request_repaint();
     }

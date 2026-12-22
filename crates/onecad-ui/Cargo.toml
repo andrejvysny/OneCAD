@@ -58,5 +58,7 @@ arboard = { version = "3.6", default-features = false, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+# A device without a GPU, so state-level tests can build the real `App` on any host.
+wgpu = { version = "=30.0.1", default-features = false, features = ["noop"] }
 png = "0.18"
 zip = { workspace = true }

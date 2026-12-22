@@ -37,6 +37,8 @@ pub struct DocumentEditor {
     pub view: Option<ViewSnapshot>,
     pub(crate) view_presentation: Option<crate::viewport_capture::Presentation>,
     pub fit_pending: bool,
+    /// Section, render style and quality chosen for this document.
+    pub(crate) display_options: crate::viewport_options::Choice,
     /// Typed model selection shared by viewport, Explorer, History and pill.
     pub selection: SelectionSet,
     /// Present only while an active tool feeds operand stages from picks.
@@ -114,6 +116,7 @@ impl DocumentEditor {
             view: None,
             view_presentation: None,
             fit_pending: true,
+            display_options: Default::default(),
             selection: SelectionSet::default(),
             operand_staging: None,
             operation_start: None,

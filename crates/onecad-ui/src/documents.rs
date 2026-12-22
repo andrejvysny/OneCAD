@@ -500,6 +500,7 @@ impl App {
         self.doc.last_active = self.tabs.activations;
         self.doc.view = None;
         self.doc.clear_preview = true;
+        self.doc.display_options.reapply();
         self.draw_dirty = true;
         if let Some(state) = &self.doc.document_state {
             onecad_app::api::set_render_demand(&state.document_id);

@@ -1,0 +1,127 @@
+//! The real `App` over wgpu's no-op device: document, tab and input state on hosts without
+//! a GPU. Opening a document needs the geometry worker, as in the rest of this suite;
+//! nothing drawn here is evidence of appearance.
+use crate::{app::App, qa::QaPaths};
+use std::sync::Arc;
+
+pub(crate) struct Headless {
+    pub app: App,
+    pub ctx: egui::Context,
+    _root: tempfile::TempDir,
+}
+
+pub(crate) const SCREEN: egui::Vec2 = egui::vec2(1200.0, 800.0);
+
+impl Headless {
+    /// An app on Desktop's render profile with one new, empty document.
+    pub(crate) fn with_document() -> Self {
+        Self::with_document_on(onecad_render::RenderProfile::Desktop)
+    }
+
+    pub(crate) fn with_document_on(profile: onecad_render::RenderProfile) -> Self {
+        let mut host = app(profile);
+        // The startup request ends without a document; only then can one be made.
+        host.until("startup", |app| !app.doc.status.starts_with("Opening"));
+        host.new_document();
+        host
+    }
+
+    /// Opens a new document, in its own tab once one is already open.
+    pub(crate) fn new_document(&mut self) {
+        let session = |app: &App| {
+            let state = app.doc.document_state.as_ref();
+            state.map(|state| state.runtime_session.clone())
+        };
+        let before = session(&self.app);
+        self.app
+            .document_request(crate::document_flow::Request::New);
+        self.until("a new document", |app| {
+            app.document_open()
+                && session(app) != before
+                && !app.busy()
+                && app.doc.display.is_some()
+        });
+    }
+
+    /// One host frame, as eframe drives it.
+    pub(crate) fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut output = self.app.frame(&self.ctx, raw);
+        output.textures_delta.clear();
+        output
+    }
+
+    /// Frames until `done`, which must happen within ten seconds.
+    pub(crate) fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(&self.app) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "no {what}: {}",
+                self.app.doc.status
+            );
+            self.frame(vec![]);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+}
+
+struct NoDialogs;
+
+#[async_trait::async_trait]
+impl onecad_app::host::DialogPort for NoDialogs {
+    async fn pick(&self, _request: onecad_app::host::FileDialog) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+pub(crate) fn app(profile: onecad_render::RenderProfile) -> Headless {
+    let root = tempfile::tempdir().unwrap();
+    let paths = QaPaths::from_args(
+        ["--qa-root".into(), root.path().join("qa").into_os_string()].into_iter(),
+    )
+    .unwrap();
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::NOOP;
+    descriptor.backend_options.noop.enable = true;
+    let instance = wgpu::Instance::new(descriptor);
+    let mut configuration = crate::viewport_gpu_configuration();
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut configuration.wgpu_setup {
+        setup.instance_descriptor.backends = wgpu::Backends::NOOP;
+    }
+    let gpu = block_on(egui_wgpu::RenderState::create(
+        &configuration,
+        &instance,
+        None,
+        Default::default(),
+    ))
+    .unwrap();
+    assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Noop);
+    let ctx = egui::Context::default();
+    let app = App::new_with(
+        &ctx,
+        gpu,
+        paths,
+        Arc::new(NoDialogs),
+        onecad_app::worker::WorkerBackend::default(),
+        profile,
+    )
+    .unwrap();
+    Headless {
+        app,
+        ctx,
+        _root: root,
+    }
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(future)
+}

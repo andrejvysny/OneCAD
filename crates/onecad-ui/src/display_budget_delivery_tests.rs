@@ -306,7 +306,7 @@ async fn the_mobile_route_shows_xray_lazily_recreates_targets_and_idles() {
         ..shaded
     };
     for (options, grows) in [(xray, true), (shaded, false)] {
-        host.app.pending_display_options = Some(options);
+        host.app.doc.display_options.choose(options);
         host.redraw();
         assert_eq!(
             host.app.renderer.options().display_mode,

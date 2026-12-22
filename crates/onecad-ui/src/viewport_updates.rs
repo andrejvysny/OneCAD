@@ -158,19 +158,17 @@ pub(crate) fn apply(app: &mut App, display: &Display) -> Result<bool, String> {
         .iter()
         .any(|body| body.occurrence_path().is_some())
     {
-        let mut options = app
-            .pending_display_options
-            .unwrap_or(*app.renderer.options());
-        if sectioned(options.section) || sectioned(app.renderer.options().section) {
+        let mut options = *app.doc.display_options.wanted();
+        if sectioned(options.section) {
             options.section = [0.0; 4];
-            app.pending_display_options = Some(options);
+            app.doc.display_options.choose(options);
             app.doc.status = "Section views are unavailable for occurrences".into();
         }
     }
+    clear_foreign_section(app, display)?;
     if app.renderer.scene_identity() != Some(display.scene.identity())
-        && app
-            .pending_display_options
-            .is_some_and(|options| !sectioned(options.section))
+        && app.doc.display_options.pending()
+        && !sectioned(app.doc.display_options.wanted().section)
     {
         apply_options(app, display)?;
     }
@@ -189,6 +187,25 @@ pub(crate) fn apply(app: &mut App, display: &Display) -> Result<bool, String> {
         return Ok(false);
     }
     apply_options(app, display)
+}
+
+/// A section left by another document must neither clip this one nor be prepared for it.
+fn clear_foreign_section(app: &mut App, display: &Display) -> Result<(), String> {
+    let foreign = app
+        .renderer
+        .scene_identity()
+        .is_some_and(|scene| scene.session != display.scene.identity().session);
+    let options = *app.renderer.options();
+    if foreign && sectioned(options.section) {
+        app.renderer
+            .set_options(onecad_render::RenderOptions {
+                section: [0.0; 4],
+                ..options
+            })
+            .map_err(|error| error.to_string())?;
+        app.doc.display_options.reapply();
+    }
+    Ok(())
 }
 
 /// Retire cancelled preview payloads even when occlusion suppresses viewport drawing.
@@ -340,19 +357,17 @@ fn replace_preview(app: &mut App, display: &Display) -> Result<bool, String> {
 }
 
 fn apply_options(app: &mut App, display: &Display) -> Result<bool, String> {
-    let Some(options) = app.pending_display_options else {
+    if !app.doc.display_options.pending() {
         return Ok(true);
-    };
+    }
+    let options = crate::viewport_options::shown(app);
     let changed_section = options.section != app.renderer.options().section;
     let result = if sectioned(options.section) {
         match prepare_options(app, display, options.section) {
             Ok(true) => {}
             Ok(false) => return Ok(false),
             Err(error) => {
-                app.doc.status = format!("Display: {error}");
-                app.pending_display_options = None;
-                app.doc.sections.committed.cancel();
-                app.doc.sections.preview.cancel();
+                refuse_options(app, &error, false);
                 return Ok(true);
             }
         }
@@ -377,34 +392,67 @@ fn apply_options(app: &mut App, display: &Display) -> Result<bool, String> {
             }
         })
     };
-    app.pending_display_options = None;
-    app.doc.sections.committed.cancel();
-    app.doc.sections.preview.cancel();
     match result {
         Ok(()) => {
+            app.doc.display_options.settled();
+            app.doc.sections.committed.cancel();
+            app.doc.sections.preview.cancel();
             app.resize_refusal = None;
             crate::viewport::replace_texture(app);
-            if changed_section {
-                // Sectioned geometry is not pickable; drop model picks, keep rows.
-                crate::item_selection::retain(app, |item| {
-                    matches!(
-                        item,
-                        onecad_interaction::selection_set::SelectionItem::Feature(_)
-                            | onecad_interaction::selection_set::SelectionItem::Sketch(_)
-                    )
-                });
-                app.doc.interaction.selection = None;
-            }
+            section_changed(app, options.section);
         }
         Err(error) => {
-            if !app.renderer.has_targets() && error.recoverable_target_refusal() {
-                app.resize_refusal = Some((app.renderer.size(), error.to_string()));
+            let recoverable = error.recoverable_target_refusal();
+            let error = error.to_string();
+            if !app.renderer.has_targets() && recoverable {
+                app.resize_refusal = Some((app.renderer.size(), error.clone()));
                 app.doc.view = None;
             }
-            app.doc.status = format!("Display: {error}");
+            refuse_options(app, &error, recoverable);
         }
     }
     Ok(true)
+}
+
+/// Sectioned geometry is not pickable: when this document's own section changes, drop its
+/// model picks and keep rows. Switching documents changes only what the renderer holds.
+fn section_changed(app: &mut App, section: [f32; 4]) {
+    if app.doc.display_options.picked_section == section {
+        return;
+    }
+    app.doc.display_options.picked_section = section;
+    crate::item_selection::retain(app, |item| {
+        matches!(
+            item,
+            onecad_interaction::selection_set::SelectionItem::Feature(_)
+                | onecad_interaction::selection_set::SelectionItem::Sketch(_)
+        )
+    });
+    app.doc.interaction.selection = None;
+}
+
+/// The options could not be shown. A refused quality stays this document's choice and is
+/// asked for one step lower; a section that cannot be drawn is given up, since picking must
+/// follow what is on screen.
+fn refuse_options(app: &mut App, error: &str, recoverable: bool) {
+    app.doc.status = format!("Display: {error}");
+    app.doc.sections.committed.cancel();
+    app.doc.sections.preview.cancel();
+    if !(recoverable && app.doc.display_options.downgrade()) {
+        let drawn = app.renderer.options().section;
+        let options = onecad_render::RenderOptions {
+            section: drawn,
+            ..*app.doc.display_options.wanted()
+        };
+        let given_up = options != *app.doc.display_options.wanted();
+        app.doc.display_options.choose(options);
+        // Without a section left to prepare, the rest of the choice can still apply.
+        if !given_up || sectioned(drawn) {
+            app.doc.display_options.settled();
+        }
+    }
+    app.draw_dirty = true;
+    app.doc.bridge.shared.context.request_repaint();
 }
 
 fn prepare_options(app: &mut App, display: &Display, section: [f32; 4]) -> Result<bool, String> {

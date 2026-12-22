@@ -205,12 +205,10 @@ pub fn hover(
     }
 }
 
+/// Whether the active document asks for a section, drawn yet or not.
 pub fn sectioned(app: &App) -> bool {
-    let options = app
-        .pending_display_options
-        .as_ref()
-        .unwrap_or_else(|| app.renderer.options());
-    options.section[..3].iter().any(|value| *value != 0.0)
+    let section = app.doc.display_options.wanted().section;
+    section[..3].iter().any(|value| *value != 0.0)
 }
 
 pub fn upload(

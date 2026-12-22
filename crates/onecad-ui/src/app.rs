@@ -31,7 +31,6 @@ pub struct App {
     pub texture: Option<egui::TextureId>,
     pub theme: theme::Theme,
     pub dark: bool,
-    pub pending_display_options: Option<onecad_render::RenderOptions>,
     pub view_number: u64,
     pub viewport_failure: Option<String>,
     pub resize_refusal: Option<([u32; 2], String)>,
@@ -171,7 +170,6 @@ impl App {
             texture: None,
             theme,
             dark,
-            pending_display_options: None,
             view_number: 0,
             viewport_failure: None,
             resize_refusal: None,
@@ -532,6 +530,15 @@ impl App {
             .display
             .as_ref()
             .is_none_or(|old| old.context.runtime_session != display.context.runtime_session);
+        let replaced = self
+            .doc
+            .display
+            .as_ref()
+            .is_some_and(|old| old.context.document_id != display.context.document_id);
+        if replaced {
+            self.doc.display_options = Default::default();
+            self.doc.display_options.reapply();
+        }
         let context = DocumentContext {
             document_id: display.context.document_id.clone(),
             runtime_session: display.context.runtime_session.clone(),

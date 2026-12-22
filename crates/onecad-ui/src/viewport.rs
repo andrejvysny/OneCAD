@@ -434,7 +434,8 @@ fn render(
     let renderer_idle = app.renderer.poll_idle().map_err(|e| e.to_string())?;
     if app.doc.awaiting_scene {
         if !needs_scene {
-            app.doc.awaiting_scene = false;
+            // Until its own section and style are drawn, the image is still the previous one's.
+            app.doc.awaiting_scene = app.doc.display_options.pending();
         } else if display.prepared.lock().map_or(true, |p| p.is_none()) {
             // Switched-in document: its re-prepared scene is on its way, and its
             // arrival (or failure) wakes the UI; nothing to draw until then.
@@ -454,7 +455,7 @@ fn render(
         && !needs_scene
         && app.doc.pending_preview.is_none()
         && !app.doc.clear_preview
-        && app.pending_display_options.is_none()
+        && !app.doc.display_options.pending()
     {
         crate::viewport_selection::upload(app, &display.scene, ctx)?;
         cad_skipped(app, ctx, 5);
