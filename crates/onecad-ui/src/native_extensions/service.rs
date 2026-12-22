@@ -434,7 +434,7 @@ async fn run_plan(
                 let result =
                     handoff::export_3mf(state, &target, &scope, &suggested_name, export_directory)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| crate::reason_text::api_error(&e))?;
                 status = format!("Exported {}", result.path().display());
                 artifact = Some(result);
             }

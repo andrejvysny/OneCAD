@@ -500,3 +500,123 @@ async fn save_as_passes_active_filename_to_native_dialog_without_mutating_docume
         assert_eq!(api::get_document_state(&state).await.unwrap(), before);
     }
 }
+
+/// Refuses every file export with one diagnostic, as the 3MF adapter does.
+struct Refusing;
+#[async_trait::async_trait]
+impl onecad_app::export::GeometryExporter for Refusing {
+    async fn export_step(
+        &self,
+        _: &str,
+        _: &[onecad_core::ids::BodyId],
+        _: &str,
+        _: &onecad_app::export::StepExportAttributes,
+        _: Option<onecad_core::ids::SnapshotId>,
+    ) -> Result<(), onecad_core::regen::EngineError> {
+        Err(refusal())
+    }
+    async fn export_stl(
+        &self,
+        _: &str,
+        _: &[onecad_core::ids::BodyId],
+        _: bool,
+        _: &str,
+        _: Option<onecad_core::ids::SnapshotId>,
+    ) -> Result<(), onecad_core::regen::EngineError> {
+        Err(refusal())
+    }
+    async fn export_obj(
+        &self,
+        _: &str,
+        _: &[onecad_core::ids::BodyId],
+        _: &str,
+        _: Option<onecad_core::ids::SnapshotId>,
+    ) -> Result<(), onecad_core::regen::EngineError> {
+        Err(refusal())
+    }
+    async fn export_geometry(
+        &self,
+        _: &str,
+        _: &[onecad_core::ids::BodyId],
+        _: &str,
+        _: bool,
+        _: Option<onecad_core::ids::SnapshotId>,
+    ) -> Result<onecad_app::worker::BakedGeometry, onecad_core::regen::EngineError> {
+        unreachable!("not a file export")
+    }
+    async fn extract_prism_profile(
+        &self,
+        _: onecad_core::ids::SnapshotId,
+        _: onecad_core::ids::BodyId,
+        _: Option<&str>,
+        _: Option<[f64; 3]>,
+    ) -> Result<onecad_app::dto::PrismProfileAnswerDto, onecad_core::regen::EngineError> {
+        unreachable!("not a file export")
+    }
+}
+
+fn refusal() -> onecad_core::regen::EngineError {
+    onecad_core::regen::EngineError::OpFailed {
+        code: onecad_core::regen::OpFailureCode::GeometryInvalid,
+        recoverable: true,
+        message: "raw engine text".into(),
+        diagnostics: vec![onecad_core::regen::Diagnostic {
+            severity: onecad_core::regen::Severity::Error,
+            code: onecad_app::export_threemf::MESH_NOT_CLOSED.into(),
+            message: "raw engine text".into(),
+            stage: None,
+            reason_code: None,
+            evidence: None,
+        }],
+    }
+}
+
+/// ONECAD-391B: the export command shows the named reason, not the engine's text.
+/// The 3MF mesh comes from the kernel, which publishes only closed solids, so the
+/// refusal is injected through the exporter the other formats use.
+#[tokio::test]
+async fn a_refused_export_shows_its_presented_reason() {
+    let area = tempfile::tempdir().unwrap();
+    let state = AppState::new(Arc::new(|| {
+        let backend = Arc::new(PendingBackend);
+        (
+            backend.clone(),
+            backend.clone(),
+            backend.clone(),
+            Arc::new(Refusing),
+            backend.clone(),
+            backend.clone(),
+            backend.clone(),
+            backend.clone(),
+            backend.clone(),
+            backend,
+        )
+    }));
+    let ports = Arc::new(Host {
+        picks: Mutex::new(Vec::new()),
+    });
+    let host = HostContext {
+        paths: HostPaths {
+            app_data: Some(area.path().join("data")),
+            app_config: Some(area.path().join("config")),
+        },
+        events: ports.clone(),
+        dialogs: ports,
+    };
+    api::new_document(&state, host.clone()).await.unwrap();
+    for (format, name) in [
+        (ExportFormat::Step, "part.step"),
+        (ExportFormat::Stl, "part.stl"),
+        (ExportFormat::Obj, "part.obj"),
+    ] {
+        let path = area.path().join(name);
+        let shown = export_to(&state, host.clone(), format, &path).await;
+        assert_eq!(
+            shown.err().as_deref(),
+            Some(
+                "3MF export refused: \"a body\" is not a closed solid. Repair it, or export STEP."
+            )
+        );
+        assert!(!path.exists());
+    }
+}

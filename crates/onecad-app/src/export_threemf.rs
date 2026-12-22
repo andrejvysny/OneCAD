@@ -27,6 +27,12 @@
 //! `basematerials` default, so a triangle with no face colour at all still
 //! picks up the body's own authored colour rather than rendering unstyled.
 //!
+//! # Connectivity
+//!
+//! MESH1 repeats a shared vertex once per face; 3MF wants one connected mesh.
+//! [`weld`] joins the copies here, on this side of the wire only, and a mesh that
+//! is still not closed is refused ([`MESH_NOT_CLOSED`]).
+//!
 //! An id that resolves to nothing in either lane is simply uncoloured — never
 //! guessed (H5-B discipline, same as [`crate::export::resolve_face_colors`]).
 
@@ -34,12 +40,19 @@ use std::collections::{BTreeMap, HashMap};
 
 use onecad_core::ids::{BodyId, SnapshotId};
 use onecad_core::io::threemf::ThreeMfBody;
-use onecad_core::regen::{EngineError, Lod};
+use onecad_core::regen::{Diagnostic, EngineError, Lod, OpFailureCode, Severity};
 
 use onecad_protocol::mesh::{f32_le, u32_le, MeshHeaderView};
 
 use crate::export::{PendingFaceColor, StepExportAttributes};
 use crate::worker::{wire, MeshProvider};
+
+mod weld;
+use weld::{weld, NotClosed};
+
+/// Diagnostic code of a body refused because its mesh does not enclose a volume.
+/// The UI presents it (`reason_text`).
+pub const MESH_NOT_CLOSED: &str = "THREEMF_MESH_NOT_CLOSED";
 
 const SEC_POSITIONS: u32 = 1;
 const SEC_INDICES: u32 = 3;
@@ -78,7 +91,8 @@ pub fn raw_face_colors_by_body(
 /// [`EngineError`] on a disconnected worker, a worker-side tessellation
 /// failure, or a MESH1 blob that fails header/section validation (the mesh
 /// pipeline forwards blobs verbatim per Invariant 5, so a bad blob here means
-/// the worker itself sent something wrong — surfaced, never guessed past).
+/// the worker itself sent something wrong — surfaced, never guessed past), or
+/// [`MESH_NOT_CLOSED`] for a body whose mesh does not enclose a volume.
 pub async fn build_bodies(
     bodies: &[BodyId],
     meshes: &dyn MeshProvider,
@@ -103,6 +117,7 @@ pub async fn build_bodies(
         let authored_element = raw_face_colors.get(&body);
         out.push(mesh_to_threemf_body(
             &blob,
+            &wire_body_id,
             name,
             body_color,
             authored_topo,
@@ -118,10 +133,44 @@ fn missing_section(name: &str) -> EngineError {
     }
 }
 
-/// Parses one body's MESH1 blob into the writer's plain-array input, merging
-/// the two colour lanes per module docs.
+/// The one place that decides what happens to a body that is not a closed mesh:
+/// the whole export is refused. A slicer would have to guess the missing surface,
+/// and leaving the body out would drop geometry silently.
+fn refuse_not_closed(body: &str, name: Option<&str>, defect: NotClosed) -> EngineError {
+    let message = format!(
+        "export3mf: the mesh of {} is not closed ({} open, {} shared and {} flipped edges)",
+        name.unwrap_or(body),
+        defect.open_edges,
+        defect.shared_edges,
+        defect.flipped_edges
+    );
+    EngineError::OpFailed {
+        code: OpFailureCode::GeometryInvalid,
+        recoverable: true,
+        message: message.clone(),
+        diagnostics: vec![Diagnostic {
+            severity: Severity::Error,
+            code: MESH_NOT_CLOSED.into(),
+            message,
+            stage: Some("export".into()),
+            reason_code: None,
+            evidence: Some(serde_json::json!({ "mesh": {
+                "bodyId": body,
+                "bodyName": name,
+                "openEdges": defect.open_edges,
+                "sharedEdges": defect.shared_edges,
+                "flippedEdges": defect.flipped_edges,
+                "firstAt": defect.at,
+            }})),
+        }],
+    }
+}
+
+/// Parses one body's MESH1 blob into the writer's plain-array input, joining the
+/// per-face vertices ([`weld`]) and merging the two colour lanes per module docs.
 fn mesh_to_threemf_body(
     blob: &[u8],
+    body: &str,
     name: Option<String>,
     body_color: Option<[u8; 4]>,
     authored_topo: Option<&BTreeMap<String, [u8; 4]>>,
@@ -207,10 +256,16 @@ fn mesh_to_threemf_body(
         }
     }
 
+    let welded = weld(&vertices, &triangles);
+    welded
+        .check_closed()
+        .map_err(|defect| refuse_not_closed(body, name.as_deref(), defect))?;
+    let triangle_colors = welded.kept.iter().map(|&t| triangle_colors[t]).collect();
+
     Ok(ThreeMfBody {
         name,
-        vertices,
-        triangles,
+        vertices: welded.vertices,
+        triangles: welded.triangles,
         triangle_colors,
         palette,
         default_color_index,
@@ -305,11 +360,117 @@ mod tests {
             onecad_protocol::mesh::validate_mesh_blob(&blob).is_ok(),
             "the fixture must pass the header-only check the exporter used to rely on"
         );
-        let refused = mesh_to_threemf_body(&blob, None, None, None, None);
+        let refused = mesh_to_threemf_body(&blob, "body1", None, None, None, None);
         assert!(
             matches!(refused, Err(EngineError::Protocol { .. })),
             "a truncated body is a protocol error, not an out-of-bounds read"
         );
+    }
+
+    /// A tetrahedron as MESH1, one face per triangle, cut to its first `faces`.
+    fn tetrahedron_mesh(faces: u32) -> Vec<u8> {
+        let p = [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let corners = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let corners = &corners[..faces as usize];
+        let words = |values: Vec<u32>| values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let positions = corners.iter().flatten().flat_map(|&i: &usize| p[i]);
+        let ids: String = (0..faces).map(|f| format!("f:{f}")).collect();
+        let sections: [(u32, Vec<u8>); 5] = [
+            (
+                SEC_POSITIONS,
+                positions.flat_map(|c: f32| c.to_le_bytes()).collect(),
+            ),
+            (SEC_INDICES, words((0..faces * 3).collect())),
+            (
+                SEC_FACE_RANGES,
+                words((0..faces).flat_map(|f| [f, 1]).collect()),
+            ),
+            (
+                SEC_FACE_ID_OFFS,
+                words((0..=faces).map(|f| f * 3).collect()),
+            ),
+            (SEC_FACE_ID_CHARS, ids.into_bytes()),
+        ];
+        let mut blob = vec![0u8; 64];
+        blob[0..4].copy_from_slice(&0x4D45_5348u32.to_le_bytes());
+        blob[4..6].copy_from_slice(&1u16.to_le_bytes());
+        for (at, count) in [(0x08, faces * 3), (0x0C, faces), (0x10, faces)] {
+            blob[at..at + 4].copy_from_slice(&count.to_le_bytes());
+        }
+        blob[0x1E..0x20].copy_from_slice(&5u16.to_le_bytes());
+        for at in [0x2C, 0x30, 0x34] {
+            blob[at..at + 4].copy_from_slice(&1f32.to_le_bytes());
+        }
+        let mut offset = 64 + 5 * 16;
+        for (kind, data) in &sections {
+            let entry = [*kind, 0, offset as u32, data.len() as u32];
+            blob.extend(entry.iter().flat_map(|word| word.to_le_bytes()));
+            offset += data.len().next_multiple_of(4);
+        }
+        for (_, data) in sections {
+            blob.extend(data);
+            blob.resize(blob.len().next_multiple_of(4), 0);
+        }
+        blob
+    }
+
+    struct Tetrahedron(u32);
+
+    #[async_trait::async_trait]
+    impl MeshProvider for Tetrahedron {
+        async fn fetch_mesh(
+            &self,
+            _: BodyId,
+            _: Lod,
+            _: SnapshotId,
+        ) -> Result<Vec<u8>, EngineError> {
+            Ok(tetrahedron_mesh(self.0))
+        }
+    }
+
+    async fn build(faces: u32) -> Result<Vec<ThreeMfBody>, EngineError> {
+        let body = BodyId(uuid::Uuid::from_u128(1));
+        let attributes = StepExportAttributes {
+            body_names: [(wire::body_id_wire(body), "Bracket".to_owned())].into(),
+            ..Default::default()
+        };
+        let snapshot = Some(SnapshotId(7));
+        build_bodies(
+            &[body],
+            &Tetrahedron(faces),
+            snapshot,
+            &attributes,
+            &HashMap::new(),
+        )
+        .await
+    }
+
+    /// ONECAD-391B: an open mesh is refused by name, with the body and the gap.
+    #[tokio::test]
+    async fn an_open_mesh_is_refused_with_a_named_reason() {
+        let closed = build(4).await.expect("a closed tetrahedron exports");
+        assert_eq!(
+            (closed[0].vertices.len(), closed[0].triangles.len()),
+            (4, 4)
+        );
+        let refused = build(3).await;
+        let Err(EngineError::OpFailed {
+            code: OpFailureCode::GeometryInvalid,
+            diagnostics,
+            ..
+        }) = refused
+        else {
+            panic!("expected a refusal: {refused:?}");
+        };
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, MESH_NOT_CLOSED);
+        let mesh = &diagnostics[0].evidence.as_ref().unwrap()["mesh"];
+        assert_eq!(mesh["bodyName"], "Bracket");
+        assert_eq!(
+            (&mesh["openEdges"], &mesh["sharedEdges"]),
+            (&3.into(), &0.into())
+        );
+        assert_eq!(mesh["firstAt"], serde_json::json!([0.0, 0.5, 0.0]));
     }
 
     struct MovedHead;

@@ -27,6 +27,9 @@ pub(crate) fn text(diagnostic: &Diagnostic) -> Option<String> {
             diagnostic.message
         )),
         "PROFILE_CURVES_POLYGONIZED" => Some(polygonized(evidence)),
+        onecad_app::export_threemf::MESH_NOT_CLOSED => {
+            Some(mesh_not_closed(evidence.and_then(|e| e.get("mesh"))))
+        }
         _ => None,
     }
 }
@@ -122,6 +125,36 @@ fn shell(offset_error: Option<&Value>) -> String {
         "Kernel could not build this shell{cause}. A through hole crossing the opening \
          can cause this; shell before cutting the hole."
     )
+}
+
+/// The body is named by free text, so it is cut and cleaned to survive the toast.
+fn mesh_not_closed(mesh: Option<&Value>) -> String {
+    let field = |key: &str| mesh.and_then(|m| m.get(key));
+    let name = field("bodyName").and_then(Value::as_str);
+    let name: String = name
+        .or_else(|| field("bodyId").and_then(Value::as_str))
+        .unwrap_or("a body")
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '{' | '['))
+        .take(60)
+        .collect();
+    let count = |key: &str| field(key).and_then(Value::as_u64).unwrap_or(0);
+    let edges = |n: u64| format!("{n} edge{}", if n == 1 { "" } else { "s" });
+    let (open, shared, flipped) = (
+        count("openEdges"),
+        count("sharedEdges"),
+        count("flippedEdges"),
+    );
+    let gap = if open > 0 {
+        format!(" ({})", edges(open).replace("edge", "open edge"))
+    } else if shared > 0 {
+        format!(" (surfaces meet along {})", edges(shared))
+    } else if flipped > 0 {
+        format!(" (surfaces face opposite ways along {})", edges(flipped))
+    } else {
+        String::new()
+    };
+    format!("3MF export refused: \"{name}\" is not a closed solid{gap}. Repair it, or export STEP.")
 }
 
 fn polygonized(evidence: Option<&Value>) -> String {

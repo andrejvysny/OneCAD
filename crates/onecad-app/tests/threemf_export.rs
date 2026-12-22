@@ -443,13 +443,15 @@ async fn an_authored_name_and_both_colours_survive_the_3mf_export() {
         "the painted face's triangles must carry an explicit colour index"
     );
 
-    // The vertex count the writer emits must match the MESH1 blob's own count.
+    // MESH1 stores 24 vertices for a box, four per face; the 3MF body joins them
+    // into its 8 corners (ONECAD-391B).
     let blob = meshes
         .fetch_mesh(body, Lod::Fine, snapshot)
         .await
         .expect("fetch_mesh");
     let mesh_view = validate_mesh_blob(&blob).expect("mesh validates");
-    assert_eq!(tb.vertices.len() as u32, mesh_view.vertex_count);
+    assert_eq!((mesh_view.vertex_count, tb.vertices.len()), (24, 8));
+    assert_eq!(tb.triangles.len() as u32, mesh_view.triangle_count);
 
     let bytes = write_3mf(&threemf_bodies).expect("write_3mf");
 
@@ -483,8 +485,8 @@ async fn an_authored_name_and_both_colours_survive_the_3mf_export() {
     );
     let vertex_tags = model.matches("<vertex ").count();
     assert_eq!(
-        vertex_tags as u32, mesh_view.vertex_count,
-        "every MESH1 vertex must appear exactly once in the 3MF part"
+        vertex_tags, 8,
+        "every corner must appear exactly once in the 3MF part"
     );
 
     wm.shutdown().await;

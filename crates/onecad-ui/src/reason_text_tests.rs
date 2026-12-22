@@ -298,3 +298,33 @@ fn refused_preview_reads_the_presented_reason() {
     let other = ApiError::InvalidCommand("bad".into());
     assert_eq!(api_error(&other), other.to_string());
 }
+
+#[test]
+fn an_open_3mf_mesh_names_the_body_and_the_gap() {
+    let refused = |name: Value, open: u32, shared: u32| {
+        error(
+            onecad_app::export_threemf::MESH_NOT_CLOSED,
+            json!({ "mesh": { "bodyId": "body1", "bodyName": name, "openEdges": open,
+                              "sharedEdges": shared, "flippedEdges": 0 } }),
+        )
+    };
+    let d = refused(json!("Bracket"), 3, 0);
+    assert_eq!(
+        shown(&d),
+        "3MF export refused: \"Bracket\" is not a closed solid (3 open edges). \
+         Repair it, or export STEP."
+    );
+    assert_eq!(
+        shown(&refused(Value::Null, 0, 1)),
+        "3MF export refused: \"body1\" is not a closed solid (surfaces meet along 1 \
+         edge). Repair it, or export STEP."
+    );
+    // A body name is free text; the toast must still show the whole advice.
+    let long = format!("a {{b}} [c]\n{}", "d".repeat(200));
+    assert!(shown(&refused(json!(long), 1, 0)).ends_with("or export STEP."));
+    let refusal = onecad_app::error::ApiError::OpFailed {
+        message: "raw".into(),
+        diagnostics: vec![d.clone()],
+    };
+    assert_eq!(api_error(&refusal), shown(&d));
+}

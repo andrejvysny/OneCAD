@@ -113,7 +113,9 @@ service actor. New/Open/Import ask how to handle dirty work before replacement;
 Save As and export stay within `documents/` only in QA and sandbox hosts. External
 projects open as unique bounded copies in those hosts, while desktop opens retain
 the user-selected source. STEP import uses shared application services.
-The File menu exports STEP, STL, OBJ and 3MF. Recents come from application metadata
+The File menu exports STEP, STL, OBJ and 3MF. An export replaces its destination
+only once the new file is complete, and refuses a 3MF body whose mesh is not closed.
+Recents come from application metadata
 inside the selected profile; desktop recents include files outside `~/Documents`.
 No example projects or synthetic thumbnails are shown.
 Cancellation and failed replacement preserve the current runtime. Save-before-close

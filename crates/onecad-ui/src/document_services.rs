@@ -445,22 +445,24 @@ async fn export(backend: &Backend, format: ExportFormat) -> Result<Outcome, Stri
     };
     let path = backend.paths.target(Path::new(path))?;
     validate_export_extension(format, &path)?;
+    export_to(&backend.state, backend.host.clone(), format, &path).await
+}
+
+/// Exports to a validated destination; a refusal reads as its presented reason.
+async fn export_to(
+    state: &onecad_app::state::AppState,
+    host: onecad_app::host::HostContext,
+    format: ExportFormat,
+    path: &Path,
+) -> Result<Outcome, String> {
     let target = Some(path.to_string_lossy().into_owned());
     let result = match format {
-        ExportFormat::Step => {
-            api::export_step_file(&backend.state, backend.host.clone(), target).await
-        }
-        ExportFormat::Stl => {
-            api::export_stl_file(&backend.state, backend.host.clone(), target).await
-        }
-        ExportFormat::Obj => {
-            api::export_obj_file(&backend.state, backend.host.clone(), target).await
-        }
-        ExportFormat::ThreeMf => {
-            api::export_3mf_file(&backend.state, backend.host.clone(), target).await
-        }
+        ExportFormat::Step => api::export_step_file(state, host, target).await,
+        ExportFormat::Stl => api::export_stl_file(state, host, target).await,
+        ExportFormat::Obj => api::export_obj_file(state, host, target).await,
+        ExportFormat::ThreeMf => api::export_3mf_file(state, host, target).await,
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| crate::reason_text::api_error(&e))?;
     Ok(result.map_or(Outcome::Cancelled, |path| {
         Outcome::Exported(PathBuf::from(path))
     }))

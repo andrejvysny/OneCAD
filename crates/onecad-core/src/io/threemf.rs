@@ -51,6 +51,8 @@ pub struct ThreeMfBody {
     pub name: Option<String>,
     /// Vertex positions, written VERBATIM — 3MF's convention is Z-up
     /// millimetres, the same as the MESH1 wire invariant. No axis swap, ever.
+    /// The writer neither joins vertices nor checks that the mesh is closed: a
+    /// valid 3MF object needs both, and the caller owns them.
     pub vertices: Vec<[f32; 3]>,
     /// Triangle vertex indices (0-based, into `vertices`).
     pub triangles: Vec<[u32; 3]>,
