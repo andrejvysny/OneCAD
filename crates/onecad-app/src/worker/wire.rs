@@ -4431,6 +4431,17 @@ pub fn resolve_refs_args(req: &ResolveRequest) -> Value {
     json!({ "snapshotId": req.snapshot_id.0, "refs": refs })
 }
 
+/// [`resolve_refs_args`] plus `editContext: {postUpstreamEdit: true}` (SCHEMA §7.5,
+/// ONECAD-537): every ref's stored anchor may predate an upstream content edit, so
+/// the worker applies the §10 descriptor-tie veto to all of them. A context-free
+/// request never carries the key (byte-identical to before it existed).
+#[must_use]
+pub fn resolve_refs_args_post_edit(req: &ResolveRequest) -> Value {
+    let mut args = resolve_refs_args(req);
+    args["editContext"] = json!({ "postUpstreamEdit": true });
+    args
+}
+
 /// Parses a `ResolveRefs` result into core [`RefResolution`]s (SCHEMA §7.5).
 ///
 /// `autoBind` carries the Rust-minted `elementId` in its own slot (empty when the
@@ -5743,6 +5754,24 @@ mod tests {
         let mut malformed = args.clone();
         malformed["refs"][0]["importSourceIdentity"]["sourceAddress"]["faceEntityLabel"] = json!(0);
         assert!(validate_import_source_identities(&malformed).is_err());
+    }
+
+    #[test]
+    fn resolve_refs_edit_context_is_omitted_unless_post_edit() {
+        let req = resolve_req(9, &["op.input0"]);
+        let plain = resolve_refs_args(&req);
+        assert!(
+            plain.get("editContext").is_none(),
+            "context-free is unchanged"
+        );
+        let post_edit = resolve_refs_args_post_edit(&req);
+        assert_eq!(
+            post_edit["editContext"],
+            json!({ "postUpstreamEdit": true })
+        );
+        let mut without = post_edit.clone();
+        without.as_object_mut().unwrap().remove("editContext");
+        assert_eq!(without, plain, "the context is the only difference");
     }
 
     #[test]

@@ -27,6 +27,7 @@ use onecad_core::document::record::{
 use onecad_core::document::refs::{
     AnchorIntent, ElementKind, ElementRef, PrimaryRef, SketchRegionRef,
 };
+use onecad_core::document::repair::RepairReason;
 use onecad_core::document::variables::Scalar;
 use onecad_core::edit::EditCommand;
 use onecad_core::ids::{
@@ -897,8 +898,17 @@ async fn save_reopen_replays_overflow_fillet() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 7. Re-edit radius 2 → 11.2 → 2; the top face keeps resolving
+// 7. Re-edit radius 2 → 11.2 → 2; the top face resolves wherever its evidence
+//    is unambiguous, and its pre-edit anchor never decides a tie
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// ONECAD-537 changed step 1's expectation. At r = 11.2 the top face keeps 343 of
+/// its 600 mm², so its full evidence (descriptor + anchor) scores 0.83 with
+/// margin 0.087 against the bottom face, Ambiguous on either lane. Before 537 the
+/// anchor-only probe still bound it, through an anchor captured before the radius
+/// edit: exactly the stale-anchor tie-break SCHEMA §10 forbids after an upstream
+/// edit. The dry run now carries §7.5 `editContext` for that stale entry and is
+/// refused; back at r = 2 the owed rebind re-binds the same id.
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn re_edit_radius_through_overflow_and_back() {
@@ -924,6 +934,21 @@ async fn re_edit_radius_through_overflow_and_back() {
             report.failed_steps
         );
         let snapshot = SnapshotId(report.snapshot_id);
+        // The production regen driver runs the owed persisted rebind after every
+        // publish, edit publishes included (ONECAD-537).
+        if s.rt.has_unbound_persisted_elements() {
+            s.rt.rebind_persisted_elements().await;
+        }
+        let ambiguous_area = i == 1;
+        let top_bound =
+            s.wm.query_element(snapshot, s.body, s.top_face.as_str())
+                .await
+                .expect("QueryElement by id")
+                .is_some();
+        assert_eq!(
+            top_bound, !ambiguous_area,
+            "top face binding after the rebind at r={radius} step {i}"
+        );
         assert_volume(s.measure().await.0, want, &format!("r={radius} step {i}"));
         let diags = s.diagnostics(&report);
         if trimmed {
@@ -934,8 +959,8 @@ async fn re_edit_radius_through_overflow_and_back() {
                 "native r={radius} must not warn: {diags:#?}"
             );
         }
-        // Downstream-reference proxy: a ref to the top face (what a later feature
-        // would hold) still resolves through the ladder, to the SAME element.
+        // Downstream-reference proxy: a ref to the top face resolves through the
+        // ladder to the SAME element, or (step 1) is refused, never re-targeted.
         let probe = ResolveRef {
             ref_id: "top".into(),
             element: anchored_ref(s.body, &s.top_face, ElementKind::Face, s.top_anchor),
@@ -948,12 +973,21 @@ async fn re_edit_radius_through_overflow_and_back() {
             .await
             .expect("resolve_refs on the top face");
         match &resolved[0].outcome {
-            ResolveOutcome::Unchanged { .. } => {}
-            ResolveOutcome::AutoBind { element_id, .. } => assert!(
+            ResolveOutcome::Unchanged { .. } if !ambiguous_area => {}
+            ResolveOutcome::AutoBind { element_id, .. } if !ambiguous_area => assert!(
                 element_id.as_str().is_empty() || element_id == &s.top_face,
                 "top face rebound to a different element at r={radius}: {element_id:?}"
             ),
-            other => panic!("top face unresolved at r={radius} step {i}: {other:?}"),
+            ResolveOutcome::NeedsRepair(item) if ambiguous_area => {
+                assert_eq!(item.reason, RepairReason::Ambiguous, "{item:?}");
+                let first = &item.candidates[0];
+                assert!(
+                    first.summary.starts_with("planar")
+                        && (first.world_pos.z - s.top_anchor.z).abs() < 1e-6,
+                    "the trimmed top face leads the candidates: {item:?}"
+                );
+            }
+            other => panic!("top face at r={radius} step {i}: {other:?}"),
         }
     }
     s.wm.shutdown().await;

@@ -293,6 +293,9 @@ impl ComponentReplayInput {
             revision: self.revision_fence.clone(),
             epoch: AtomicU64::new(epoch.0),
         });
+        // ONECAD-537 open risk: a symmetric definition must keep replaying, so
+        // this lane neither marks nor honours `anchor_stale` (pre-537 behaviour).
+        runtime.rebind_context = super::super::anchor_staleness::RebindContext::ContextFree;
         runtime.regen.elements = def.elements.clone();
         for (sha, blob) in &self.imports {
             runtime

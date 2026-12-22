@@ -99,9 +99,10 @@ impl DocumentRuntime {
             if self.regen.elements.contains(id) {
                 return None;
             }
-            let entry = ElementEntry::new(evidence.body, evidence.kind)
+            let mut entry = ElementEntry::new(evidence.body, evidence.kind)
                 .with_evidence(evidence.anchor.clone(), evidence.descriptor.clone())
                 .with_import_source_identity(evidence.import_source_identity.clone());
+            self.stamp_anchor_freshness(&mut entry);
             Some((id.clone(), self.staged.insert(id.clone(), entry)))
         });
         let outcome = match self.apply(EditCommand::AddSketch { sketch }) {
@@ -120,13 +121,15 @@ impl DocumentRuntime {
             // Reuse the existing fenced rebind lane at the next published regen.
             // Preparation never installs worker bindings on cancellation.
             self.rebind_attempted = false;
-            self.staged.remove(&id);
-            self.regen.elements.insert(
-                id.clone(),
-                ElementEntry::new(evidence.body, evidence.kind)
-                    .with_evidence(evidence.anchor, evidence.descriptor.clone())
-                    .with_import_source_identity(evidence.import_source_identity.clone()),
-            );
+            let staged = self.staged.remove(&id);
+            let mut entry = ElementEntry::new(evidence.body, evidence.kind)
+                .with_evidence(evidence.anchor, evidence.descriptor.clone())
+                .with_import_source_identity(evidence.import_source_identity.clone());
+            // Captured before `AddSketch` applied: whatever that apply marked on
+            // the staged copy (and any pending upstream edit) still holds.
+            entry.anchor_stale = staged.is_some_and(|staged| staged.anchor_stale);
+            self.stamp_anchor_freshness(&mut entry);
+            self.regen.elements.insert(id.clone(), entry);
             self.promoted.insert(
                 (ticket.snapshot, evidence.body, evidence.topo_key),
                 PromotionEntry {

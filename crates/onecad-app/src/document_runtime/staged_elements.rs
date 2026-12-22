@@ -114,12 +114,11 @@ impl DocumentRuntime {
         // Guard every bound id at once, before any later refusal can drop it.
         for (id, evidence) in &minted {
             if !self.regen.elements.contains(id) {
-                self.staged.insert(
-                    id.clone(),
-                    ElementEntry::new(evidence.body, evidence.kind)
-                        .with_evidence(evidence.anchor.clone(), evidence.descriptor.clone())
-                        .with_import_source_identity(evidence.import_source_identity.clone()),
-                );
+                let mut entry = ElementEntry::new(evidence.body, evidence.kind)
+                    .with_evidence(evidence.anchor.clone(), evidence.descriptor.clone())
+                    .with_import_source_identity(evidence.import_source_identity.clone());
+                self.stamp_anchor_freshness(&mut entry);
+                self.staged.insert(id.clone(), entry);
             }
         }
         requested

@@ -890,6 +890,32 @@ pub struct ResolveRequest {
     pub refs: Vec<ResolveRef>,
 }
 
+/// The refusal of a `ResolveRefs` edit context by an engine that cannot carry
+/// it (no `resolveRefs.editContext` capability). Recoverable and not a
+/// transport failure: the refs it covers simply stay unresolved.
+#[must_use]
+pub fn resolve_edit_context_unsupported() -> EngineError {
+    EngineError::OpFailed {
+        code: OpFailureCode::Unsupported,
+        recoverable: true,
+        message: "ResolveRefs editContext unsupported by this engine".into(),
+        diagnostics: Vec::new(),
+    }
+}
+
+/// Whether `error` is [`resolve_edit_context_unsupported`] — a refusal of the
+/// context, never a transport failure.
+#[must_use]
+pub fn is_resolve_edit_context_refusal(error: &EngineError) -> bool {
+    matches!(
+        error,
+        EngineError::OpFailed {
+            code: OpFailureCode::Unsupported,
+            ..
+        }
+    )
+}
+
 /// The dry-run outcome for one ref (SCHEMA §7.5 `outcome`).
 // `NeedsRepair` carries the full `RepairItem` evidence (candidates + anchor),
 // which is inherently larger than the other variants; a dry-run resolution set is
@@ -1072,6 +1098,21 @@ pub trait GeometryEngine: Send + Sync {
 
     /// `ResolveRefs` (SCHEMA §7.5) — dry-run ladder execution for repair dialogs.
     async fn resolve_refs(&self, req: ResolveRequest) -> Result<Vec<RefResolution>, EngineError>;
+
+    /// `ResolveRefs` with `editContext: {postUpstreamEdit: true}` (SCHEMA §7.5):
+    /// every ref's stored anchor may predate an upstream content edit, so the
+    /// §10 descriptor-tie veto applies to all of them.
+    ///
+    /// The default REFUSES rather than falling back to
+    /// [`resolve_refs`](Self::resolve_refs): an engine that cannot carry the
+    /// context must never let a stale anchor decide a tie.
+    async fn resolve_refs_post_edit(
+        &self,
+        req: ResolveRequest,
+    ) -> Result<Vec<RefResolution>, EngineError> {
+        let _ = req;
+        Err(resolve_edit_context_unsupported())
+    }
 
     /// `cancel` (SCHEMA §3.5) — cooperatively cancels the in-flight job; the
     /// terminal frame is still delivered on the plan channel.

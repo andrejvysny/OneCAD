@@ -130,6 +130,28 @@ pub fn history_prefix_hash(records: &[OperationRecord]) -> HistoryPrefixHash {
     )
 }
 
+/// One content fingerprint per timeline record, index-aligned with `records`:
+/// the record's [`wire_op_line`] at its TRUE step index, or a marker for a
+/// suppressed record (it executes nothing, yet toggling it moves every later
+/// step). Two timelines whose fingerprints agree over their common length differ
+/// only by appended or truncated records — no record that both contain changed
+/// (ONECAD-537 anchor staleness).
+#[must_use]
+pub fn record_fingerprints(records: &[OperationRecord]) -> Vec<HistoryPrefixHash> {
+    records
+        .iter()
+        .enumerate()
+        .map(|(i, rec)| {
+            let line = if rec.suppressed {
+                format!("suppressed:{}", rec.record_id)
+            } else {
+                wire_op_line(i, rec)
+            };
+            hash_wire_lines(std::iter::once(line))
+        })
+        .collect()
+}
+
 /// SHA-256 over `\n`-joined canonical lines, lowercase hex. An empty iterator
 /// yields the SHA-256-of-nothing anchor (`e3b0c442…`).
 fn hash_wire_lines(lines: impl Iterator<Item = String>) -> HistoryPrefixHash {

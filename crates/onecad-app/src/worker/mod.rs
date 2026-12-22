@@ -743,6 +743,10 @@ pub struct PlanPreview {
 /// The hello capability that advertises `PreviewPlan`.
 pub const PLAN_PREVIEW_CAPABILITY: &str = "plan.preview";
 
+/// The hello capability that advertises `ResolveRefs.editContext` (SCHEMA §7.5,
+/// ONECAD-537). Without it a stale anchor is never resolved at all.
+pub const RESOLVE_EDIT_CONTEXT_CAPABILITY: &str = "resolveRefs.editContext";
+
 /// The error a backend without `PreviewPlan` reports.
 #[must_use]
 pub fn plan_preview_unavailable() -> EngineError {
@@ -1117,6 +1121,12 @@ impl GeometryEngine for AdoptingEngine {
     async fn resolve_refs(&self, req: ResolveRequest) -> Result<Vec<RefResolution>, EngineError> {
         self.inner.resolve_refs(req).await
     }
+    async fn resolve_refs_post_edit(
+        &self,
+        req: ResolveRequest,
+    ) -> Result<Vec<RefResolution>, EngineError> {
+        self.inner.resolve_refs_post_edit(req).await
+    }
     async fn cancel(&self, job_id: JobId) -> Result<(), EngineError> {
         self.inner.cancel(job_id).await
     }
@@ -1187,6 +1197,12 @@ impl GeometryEngine for PendingBackend {
         Err(Self::not_ready())
     }
     async fn resolve_refs(&self, _r: ResolveRequest) -> Result<Vec<RefResolution>, EngineError> {
+        Err(Self::not_ready())
+    }
+    async fn resolve_refs_post_edit(
+        &self,
+        _r: ResolveRequest,
+    ) -> Result<Vec<RefResolution>, EngineError> {
         Err(Self::not_ready())
     }
     async fn cancel(&self, _j: JobId) -> Result<(), EngineError> {

@@ -403,7 +403,7 @@ Worker → Rust:
       "op.boolean", "op.boolean.tools", "op.hole", "op.hole.points",
       "op.importStep", "solver.planegcs", "tessellate.mesh1",
       "io.step", "io.step.import", "io.stl", "io.obj", "checkpoint.v1",
-      "constraint.tangentAtPoint", "plan.preview"
+      "constraint.tangentAtPoint", "plan.preview", "resolveRefs.editContext"
     ],
     "limits": { "chunkSize": 1048576, "initialBulkCredit": 8388608 }
   }
@@ -662,14 +662,19 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   regen claims its floor — including **`from == 0`** (since resolverVersion 4,
   2026-09-02): a base-sketch or variable edit is exactly the edit class the
   descriptor-tie veto exists for, and it can only be expressed as a from-0 regen.
-  Open-time replay, STEP import and crash recovery are also `ToEnd(0)` and
-  therefore also carry `editedFrom: 0`; a clean reopen stays resolvable because
-  the geometry it rebuilds is byte-identical to what every stored anchor was
-  authored against, so the true element is anchor-exact and the §10 carve-out lets
-  it bind. The lanes that OMIT the claim are `RevertToEnd` (undo, redo, rollback)
-  and every `RegenToStep(k)` preview — they replay history the user did not just
-  edit. Before resolverVersion 4 `from == 0` was treated as absent; the worker MUST
-  still tolerate absence.
+  Open-time replay, crash recovery and a worker-restart replay are NOT edits: Rust
+  mints them as `RevertToEnd { from: 0 }`, which carries NO claim. Since
+  resolverVersion 6 removed the post-edit anchor-exact carve-out (§10), a claim on
+  those lanes would refuse every anchor-decided descriptor tie in the document even
+  though the geometry they rebuild is byte-identical to what every stored anchor was
+  authored against. The lanes that OMIT the claim are therefore `RevertToEnd`
+  (open, recovery, restart replay, undo, redo, rollback) and every `RegenToStep(k)`
+  preview — they replay history the user did not just edit. Anchors that DO predate
+  an upstream edit across those lanes (an undo or redo of a content edit, a reopen
+  of a document saved after one) are not op inputs re-resolved here: Rust tracks
+  them per persisted element and resolves them with the §7.5 `ResolveRefs`
+  `editContext`. Before resolverVersion 4 `from == 0` was treated as absent; the
+  worker MUST still tolerate absence.
   Rust owns this field entirely: it is the only side that knows *why* a regen was
   requested. The worker MUST tolerate its absence (pre-`resolverVersion`-2
   behaviour) and SHOULD treat a non-integer value as absent rather than as an
@@ -4610,6 +4615,7 @@ without binding anything.
 ```json
 // req.args
 { "snapshotId": 5012,
+  "editContext": { "postUpstreamEdit": true },   // optional — see below
   "refs": [ { "refId": "op_5.input0", "primary": {…}, "intent": {…}, "anchor": {…} } ] }
 // result
 { "resolutions": [
@@ -4640,6 +4646,29 @@ snapshot, filed under the requested one, is precisely the stale-candidate mis-bi
 this rule exists to prevent. `documentRevision` remains a Rust-owned advisory stamp
 (D4), so the echoed `revision` is evidence about the engine's head, not a value the
 client keys its own candidate cache by.
+
+**`editContext` (OPTIONAL, capability `resolveRefs.editContext`) — the edit-context
+declaration (ONECAD-537).** `{"postUpstreamEdit": true}` declares that the stored
+`anchor` of EVERY ref in the request may predate an upstream content edit the
+resolved head already reflects. The worker then applies the
+[§10](#10-resolution-ladder) edit-scoped descriptor-tie veto to every ref the
+descriptor ladder resolves, exactly as `ExecutePlan` does for a ref owned by a step
+after `editedFrom` (§7.2): a congruent twin the anchor would have separated is
+`needsRepair` reason `ambiguous`, never `autoBind`. It carries no fencing, changes no
+geometry, binds nothing, and does not touch the direct-hit `unchanged` lane or the
+certified-source lane. The context is per REQUEST: a client resolving a mix of
+current and stale anchors sends them as two requests. `postUpstreamEdit: false`, an
+`editContext` without `postUpstreamEdit`, and an absent `editContext` all mean no
+context — byte for byte the dry run above. Rust omits the key entirely when no
+resolved ref is stale, so a context-free request is unchanged on the wire.
+
+Unlike `ExecutePlan.editedFrom`, a PRESENT malformed value (`editContext` not an
+object, or `postUpstreamEdit` not a boolean) is refused with `PROTOCOL_ERROR`: the
+field only ever makes the ladder stricter, so reading it as absent would silently
+re-enable the anchor tie-break. A worker that honours the field announces
+`resolveRefs.editContext` in `hello.capabilities` ([§6](#6-handshake--version-negotiation));
+a client MUST NOT send `editContext` to a worker that does not, and MUST NOT fall back
+to a context-free resolution of a stale anchor — those refs stay unresolved.
 
 #### ClassifyElement
 
@@ -6406,6 +6435,11 @@ see in the geometry:
 - On a **no-edit replay** — a `RevertToEnd` lane with no [§7.2](#72-regen--executeplan)
   `editedFrom` (open, rollback, undo, redo) — the geometry is rebuilt exactly as the
   ref was authored against, so the stored anchor **MAY decide** the tie.
+- A [§7.5](#75-element-identity) `ResolveRefs` dry run resolves against the head;
+  its `editContext.postUpstreamEdit` (ONECAD-537) declares that every ref's stored
+  anchor predates an upstream content edit the head reflects, and the veto below
+  then applies to every ref in that request exactly as to a ref owned by a step
+  `> editedFrom`.
 - After an **upstream content edit** (`editedFrom = k`, for refs owned by a step
   `> k`) the geometry moved out from under the stored anchor, which can now sit
   closer to a twin than to the real element. There the anchor is precisely the
@@ -6585,6 +6619,26 @@ and back Invariant 5 and checkpoint drift detection.
 
 ## 14. Changelog
 
+- **2026-12-16 — §7.5 `ResolveRefs` gains OPTIONAL `editContext` (ONECAD-537).**
+  Additive request key `editContext: {"postUpstreamEdit": true}`, gated by the new
+  hello capability `resolveRefs.editContext`: the worker applies the §10
+  edit-scoped descriptor-tie veto to every ref of the request (`LadderEditContext`
+  `post_upstream_edit`), so a congruent twin the stored anchor would separate is
+  `needsRepair` `ambiguous`; the direct-hit `unchanged` and certified-source lanes
+  are untouched. A present malformed value is `PROTOCOL_ERROR` (fail closed —
+  unlike `ExecutePlan.editedFrom`); absent or `false` is byte-identical to before.
+  Rust sends it only for persisted element entries whose `anchorStale` flag is set
+  (document element index, additive; set when the effective timeline's existing
+  records change, cleared only by fresh evidence) — the post-publish persisted-id
+  rebind, the WP-P projection-source rebind and repair-dialog dry runs — splitting
+  a mixed batch into a context-free and a context-bearing request, and never sends
+  a stale ref to a worker without the capability. §7.2 `editedFrom` text corrected:
+  open, recovery and restart replays are `RevertToEnd` with no claim (the
+  anchor-exact carve-out it described was removed by resolverVersion 6).
+  `protocolVersion` 1 and `resolverVersion` 6 unchanged (no scoring or threshold
+  change). Fixture bump: `protocol/fixtures/resolve_refs_edit_context.ndjson`
+  (CTest `canonical_resolve_refs_edit_context`, real-worker Rust replay in
+  `crates/onecad-app/tests/reference_lifecycle.rs`).
 - **2026-12-16 — §7.3 FeaturePattern instance displacement bound (ONECAD-538).**
   Additive refusal. A layout that displaces any instance more than `1e9` mm (or
   by a non-finite amount) is refused before execution as `OP_FAILED` with

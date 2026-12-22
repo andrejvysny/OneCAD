@@ -121,6 +121,21 @@ int main(int argc, char** argv) {
     }
     check(!dispatches(w, ++id, "NoSuchOp"), "an unknown opType is unsupported (control)");
 
+    // ONECAD-537: Rust sends ResolveRefs `editContext` only to a worker announcing
+    // `resolveRefs.editContext`, so the capability must track the handler: a
+    // present malformed value is refused (the field is read), a valid one is not.
+    const json bad = request(w, ++id, "ResolveRefs",
+                             json{{"editContext", json{{"postUpstreamEdit", "yes"}}},
+                                  {"refs", json::array()}});
+    const json good = request(w, ++id, "ResolveRefs",
+                              json{{"editContext", json{{"postUpstreamEdit", true}}},
+                                   {"refs", json::array()}});
+    check(!bad.value("ok", true) && bad.dump().find("PROTOCOL_ERROR") != std::string::npos,
+          "ResolveRefs reads editContext (control)");
+    check(good.value("ok", false), "ResolveRefs accepts a boolean postUpstreamEdit (control)");
+    check(announced("resolveRefs.editContext"),
+          "ResolveRefs honours editContext, so hello announces resolveRefs.editContext");
+
     close(w.to);
     int status = 0;
     waitpid(w.pid, &status, 0);

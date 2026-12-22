@@ -115,7 +115,10 @@ nlohmann::json make_hello_result_impl() {
                                 "op.detachComponent", "solver.planegcs", "constraint.tangentAtPoint", "tessellate.mesh1",
                                 "io.step", "io.step.import", "io.geometry.export",
                                 "query.classifyElement", "query.bodyTopology",
-                                "plan.preview", "editOperandContext"})},
+                                "plan.preview", "editOperandContext",
+                                // SCHEMA §7.5 ResolveRefs `editContext` (ONECAD-537):
+                                // without it Rust never sends the field.
+                                "resolveRefs.editContext"})},
         {"limits",
          {{"chunkSize", onecad::protocol::kChunkSize},
           {"initialBulkCredit", onecad::protocol::kInitialBulkCredit}}},

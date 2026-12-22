@@ -74,7 +74,10 @@ fn canonical_omission(
             (matches!(key, "sketchVisibility" | "elements") && empty_object)
                 || (key == "namedSelections" && empty_array)
         }
-        ["elements", _] => matches!(key, "anchor" | "descriptor") && value.is_null(),
+        ["elements", _] => {
+            (matches!(key, "anchor" | "descriptor") && value.is_null())
+                || (key == "anchorStale" && value == false)
+        }
         ["sketches", _] => {
             (matches!(key, "entities" | "constraints" | "regions") && empty_array)
                 || (key == "projections" && empty_object)

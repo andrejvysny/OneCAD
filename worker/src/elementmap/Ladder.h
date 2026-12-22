@@ -84,7 +84,9 @@ struct LadderCandidate {
 // case it is, so it says so in the plan and the worker gates the veto on it.
 struct LadderEditContext {
     // True iff the plan carried `editedFrom = k` AND the step owning these refs is
-    // strictly AFTER k. Default false ⇒ pre-v2 behaviour, byte for byte.
+    // strictly AFTER k — or a §7.5 ResolveRefs carried `editContext.postUpstreamEdit`
+    // (ONECAD-537), whose refs all resolve against the head. Default false ⇒ pre-v2
+    // behaviour, byte for byte.
     bool post_upstream_edit = false;
     // True iff this replay runs on a basis a restore failed to reproduce. Anchors
     // are world-frozen at ref-authoring time, so the anchor-exact carve-out can

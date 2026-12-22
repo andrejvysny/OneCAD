@@ -143,3 +143,6 @@ nothing unless it is shown to fail without the fix.
 - `cargo test -p onecad-app --tests` also runs the lib unit tests; editing a source while
   it compiles leaves you unsure which tree you tested — stop it and rerun.
 
+- Parallel sessions can fill the disk mid-build (ENOSPC from rustc/LLVM). Free only your own
+  artifacts (`target/debug/incremental` of your worktree) and build with `CARGO_INCREMENTAL=0`;
+  a worktree's onecad-app test build needs ~3 GB.
