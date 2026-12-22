@@ -251,6 +251,12 @@ add_executable(test_tessellation_quality test_tessellation_quality.cpp)
 target_link_libraries(test_tessellation_quality PRIVATE worker_core)
 add_test(NAME tessellation_quality COMMAND test_tessellation_quality)
 
+# ONECAD-60: edge polylines hold the tier's chordal bound where one midpoint probe
+# sees nothing (symmetric S-curves); line and circle points stay exactly as they were.
+add_executable(test_edge_sampling test_edge_sampling.cpp)
+target_link_libraries(test_edge_sampling PRIVATE worker_core)
+add_test(NAME edge_sampling COMMAND test_edge_sampling)
+
 # --- W-WP6: resolution-ladder calibration + new ops + fast-mode ordering (finding 3)
 #     + STEP export (in-process, real OCCT). ---
 foreach(_t wp6_ladder wp6_ops wp6_extrude wp6_faststode wp6_exportstep wp6_meshexport wp6_split wp6_checkpoint)

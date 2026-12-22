@@ -14,8 +14,10 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GeomAbs_CurveType.hxx>
+#include <GeomAbs_Shape.hxx>
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopExp.hxx>
 #include <TopLoc_Location.hxx>
@@ -108,32 +110,109 @@ bool exceeds_angular_deflection(const CurveSample& start, const CurveSample& end
     return std::acos(cosine) > angular_deflection;
 }
 
+// Parameters bounding the curve's natural intervals: knot spans of a spline (each
+// one polynomial or rational piece), the whole range of any other curve.
+std::vector<double> natural_breaks(const BRepAdaptor_Curve& curve) {
+    const double first = curve.FirstParameter();
+    const double last = curve.LastParameter();
+    try {
+        TColStd_Array1OfReal breaks(1, curve.NbIntervals(GeomAbs_CN) + 1);
+        curve.Intervals(breaks, GeomAbs_CN);
+        std::vector<double> out{first};
+        for (int i = breaks.Lower() + 1; i < breaks.Upper(); ++i) {
+            if (breaks(i) > out.back() && breaks(i) < last) out.push_back(breaks(i));
+        }
+        out.push_back(last);
+        return out;
+    } catch (const Standard_Failure&) {
+        return {first, last};  // no interval query for this curve kind
+    }
+}
+
+// End of a natural interval, with the tangent taken just inside it: the derivative
+// AT a knot belongs to one side only, so a corner would otherwise look like a turn
+// within the neighbouring interval and be halved down to the depth cap.
+CurveSample sample_interval_end(const BRepAdaptor_Curve& curve, double end, double other) {
+    CurveSample sample = sample_curve(curve, end);
+    const CurveSample inside = sample_curve(curve, end + (other - end) * 1e-6);
+    if (inside.has_tangent) {
+        sample.tangent = inside.tangent;
+        sample.has_tangent = true;
+    }
+    return sample;
+}
+
+// Interior probes per span. A polynomial piece of degree d leaves its chord in at
+// most d-1 lobes, so four probes per lobe cannot all land on crossings. Never fewer
+// than seven, which also serves rational and non-spline curves.
+int interior_probes(const BRepAdaptor_Curve& curve) {
+    const auto type = curve.GetType();
+    if (type != GeomAbs_BSplineCurve && type != GeomAbs_BezierCurve) return 7;
+    return std::max(7, 4 * (curve.Degree() - 1) - 1);
+}
+
+bool span_needs_split(const BRepAdaptor_Curve& curve, const CurveSample& start,
+                      const CurveSample& end, double lin, double ang, int probes) {
+    // A lobe peaks between probes: with four per lobe the nearest one still reads
+    // cos(pi/8) = 0.92 of a sinusoidal peak, hence the margin. This is sampling, not
+    // a certified enclosure.
+    constexpr double kProbeMargin = 0.9;
+    if (exceeds_angular_deflection(start, end, ang)) return true;
+    for (int i = 1; i <= probes; ++i) {
+        const double fraction = static_cast<double>(i) / (probes + 1);
+        const CurveSample probe = sample_curve(
+            curve, start.parameter + (end.parameter - start.parameter) * fraction);
+        if (point_to_segment_distance(probe.point, start.point, end.point) > kProbeMargin * lin ||
+            exceeds_angular_deflection(start, probe, ang) ||
+            exceeds_angular_deflection(probe, end, ang)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Sample edges to the same chordal and angular policy as BRepMesh. This avoids
 // the old fixed 16-span outline, which visibly disagreed with Fine face meshes.
+//
+// A circular arc deviates most at its parameter midpoint, so that single probe is
+// exact and arcs keep it. Any other curve can cross its chord at the midpoint with
+// equal end tangents (a symmetric S), so it starts from its natural intervals and is
+// probed throughout each span (ONECAD-60).
 std::vector<gp_Pnt> sample_edge(const BRepAdaptor_Curve& curve, double lin,
                                 double ang) {
-    const CurveSample first = sample_curve(curve, curve.FirstParameter());
-    const CurveSample last = sample_curve(curve, curve.LastParameter());
+    const bool circle = curve.GetType() == GeomAbs_Circle;
+    const int probes = circle ? 0 : interior_probes(curve);
     std::vector<gp_Pnt> points;
     points.reserve(32);
-    points.push_back(first.point);
 
     constexpr int kMaxDepth = 16;
     std::function<void(const CurveSample&, const CurveSample&, int)> subdivide;
     subdivide = [&](const CurveSample& start, const CurveSample& end, int depth) {
         const double midpoint_parameter = (start.parameter + end.parameter) * 0.5;
         const CurveSample midpoint = sample_curve(curve, midpoint_parameter);
-        const bool needs_chord_split =
-            point_to_segment_distance(midpoint.point, start.point, end.point) > lin;
-        const bool needs_angle_split = exceeds_angular_deflection(start, end, ang);
-        if ((needs_chord_split || needs_angle_split) && depth < kMaxDepth) {
+        const bool needs_split =
+            circle ? point_to_segment_distance(midpoint.point, start.point, end.point) > lin ||
+                         exceeds_angular_deflection(start, end, ang)
+                   : span_needs_split(curve, start, end, lin, ang, probes);
+        if (needs_split && depth < kMaxDepth) {
             subdivide(start, midpoint, depth + 1);
             subdivide(midpoint, end, depth + 1);
             return;
         }
         points.push_back(end.point);
     };
-    subdivide(first, last, 0);
+    if (circle) {
+        const CurveSample first = sample_curve(curve, curve.FirstParameter());
+        points.push_back(first.point);
+        subdivide(first, sample_curve(curve, curve.LastParameter()), 0);
+        return points;
+    }
+    const std::vector<double> breaks = natural_breaks(curve);
+    for (std::size_t i = 1; i < breaks.size(); ++i) {
+        const CurveSample start = sample_interval_end(curve, breaks[i - 1], breaks[i]);
+        if (i == 1) points.push_back(start.point);
+        subdivide(start, sample_interval_end(curve, breaks[i], breaks[i - 1]), 0);
+    }
     return points;
 }
 
