@@ -25,6 +25,8 @@ pub struct DocumentChangedEvent {
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     ProjectionUpdated(DocumentProjection),
+    /// Lifecycle state whose notices changed outside any command.
+    DocumentState(DocumentState),
     DocumentChanged(DocumentChangedEvent),
     RegenStarted(RegenStarted),
     RegenFinished(RegenFinished),

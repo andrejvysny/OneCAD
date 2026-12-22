@@ -18,7 +18,7 @@
 //!   returns, so retiring and abandoned runs keep their slot. Policy and
 //!   rationale: docs/ios/KERNEL.md.
 
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -302,7 +302,10 @@ fn start_run_thread(
     })
 }
 
+#[cfg(target_vendor = "apple")]
 fn set_nosigpipe(socket: &UnixStream) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+
     let on: libc::c_int = 1;
     // SAFETY: `socket` is a live fd for the duration of the call; the option
     // value points at a c_int on this frame and its length says so.
@@ -320,6 +323,27 @@ fn set_nosigpipe(socket: &UnixStream) -> Result<(), String> {
     } else {
         Err(format!("SO_NOSIGPIPE: {}", std::io::Error::last_os_error()))
     }
+}
+
+/// No per-socket switch exists here, and the C++ end writes with plain
+/// `write(2)`. The Rust runtime ignores SIGPIPE process-wide, so check that the
+/// host kept that and refuse to launch if a closed peer could kill it.
+#[cfg(not(target_vendor = "apple"))]
+fn set_nosigpipe(_socket: &UnixStream) -> Result<(), String> {
+    // SAFETY: a null new action only queries; the out parameter is plain old
+    // data that lives on this frame for the duration of the call.
+    let (rc, current) = unsafe {
+        let mut current: libc::sigaction = std::mem::zeroed();
+        let rc = libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut current);
+        (rc, current)
+    };
+    if rc != 0 {
+        return Err(format!("SIGPIPE: {}", std::io::Error::last_os_error()));
+    }
+    if current.sa_sigaction == libc::SIG_DFL {
+        return Err("SIGPIPE has its default action; the host must ignore it".into());
+    }
+    Ok(())
 }
 
 /// One running in-process worker.

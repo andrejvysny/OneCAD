@@ -89,8 +89,9 @@ struct LadderEditContext {
     // behaviour, byte for byte.
     bool post_upstream_edit = false;
     // True iff this replay runs on a basis a restore failed to reproduce. Anchors
-    // are world-frozen at ref-authoring time, so the anchor-exact carve-out can
-    // bless a stale one there; disable it on that path (VF-M5).
+    // are world-frozen at ref-authoring time, so the v5 clean-replay reinforcement
+    // could lift a stale one over the margin there; disable it on that path. The
+    // anchor-exact carve-out this gated before resolverVersion 6 is gone (VF-M5).
     //
     // Carried by the plan's OPTIONAL `checkpointFallbackReplay` (SCHEMA §7.2), which
     // only the Rust executor's F12 fallback sets — an ordinary replay-from-0 is

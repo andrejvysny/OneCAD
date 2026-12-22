@@ -89,7 +89,7 @@ pub struct ElementEntry {
     pub descriptor: Option<serde_json::Value>,
     /// The `anchor` may predate an upstream content edit (SCHEMA §7.5
     /// `editContext`, §10 veto): it must never decide a descriptor tie again.
-    /// Set when the timeline's upstream content changes, cleared only by fresh
+    /// Set when the entry's body changes (ONECAD-542), cleared only by fresh
     /// evidence (a new promotion). Absent in older files ⇒ not stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub anchor_stale: bool,
@@ -195,11 +195,12 @@ impl ElementIndex {
         self.map.retain(|_, entry| entry.is_durable());
     }
 
-    /// Marks every anchored, non-reserved entry's anchor stale (§10) and returns
-    /// how many changed.
-    pub fn mark_anchors_stale(&mut self) -> usize {
+    /// Marks the anchor of every anchored, non-reserved entry on a body `changed`
+    /// selects stale (§10) and returns how many changed.
+    pub fn mark_anchors_stale_where(&mut self, changed: impl Fn(BodyId) -> bool) -> usize {
         self.map
             .values_mut()
+            .filter(|entry| changed(entry.body))
             .map(ElementEntry::mark_anchor_stale)
             .filter(|marked| *marked)
             .count()
@@ -390,8 +391,9 @@ mod tests {
         idx.insert(ElementId::new("el_anchored"), anchored);
         idx.insert(ElementId::new("el_descriptor"), durable(1));
         idx.insert(ElementId::new("el_reserved"), reserved);
-        assert_eq!(idx.mark_anchors_stale(), 1);
-        assert_eq!(idx.mark_anchors_stale(), 0, "idempotent");
+        assert_eq!(idx.mark_anchors_stale_where(|id| id != body(1)), 0);
+        assert_eq!(idx.mark_anchors_stale_where(|_| true), 1);
+        assert_eq!(idx.mark_anchors_stale_where(|_| true), 0, "idempotent");
         let stale = |id: &str| idx.get(&ElementId::new(id)).unwrap().anchor_stale;
         assert!(stale("el_anchored"));
         assert!(!stale("el_descriptor"), "no anchor, nothing to invalidate");

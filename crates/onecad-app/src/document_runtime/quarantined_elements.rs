@@ -111,5 +111,6 @@ fn quarantine_item(ref_id: &str, id: &ElementId, entry: &ElementEntry) -> Repair
         resolved_axis: None,
         frozen_axis: None,
         resolved_sidedness: None,
+        refused_after_edit: false,
     }
 }

@@ -61,6 +61,36 @@ fn an_explicit_false_is_the_canonical_omission() {
     assert_eq!(back, source(None));
 }
 
+/// Independent review of ONECAD-537/542: the marker on a repair item the edit veto refused is additive too.
+#[test]
+fn a_refused_repair_item_round_trips_and_is_omitted_otherwise() {
+    let with_item = |refused: Option<Value>| {
+        let mut value = source(None);
+        let mut item = json!({
+            "stepIndex": 1, "refId": "op.input0",
+            "ladderFailed": "descriptor", "reason": "ambiguous"
+        });
+        if let Some(refused) = refused {
+            item["refusedAfterEdit"] = refused;
+        }
+        value["rootDefinition"]["repair"] = json!([item]);
+        value
+    };
+    for refused in [None, Some(json!(true))] {
+        let value = with_item(refused.clone());
+        let document = document_from_value(value.clone()).unwrap();
+        assert_eq!(
+            document.repair.items()[0].refused_after_edit,
+            refused.is_some()
+        );
+        let back: Value = serde_json::from_slice(&serialize_document(&document).unwrap()).unwrap();
+        assert_eq!(back, value);
+    }
+    for bad in [Value::Null, json!("true"), json!(1)] {
+        assert!(document_from_value(with_item(Some(bad))).is_err());
+    }
+}
+
 #[test]
 fn a_malformed_flag_is_refused_never_read_as_fresh() {
     for bad in [Value::Null, json!("true"), json!(1), json!({})] {

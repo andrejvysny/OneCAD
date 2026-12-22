@@ -16,6 +16,11 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 /// and sketch Y → world −X, so both prong tips and the notch floor face world −X:
 /// congruent descriptor twins that only a stored anchor separates.
 fn u_sketch(sid: SketchId) -> Sketch {
+    shifted_u_sketch(sid, 0x5370, 0.0)
+}
+
+/// The U plate shifted by `dx` along sketch X (world +Y), with its own ids.
+pub(super) fn shifted_u_sketch(sid: SketchId, base: u128, dx: f64) -> Sketch {
     let corners = [
         [0.0, 0.0],
         [30.0, 0.0],
@@ -26,10 +31,10 @@ fn u_sketch(sid: SketchId) -> Sketch {
         [10.0, 20.0],
         [0.0, 20.0],
     ];
-    let e = |n: usize| EntityId(Uuid::from_u128(0x5370 + n as u128));
+    let e = |n: usize| EntityId(Uuid::from_u128(base + n as u128));
     let mut sk = Sketch::on_world_plane(sid, "U", WorldPlane::XY);
     for (i, [x, y]) in corners.iter().enumerate() {
-        let point = SketchEntity::point(e(i), Vec2::new_unchecked(*x, *y), false, false);
+        let point = SketchEntity::point(e(i), Vec2::new_unchecked(*x + dx, *y), false, false);
         sk.add_entity(point).unwrap();
     }
     for i in 0..corners.len() {
@@ -40,7 +45,7 @@ fn u_sketch(sid: SketchId) -> Sketch {
 }
 
 /// Prong L's tip and the top cap, both picked at an on-face point at depth 25.
-const TIP: [f64; 3] = [-20.0, 5.0, 12.5];
+pub(super) const TIP: [f64; 3] = [-20.0, 5.0, 12.5];
 const CAP: [f64; 3] = [-10.0, 15.0, 25.0];
 const CAP_PICK: [f64; 3] = [-5.0, 5.0, 25.0];
 
@@ -50,9 +55,14 @@ struct Coloured {
     cap: ElementId,
 }
 
-async fn face_at(wm: &WorkerManager, rt: &DocumentRuntime, body: BodyId, at: [f64; 3]) -> TopoKey {
+pub(super) async fn face_at(
+    wm: &WorkerManager,
+    rt: &DocumentRuntime,
+    body: BodyId,
+    at: [f64; 3],
+) -> TopoKey {
     let snapshot = rt.head_snapshot_id().unwrap();
-    for n in 1..=16 {
+    for n in 1..=40 {
         let key = format!("f:{n}");
         let Some(info) = wm
             .query_element_by_topo_key(snapshot, body, &key)
@@ -73,7 +83,7 @@ async fn face_at(wm: &WorkerManager, rt: &DocumentRuntime, body: BodyId, at: [f6
     panic!("no face centred at {at:?}");
 }
 
-async fn promote(
+pub(super) async fn promote(
     rt: &mut DocumentRuntime,
     body: BodyId,
     key: TopoKey,
@@ -210,7 +220,15 @@ async fn the_twin_stays_vetoed_through_undo_redo_and_a_cold_reopen() {
     let (wm, mut rt) = fresh(&bin).await;
     let c = coloured_u_prism(&wm, &mut rt).await;
     edit_depth(&mut rt).await;
+    assert_eq!(rt.document_notices(), Vec::<String>::new());
     assert_eq!(rebind_if_owed(&mut rt).await, Some((1, 1)));
+    let told = |rt: &DocumentRuntime, id: &ElementId| {
+        rt.document_notices()
+            .iter()
+            .any(|n| n.contains(id.as_str()))
+    };
+    assert!(told(&rt, &c.tip), "the user is told whose colour is lost");
+    assert!(!told(&rt, &c.cap), "the bound face lost nothing");
     let tip = face_at(&wm, &rt, c.body, [-20.0, 5.0, 13.0]).await;
     // Promotion is not an undoable edit, so the undo below reverts the depth.
     let repick = promote(&mut rt, c.body, tip, [-20.0, 5.0, 13.0]).await;
@@ -266,5 +284,202 @@ async fn the_twin_stays_vetoed_through_undo_redo_and_a_cold_reopen() {
     assert!(bound(&cold, &reopened, c.body, &c.cap).await);
     assert!(!bound(&cold, &reopened, c.body, &c.tip).await);
     assert!(!bound(&cold, &reopened, c.body, &repick).await);
+    assert!(told(&reopened, &c.tip), "reopen: told again");
+    assert!(!told(&reopened, &repick), "it carries no colour");
     cold.shutdown().await;
+}
+
+// ── ONECAD-542: staleness is per body and sees appended operations ───────────
+
+const MOVE: u128 = 0x542;
+
+fn transform_record(rec: u128, body: BodyId, dy: f64, angle: f64) -> OperationRecord {
+    use onecad_core::document::record::{TransformBodyParams, TransformRotation};
+    OperationRecord::new(
+        RecordId(Uuid::from_u128(rec)),
+        0,
+        "Move",
+        Operation::Known(KnownOperation::TransformBody(TransformBodyParams {
+            targets: vec![body],
+            translate: [Scalar::new(0.0), Scalar::new(dy), Scalar::new(0.0)],
+            rotate: TransformRotation {
+                center: Vec3::new_unchecked(-10.0, 20.0, 12.5),
+                axis: Vec3::new_unchecked(0.0, 0.0, 1.0),
+                angle_deg: Scalar::new(angle),
+            },
+            copy: false,
+            extra: Default::default(),
+        })),
+    )
+}
+
+pub(super) async fn append(rt: &mut DocumentRuntime, records: Vec<OperationRecord>) {
+    let from = rt.projection().features.len();
+    for record in records {
+        rt.apply(EditCommand::AddOperation {
+            record,
+            at_cursor: true,
+        })
+        .unwrap();
+    }
+    let report = rt
+        .run_regen(RegenRequest::ToEnd { from }, CancelToken::new())
+        .await;
+    let snapshot = published(&report, "append");
+    assert_eq!(
+        snapshot.step_index,
+        Some(rt.projection().features.len() - 1)
+    );
+}
+
+pub(super) async fn revert(rt: &mut DocumentRuntime, redo: bool) {
+    let report = if redo {
+        rt.redo().unwrap().expect("redo")
+    } else {
+        rt.undo().expect("undo")
+    };
+    let request = report.regen.expect("regen");
+    assert!(rt.run_regen(request, CancelToken::new()).await.published());
+}
+
+/// Where the element an id is bound to sits now.
+async fn centre(
+    wm: &WorkerManager,
+    rt: &DocumentRuntime,
+    body: BodyId,
+    id: &ElementId,
+) -> [f64; 3] {
+    wm.query_element(rt.head_snapshot_id().unwrap(), body, id.as_str())
+        .await
+        .unwrap()
+        .expect("bound")
+        .center
+}
+
+/// The persisted flag of each id, read back from a real container.
+fn saved_flags(rt: &mut DocumentRuntime, ids: &[&ElementId]) -> Vec<bool> {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("flags.onecad");
+    rt.save(&path, save_meta()).unwrap();
+    let saved = ContainerReader::open(&path).unwrap();
+    let elements = &saved.outcome.document.elements;
+    ids.iter()
+        .map(|id| elements.get(id).unwrap().anchor_stale)
+        .collect()
+}
+
+/// Prong R's tip lands exactly on prong L's stored anchor.
+#[tokio::test]
+async fn an_appended_move_never_binds_the_twin_and_neither_does_its_undo_or_redo() {
+    let Some(bin) = real_worker() else { return };
+    let (wm, mut rt) = fresh(&bin).await;
+    let c = coloured_u_prism(&wm, &mut rt).await;
+    append(&mut rt, vec![transform_record(MOVE, c.body, -20.0, 0.0)]).await;
+    face_at(&wm, &rt, c.body, TIP).await; // the twin really is at the anchor
+    assert_eq!(
+        rebind_if_owed(&mut rt).await,
+        Some((1, 1)),
+        "append: the cap binds, the twin is refused"
+    );
+    assert!(bound(&wm, &rt, c.body, &c.cap).await);
+    assert!(!bound(&wm, &rt, c.body, &c.tip).await);
+
+    // Captured on the moved head, so the undo invalidates it in turn.
+    let moved = [-20.0, -15.0, 12.5];
+    let key = face_at(&wm, &rt, c.body, moved).await;
+    let repick = promote(&mut rt, c.body, key, moved).await;
+    for redo in [false, true] {
+        revert(&mut rt, redo).await;
+        assert_eq!(rebind_if_owed(&mut rt).await, Some((1, 2)), "redo={redo}");
+        assert!(!bound(&wm, &rt, c.body, &c.tip).await, "redo={redo}");
+        assert!(!bound(&wm, &rt, c.body, &repick).await, "redo={redo}");
+        assert!(bound(&wm, &rt, c.body, &c.cap).await, "redo={redo}");
+    }
+    assert_eq!(saved_flags(&mut rt, &[&c.tip, &c.cap, &repick]), [true; 3]);
+    wm.shutdown().await;
+}
+
+/// A half turn that maps the U onto itself and swaps its prongs: every normal,
+/// count, bounding box and volume is unchanged, so no geometry signature sees it.
+#[tokio::test]
+async fn an_appended_symmetric_rotation_marks_the_body_stale() {
+    let Some(bin) = real_worker() else { return };
+    let (wm, mut rt) = fresh(&bin).await;
+    let c = coloured_u_prism(&wm, &mut rt).await;
+    let before = mass(&wm, c.body).await;
+    let mut turn = transform_record(MOVE, c.body, 0.0, 180.0);
+    let Operation::Known(KnownOperation::TransformBody(params)) = &mut turn.op else {
+        unreachable!()
+    };
+    params.rotate.center = Vec3::new_unchecked(-10.0, 15.0, 12.5);
+    params.rotate.axis = Vec3::new_unchecked(1.0, 0.0, 0.0);
+    append(&mut rt, vec![turn]).await;
+    assert!((mass(&wm, c.body).await - before).abs() < 1e-6);
+    face_at(&wm, &rt, c.body, TIP).await; // now prong R's tip
+    rebind_if_owed(&mut rt).await.expect("owed");
+    assert!(!bound(&wm, &rt, c.body, &c.tip).await);
+    assert_eq!(saved_flags(&mut rt, &[&c.tip]), [true]);
+    wm.shutdown().await;
+}
+
+async fn mass(wm: &WorkerManager, body: BodyId) -> f64 {
+    wm.query_mass_properties(body, body.to_string())
+        .await
+        .unwrap()
+        .volume
+}
+
+/// Two U prisms: whatever happens to the first, the second's anchor is proven
+/// current and still decides its own twin, across a checkpoint base and an
+/// upstream content edit of the first.
+#[tokio::test]
+async fn an_untouched_body_keeps_its_fresh_anchor() {
+    let Some(bin) = real_worker() else { return };
+    let (wm, mut rt) = fresh(&bin).await;
+    let c = coloured_u_prism(&wm, &mut rt).await;
+    let second = SketchId(Uuid::from_u128(0x5422));
+    append(
+        &mut rt,
+        vec![
+            sketch_record(0xB00, &shifted_u_sketch(second, 0x54220, 100.0)),
+            extrude_record(0xB01, second, 25.0),
+        ],
+    )
+    .await;
+    assert_eq!(
+        rebind_if_owed(&mut rt).await,
+        Some((2, 0)),
+        "an appended new body changes no existing one"
+    );
+    let other = rt
+        .head_body_ids()
+        .into_iter()
+        .find(|id| *id != c.body)
+        .unwrap();
+    let at = [-20.0, 105.0, 12.5];
+    let key = face_at(&wm, &rt, other, at).await;
+    let far = colour(&mut rt, other, key, at).await;
+    assert_eq!(saved_flags(&mut rt, &[&c.tip, &far]), [false, false]);
+
+    rt.take_checkpoint_at_head().await;
+    append(&mut rt, vec![transform_record(MOVE, c.body, -20.0, 0.0)]).await;
+    assert!(rt.last_regen_used_checkpoint());
+    // The restored partition still tracks the tip and OCCT history follows it, so
+    // the id is bound without the ladder: to the moved tip, never to the twin.
+    assert_eq!(rebind_if_owed(&mut rt).await, Some((3, 0)));
+    assert!(bound(&wm, &rt, other, &far).await);
+    let moved = centre(&wm, &rt, c.body, &c.tip).await;
+    assert!((moved[1] + 15.0).abs() < 1e-6, "{moved:?}");
+    assert_eq!(saved_flags(&mut rt, &[&c.tip, &far]), [true, false]);
+
+    edit_depth(&mut rt).await;
+    assert_eq!(rebind_if_owed(&mut rt).await, Some((2, 1)));
+    assert!(bound(&wm, &rt, other, &far).await);
+    assert_eq!(saved_flags(&mut rt, &[&c.tip, &far]), [true, false]);
+
+    // A worker that lost everything replays the same records: still proven.
+    assert!(replay(&mut rt).await.published());
+    assert_eq!(rebind_if_owed(&mut rt).await, Some((2, 1)));
+    assert!(bound(&wm, &rt, other, &far).await);
+    wm.shutdown().await;
 }

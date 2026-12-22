@@ -1,0 +1,154 @@
+//! Independent review of ONECAD-537/542: an operation input the §10 veto refused after an edit must
+//! stay refused when a claim-free replay rebuilds the same history.
+
+use super::*;
+
+const TWIN: u128 = 0x11;
+
+/// `BODY` (step 0), then an operation (step 1) whose input is a congruent twin.
+async fn refused_after_edit() -> (Arc<FakeBackend>, DocumentRuntime) {
+    let backend = Arc::new(FakeBackend::new());
+    let mut rt = runtime_with(backend.clone());
+    rt.apply(add_extrude(BODY, 25.0)).unwrap();
+    rt.apply(add_extrude(TWIN, 5.0)).unwrap();
+    published(&mut rt, RegenRequest::ToEnd { from: 0 }).await;
+    *backend.twin_step.lock().unwrap() = Some(1);
+    published(&mut rt, RegenRequest::RevertToEnd { from: 0 }).await;
+    assert_eq!(last_step(&rt), Some(1), "a clean replay binds the twin");
+    set_depth(&mut rt, 30.0);
+    published(&mut rt, RegenRequest::ToEnd { from: 0 }).await;
+    assert_eq!(last_step(&rt), Some(0), "the edit makes it ambiguous");
+    (backend, rt)
+}
+
+fn last_step(rt: &DocumentRuntime) -> Option<usize> {
+    rt.latest_snapshot.as_ref().unwrap().step_index
+}
+
+fn saved(rt: &mut DocumentRuntime) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refused.onecad");
+    rt.save(&path, save_meta()).unwrap();
+    (dir, path)
+}
+
+fn reopened(path: &std::path::Path, backend: &Arc<FakeBackend>) -> DocumentRuntime {
+    DocumentRuntime::open(path, backend.clone(), backend.clone(), backend.clone()).unwrap()
+}
+
+#[tokio::test]
+async fn a_refused_input_stays_refused_on_every_claim_free_replay() {
+    let (backend, mut rt) = refused_after_edit().await;
+    for request in [
+        RegenRequest::RevertToEnd { from: 0 },
+        RegenRequest::ToStep(1),
+        RegenRequest::RevertToEnd { from: 1 },
+    ] {
+        published(&mut rt, request).await;
+        assert_eq!(last_step(&rt), Some(0), "{request:?}");
+        assert_eq!(rt.repair_items().len(), 1, "{request:?}");
+    }
+    let (_dir, path) = saved(&mut rt);
+    let mut cold = reopened(&path, &backend);
+    for pass in ["first", "second"] {
+        published(&mut cold, RegenRequest::RevertToEnd { from: 0 }).await;
+        assert_eq!(last_step(&cold), Some(0), "{pass} replay after the reopen");
+    }
+}
+
+#[tokio::test]
+async fn undo_lifts_the_refusal_and_redo_restores_it() {
+    let (_, mut rt) = refused_after_edit().await;
+    let undo = rt.undo().unwrap().regen.unwrap();
+    published(&mut rt, undo).await;
+    assert_eq!(last_step(&rt), Some(1), "the anchor is exact again");
+    published(&mut rt, RegenRequest::RevertToEnd { from: 0 }).await;
+    assert_eq!(last_step(&rt), Some(1));
+    let redo = rt.redo().unwrap().unwrap().regen.unwrap();
+    published(&mut rt, redo).await;
+    assert_eq!(last_step(&rt), Some(0), "the same edited history");
+}
+
+/// An operation appended behind the halt is not owned by the refused one: the
+/// isolation pass that builds it must not inherit the refusal.
+#[tokio::test]
+async fn the_isolation_pass_does_not_inherit_the_refusal() {
+    let (backend, mut rt) = refused_after_edit().await;
+    rt.apply(add_extrude(0x12, 5.0)).unwrap();
+    backend.plan_claims.lock().unwrap().clear();
+    published(&mut rt, RegenRequest::RevertToEnd { from: 0 }).await;
+    assert_eq!(
+        *backend.plan_claims.lock().unwrap(),
+        vec![Some(0), None],
+        "halted pass, isolation pass"
+    );
+    assert_eq!(rt.head_body_ids().len(), 2, "the independent body is built");
+}
+
+/// Picking the twin at the very point of the old anchor writes the same reference
+/// again. It is a decision all the same, so the refusal must not outlive it.
+#[tokio::test]
+async fn re_picking_an_identical_input_lifts_the_refusal() {
+    use onecad_core::edit::{InputPath, InputRef};
+    let backend = Arc::new(FakeBackend {
+        modifies: [(1, body_id(BODY))].into(),
+        ..FakeBackend::default()
+    });
+    let mut rt = runtime_with(backend.clone());
+    rt.apply(add_extrude(BODY, 25.0)).unwrap();
+    published(&mut rt, RegenRequest::ToEnd { from: 0 }).await;
+    let id = promote_on(&mut rt, BODY, "f:1").await;
+    let reference = face_ref(Some(&id), Some(1.0));
+    let params = serde_json::json!({
+        "openFaces": [id.as_str()], "faces": [&reference],
+        "thickness": {"value": 2.0}, "targetBodyId": body_id(BODY),
+    });
+    let shell = KnownOperation::Shell(serde_json::from_value(params).unwrap());
+    let record = RecordId(Uuid::from_u128(TWIN));
+    rt.apply(EditCommand::AddOperation {
+        record: OperationRecord::new(record, 0, "Shell", Operation::Known(shell)),
+        at_cursor: true,
+    })
+    .unwrap();
+    *backend.twin_step.lock().unwrap() = Some(1);
+    set_depth(&mut rt, 30.0);
+    published(&mut rt, RegenRequest::ToEnd { from: 0 }).await;
+    assert_eq!(last_step(&rt), Some(0));
+    rt.apply(EditCommand::EditOperationInput {
+        record,
+        path: InputPath::ShellOpenFaces { index: 0 },
+        reference: InputRef::Element(reference),
+    })
+    .unwrap();
+    published(&mut rt, RegenRequest::ToEnd { from: 1 }).await;
+    assert_eq!(last_step(&rt), Some(1), "the user decided");
+    published(&mut rt, RegenRequest::RevertToEnd { from: 0 }).await;
+    assert_eq!(last_step(&rt), Some(1), "and it stays decided");
+}
+
+/// A later append replays the refused step too, and its own claim starts above it.
+#[tokio::test]
+async fn an_append_replays_the_refused_input_as_refused() {
+    let (backend, mut rt) = refused_after_edit().await;
+    rt.apply(add_extrude(0x12, 5.0)).unwrap();
+    backend.plan_claims.lock().unwrap().clear();
+    published(&mut rt, RegenRequest::ToEnd { from: 2 }).await;
+    assert_eq!(last_step(&rt), Some(0));
+    assert_eq!(
+        *backend.plan_claims.lock().unwrap(),
+        vec![Some(0), Some(2)],
+        "the isolation pass keeps only the append's own claim"
+    );
+}
+
+/// The marker describes the history the head was built from. A file saved after
+/// the undo, before its replay, must not carry the refusal into the restored one.
+#[tokio::test]
+async fn a_save_before_the_undo_is_published_carries_no_refusal() {
+    let (backend, mut rt) = refused_after_edit().await;
+    rt.undo().unwrap();
+    let (_dir, path) = saved(&mut rt);
+    let mut cold = reopened(&path, &backend);
+    published(&mut cold, RegenRequest::RevertToEnd { from: 0 }).await;
+    assert_eq!(last_step(&cold), Some(1));
+}

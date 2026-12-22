@@ -54,6 +54,7 @@ impl EventSink for Events {
                 "projectionUpdated",
                 json!({"session":p.runtime_session,"revision":p.revision,"featureCount":p.features.len(),"bodyCount":p.bodies.len()}),
             ),
+            AppEvent::DocumentState(e) => ("documentState", json!(e)),
             AppEvent::DocumentChanged(e) => ("documentChanged", json!(format!("{e:?}"))),
             AppEvent::RegenStarted(e) => ("regenStarted", json!(e)),
             AppEvent::RegenFinished(e) => ("regenFinished", json!(e)),

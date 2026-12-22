@@ -243,6 +243,13 @@ pub(super) fn wedge_config() -> SupervisorConfig {
 
 pub(super) const BUSY_MS: u64 = 4000;
 
+#[cfg(target_os = "linux")]
+fn os_threads() -> i32 {
+    let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
+    i32::try_from(threads).unwrap()
+}
+
+#[cfg(target_vendor = "apple")]
 fn os_threads() -> i32 {
     // SAFETY: plain-old-data out parameter sized for PROC_PIDTASKINFO.
     let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };

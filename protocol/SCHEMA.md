@@ -662,18 +662,42 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   regen claims its floor — including **`from == 0`** (since resolverVersion 4,
   2026-09-02): a base-sketch or variable edit is exactly the edit class the
   descriptor-tie veto exists for, and it can only be expressed as a from-0 regen.
-  Open-time replay, crash recovery and a worker-restart replay are NOT edits: Rust
-  mints them as `RevertToEnd { from: 0 }`, which carries NO claim. Since
+  Open-time replay, crash recovery, a worker-restart replay and the first build of
+  a STEP file opened as a new document are NOT edits: Rust mints them as
+  `RevertToEnd { from: 0 }`, which makes no claim of its own. (A STEP file inserted
+  into an OPEN document is an ordinary append: `ToEnd(k)` with `k` the new
+  `ImportStep` record, claiming `editedFrom: k`.) Since
   resolverVersion 6 removed the post-edit anchor-exact carve-out (§10), a claim on
   those lanes would refuse every anchor-decided descriptor tie in the document even
   though the geometry they rebuild is byte-identical to what every stored anchor was
-  authored against. The lanes that OMIT the claim are therefore `RevertToEnd`
-  (open, recovery, restart replay, undo, redo, rollback) and every `RegenToStep(k)`
-  preview — they replay history the user did not just edit. Anchors that DO predate
-  an upstream edit across those lanes (an undo or redo of a content edit, a reopen
-  of a document saved after one) are not op inputs re-resolved here: Rust tracks
-  them per persisted element and resolves them with the §7.5 `ResolveRefs`
-  `editContext`. Before resolverVersion 4 `from == 0` was treated as absent; the
+  authored against. The lanes that make no claim of their own are therefore
+  `RevertToEnd` (open, recovery, restart replay, new STEP document, undo, redo,
+  rollback) and every `RegenToStep(k)` preview — they replay history the user did
+  not just edit.
+  **Exception — an edit no accepted publish has covered.** When the regen of a
+  content edit was cancelled, superseded or lost to a worker crash, the edit is
+  still newer than every stored anchor. The next `ToEnd` or `RevertToEnd` plan
+  then carries the lowest such floor as `editedFrom`, whatever queued it — a
+  worker-restart replay and the undo of a DIFFERENT edit included. An undo that
+  restores the accepted state drops that claim. `RegenToStep(k)` never carries it.
+  **Exception — an op input an edit already made ambiguous.** Op inputs
+  ARE re-resolved by every replay, and one that claims nothing would bind a refused
+  input to the congruent twin now standing on its stale anchor. Rust therefore
+  remembers each step `h` that halted as `needsRepair` `ambiguous` under a claim
+  below it, keyed by the history prefix up to and including `h`. Any plan that would
+  reach `h` under that same prefix, `RevertToEnd` and `RegenToStep` included, carries
+  `editedFrom` ≤ `h − 1`. The plan halts at `h` again, so the lowered claim reaches
+  no other op; an isolation pass that excludes `h` does not inherit it. Undoing the
+  edit or re-picking the input lifts the refusal. A save marks the repair item
+  `refusedAfterEdit` (§9), so a reopen keeps it.
+  **Not covered.** An op input the edit's own plan did NOT refuse is replayed without a
+  veto: one bound through a checkpoint's partition or OCCT history, one refused by an
+  op that still publishes (a `PlaceComponent` mate), one whose own op is edited in
+  another parameter, and one saved before the edit's regen published. Its stale anchor
+  can still decide a tie there.
+  Anchors of persisted ELEMENTS that predate an upstream edit are tracked separately,
+  per element, and resolve with the §7.5 `ResolveRefs` `editContext`; that flag does
+  not protect op inputs. Before resolverVersion 4 `from == 0` was treated as absent; the
   worker MUST still tolerate absence.
   Rust owns this field entirely: it is the only side that knows *why* a regen was
   requested. The worker MUST tolerate its absence (pre-`resolverVersion`-2
@@ -686,14 +710,18 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   restore that reported drift, or a pre-step engine failure or crash. Rust's regen
   executor sets it on that fallback re-plan and **nowhere else**; absent (the
   default) means an ordinary regen, including an ordinary replay-from-0.
-  It carries no fencing and changes no geometry. It gates exactly one thing: the
-  **anchor-exact carve-out** inside the [§10](#10-resolution-ladder) descriptor-tie
-  veto. Stored anchors are world-frozen at ref-authoring time; on this lane the
-  basis they were frozen against is one the restore failed to reproduce, so an
-  element sitting exactly on a stored anchor has NOT demonstrably "stayed put" and
-  must not be allowed to settle a tie. On every other lane the carve-out stays ON —
-  the teleport case there (an edit that parks a congruent twin precisely at the
-  stale anchor) remains the accepted, documented residual.
+  It carries no fencing and changes no geometry. Since resolverVersion 6 it gates
+  exactly one thing: the **clean-replay anchor reinforcement** of resolverVersion 5
+  ([§10](#10-resolution-ladder)), which it switches OFF. Stored anchors are
+  world-frozen at ref-authoring time; on this lane the basis they were frozen
+  against is one the restore failed to reproduce, so an element sitting exactly on a
+  stored anchor has NOT demonstrably "stayed put", and that must not lift a winner
+  over the margin gate. It does not touch the resolverVersion 4 anchor-decisive
+  tie-break (an exact descriptor tie with the pick on the winner and every rival at
+  least 10× farther still binds when there is no edit claim).
+  Before resolverVersion 6 the field gated the post-edit **anchor-exact carve-out**
+  of the descriptor-tie veto. That carve-out no longer exists on ANY lane: under an
+  `editedFrom` claim every descriptor tie is refused, with or without this field.
   **Why this cannot be derived worker-side.** The fallback re-plan and an ordinary
   replay-from-0 are byte-identical as plans: same empty `expectedBaseHash` anchor,
   same absent `baseCheckpoint`, same op list. Partition emptiness does not stand in
@@ -702,9 +730,11 @@ failure/NeedsRepair preparing snapshot `m−1`, and ends with a terminal
   `editedFrom.is_some()`, which vetoes the ordinary edit lane. Only Rust knows the
   provenance, so only Rust may declare it.
   The worker MUST tolerate its absence and SHOULD treat a non-boolean value as
-  absent rather than as an error, per [§4](#4-json-encoding-rules). It is meaningful
-  only together with `editedFrom` — the veto it gates is itself edit-scoped — but
-  the two are independent fields and either may appear without the other.
+  absent rather than as an error, per [§4](#4-json-encoding-rules). It has an effect
+  only for refs WITHOUT an edit claim, because `editedFrom` already disables the
+  same reinforcement for the refs it covers. The two are independent fields and
+  either may appear without the other. Rust drops an `editedFrom: 0` claim from this
+  replay and keeps a claim `> 0`.
 
 Per-step `event`s (`event:"planStep"`), one per executed step:
 
@@ -4660,15 +4690,32 @@ certified-source lane. The context is per REQUEST: a client resolving a mix of
 current and stale anchors sends them as two requests. `postUpstreamEdit: false`, an
 `editContext` without `postUpstreamEdit`, and an absent `editContext` all mean no
 context — byte for byte the dry run above. Rust omits the key entirely when no
-resolved ref is stale, so a context-free request is unchanged on the wire.
+resolved ref needs it, so a context-free request is unchanged on the wire.
+
+Rust decides per ref. The persisted-id and projection-source rebinds send the
+context for an index entry marked `anchorStale`. A repair-dialog dry run sends an op
+input's OWN stored anchor, so it goes context-free only when the persisted index
+entry of its `primary` is on the same body, is not stale and holds that same anchor;
+a missing `primary`, entry or anchor, a staged-only entry and a different anchor all
+get the context. Consequence: an **anchor-only ref** (no `intent.descriptor`) that is
+not proven fresh is refused as `ambiguous` whenever its body offers two or more
+candidates of its kind, because nothing but the anchor separates them. One
+exception: the seed edge of a standing [§9](#9-needsrepair-payload)
+`legacyReferenceFace` item with no index entry goes context-free while no edit is
+waiting to be published, because the op emits that item only after the plan bound the
+same ref on the same geometry. Component working replays (embedded definitions) stay
+context-free.
 
 Unlike `ExecutePlan.editedFrom`, a PRESENT malformed value (`editContext` not an
 object, or `postUpstreamEdit` not a boolean) is refused with `PROTOCOL_ERROR`: the
 field only ever makes the ladder stricter, so reading it as absent would silently
 re-enable the anchor tie-break. A worker that honours the field announces
-`resolveRefs.editContext` in `hello.capabilities` ([§6](#6-handshake--version-negotiation));
+`resolveRefs.editContext` in `hello.capabilities` ([§6](#6-handshake));
 a client MUST NOT send `editContext` to a worker that does not, and MUST NOT fall back
-to a context-free resolution of a stale anchor — those refs stay unresolved.
+to a context-free resolution of a stale anchor — those refs stay unresolved. The
+persisted-id rebind still keeps the answers of its context-free request. A repair-dialog
+dry run is all or nothing instead: when any ref of the batch needs the context, the whole
+call fails and the answers for its proven-fresh refs are dropped.
 
 #### ClassifyElement
 
@@ -6156,6 +6203,7 @@ STATE (see [§8](#8-error-taxonomy)).
   "resolvedAxis": [0, 0, -1],            // OPTIONAL — only with reason "mateAxisReversed"
   "frozenAxis": [0, 0, 1],               // OPTIONAL — only with reason "mateAxisReversed"
   "resolvedSidedness": "hole",           // OPTIONAL — only with reason "mateAxisReversed", when measured
+  "refusedAfterEdit": true,              // OPTIONAL — document only, never on the wire (§7.2)
   "candidates": [
     {
       "topoKey": "f:31",
@@ -6627,18 +6675,33 @@ and back Invariant 5 and checkpoint drift detection.
   `needsRepair` `ambiguous`; the direct-hit `unchanged` and certified-source lanes
   are untouched. A present malformed value is `PROTOCOL_ERROR` (fail closed —
   unlike `ExecutePlan.editedFrom`); absent or `false` is byte-identical to before.
-  Rust sends it only for persisted element entries whose `anchorStale` flag is set
-  (document element index, additive; set when the effective timeline's existing
-  records change, cleared only by fresh evidence) — the post-publish persisted-id
-  rebind, the WP-P projection-source rebind and repair-dialog dry runs — splitting
+  Rust sends it for persisted element entries whose `anchorStale` flag is set
+  (document element index, additive; set per body when a published head does not
+  prove the entry's body unchanged — an appended transform, fillet or cut, its undo
+  or redo, a rollback, an edit of a record it is built from — or when that cannot be
+  determined (ONECAD-542); cleared only by fresh evidence) — the post-publish persisted-id
+  rebind and the WP-P projection-source rebind — and for every repair-dialog dry-run
+  ref whose own anchor is not proven fresh (ONECAD-543; §7.5 has the rule), splitting
   a mixed batch into a context-free and a context-bearing request, and never sends
-  a stale ref to a worker without the capability. §7.2 `editedFrom` text corrected:
-  open, recovery and restart replays are `RevertToEnd` with no claim (the
-  anchor-exact carve-out it described was removed by resolverVersion 6).
+  such a ref to a worker without the capability. §7.2 text corrected: open, recovery,
+  restart and new-STEP-document replays are `RevertToEnd` and claim nothing of their
+  own, but carry the floor of an edit no accepted publish has covered; and
+  `checkpointFallbackReplay` gates the v5 clean-replay reinforcement, since the
+  anchor-exact carve-out both paragraphs described was removed by resolverVersion 6.
   `protocolVersion` 1 and `resolverVersion` 6 unchanged (no scoring or threshold
   change). Fixture bump: `protocol/fixtures/resolve_refs_edit_context.ndjson`
-  (CTest `canonical_resolve_refs_edit_context`, real-worker Rust replay in
-  `crates/onecad-app/tests/reference_lifecycle.rs`).
+  (CTest `canonical_resolve_refs_edit_context`; real-worker Rust replay and the
+  behaviour tests in
+  `crates/onecad-app/tests/reference_lifecycle/edit_context.rs`).
+  An op input refused as `ambiguous` after an edit stays refused on later claim-free
+  replays: Rust lowers `editedFrom` for it (§7.2) and persists
+  `refusedAfterEdit` on the repair item (§9); neither changes a wire shape or the
+  worker. Cross-track review of the `editContext` change recorded 2026-12-22: a
+  schema-conformance review of the SCHEMA text, the Rust and C++ sides and the fixture
+  in both lanes (accept, minor findings) and an adversarial review (fix-required, two
+  major findings). The changes made in response, the op-input rule above included, were
+  made after both reviews and are not covered by them.
+
 - **2026-12-16 — §7.3 FeaturePattern instance displacement bound (ONECAD-538).**
   Additive refusal. A layout that displaces any instance more than `1e9` mm (or
   by a non-finite amount) is refused before execution as `OP_FAILED` with

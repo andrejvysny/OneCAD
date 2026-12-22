@@ -213,8 +213,9 @@ pub struct PlanRequest {
     /// Derived from the triggering [`RegenRequest`](super::planner::RegenRequest)
     /// via [`RegenRequest::edited_from`](super::planner::RegenRequest::edited_from)
     /// — since resolverVersion 4 a `ToEnd { from: 0 }` claims `0` (a base-sketch or
-    /// variable edit is the veto's class); only `RevertToEnd`/`ToStep` omit it, and
-    /// the checkpoint-fallback replay drops a `0` claim. Stamped onto the request by
+    /// variable edit is the veto's class); `RevertToEnd`/`ToStep` claim nothing of
+    /// their own (SCHEMA §7.2 lists what the runtime adds), and the
+    /// checkpoint-fallback replay drops a `0` claim. Stamped onto the request by
     /// the caller that owns the request (the runtime's `begin_regen`), NOT by the
     /// pure planner, which has no notion of *why* it is planning.
     ///
@@ -236,10 +237,9 @@ pub struct PlanRequest {
     /// ordinary edit into a false `NeedsRepair`.
     ///
     /// Its only effect is worker-side: the stored world anchors were frozen against
-    /// a basis this replay does not reproduce, so the anchor-exact carve-out in the
-    /// SCHEMA §10 descriptor-tie veto MUST NOT rescue a tie. On the ordinary edit
-    /// lane that carve-out stays ON — the teleport residual there is accepted and
-    /// documented (H6a), and this field deliberately does not change it.
+    /// a basis this replay does not reproduce, so the resolverVersion 5 clean-replay
+    /// anchor reinforcement (SCHEMA §10) is off. The post-edit anchor-exact
+    /// carve-out this field used to gate was removed by resolverVersion 6.
     pub checkpoint_fallback_replay: bool,
 }
 
@@ -890,6 +890,10 @@ pub struct ResolveRequest {
     pub refs: Vec<ResolveRef>,
 }
 
+/// Diagnostic code that marks [`resolve_edit_context_unsupported`]. Host-minted:
+/// it never travels on the wire, and a worker's own `UNSUPPORTED` lacks it.
+const RESOLVE_EDIT_CONTEXT_UNSUPPORTED: &str = "RESOLVE_EDIT_CONTEXT_UNSUPPORTED";
+
 /// The refusal of a `ResolveRefs` edit context by an engine that cannot carry
 /// it (no `resolveRefs.editContext` capability). Recoverable and not a
 /// transport failure: the refs it covers simply stay unresolved.
@@ -899,20 +903,29 @@ pub fn resolve_edit_context_unsupported() -> EngineError {
         code: OpFailureCode::Unsupported,
         recoverable: true,
         message: "ResolveRefs editContext unsupported by this engine".into(),
-        diagnostics: Vec::new(),
+        diagnostics: vec![Diagnostic {
+            severity: Severity::Error,
+            code: RESOLVE_EDIT_CONTEXT_UNSUPPORTED.into(),
+            message: "the geometry worker does not announce resolveRefs.editContext".into(),
+            stage: None,
+            reason_code: None,
+            evidence: None,
+        }],
     }
 }
 
 /// Whether `error` is [`resolve_edit_context_unsupported`] — a refusal of the
-/// context, never a transport failure.
+/// context, never a transport failure. Decided by its marker, not by the error
+/// code: any other `Unsupported` is a failure of a request that WAS sent.
 #[must_use]
 pub fn is_resolve_edit_context_refusal(error: &EngineError) -> bool {
     matches!(
         error,
         EngineError::OpFailed {
             code: OpFailureCode::Unsupported,
+            diagnostics,
             ..
-        }
+        } if diagnostics.iter().any(|d| d.code == RESOLVE_EDIT_CONTEXT_UNSUPPORTED)
     )
 }
 
@@ -1191,6 +1204,31 @@ mod tests {
         };
         let minted = mint_element_ids(vec![ev]);
         assert_eq!(minted[0].0, existing);
+    }
+
+    /// ONECAD-543 m1: the refusal is recognised by its marker, so a worker's own
+    /// `UNSUPPORTED` answer stays an error, whatever it reports.
+    #[test]
+    fn only_the_marked_refusal_is_an_edit_context_refusal() {
+        assert!(is_resolve_edit_context_refusal(
+            &resolve_edit_context_unsupported()
+        ));
+        let worker_diagnostic = Diagnostic {
+            severity: Severity::Error,
+            code: "UNSUPPORTED".into(),
+            message: "no such reference kind".into(),
+            stage: None,
+            reason_code: None,
+            evidence: None,
+        };
+        for diagnostics in [vec![], vec![worker_diagnostic]] {
+            assert!(!is_resolve_edit_context_refusal(&EngineError::OpFailed {
+                code: OpFailureCode::Unsupported,
+                recoverable: true,
+                message: "ResolveRefs editContext unsupported by this engine".into(),
+                diagnostics,
+            }));
+        }
     }
 
     #[test]

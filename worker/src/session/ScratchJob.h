@@ -87,8 +87,8 @@ struct ScratchJob {
     std::optional<std::uint64_t> edited_from;
 
     // True iff this plan replays onto a basis a restore failed to reproduce, where a
-    // stored anchor can be stale. Disables the anchor-exact carve-out in the
-    // descriptor-tie veto (VF-M5).
+    // stored anchor can be stale. Disables the resolverVersion 5 clean-replay anchor
+    // reinforcement (§10; the VF-M5 carve-out it once gated is gone since v6).
     //
     // Carried by the plan's OPTIONAL `checkpointFallbackReplay` (SCHEMA §7.2) and by
     // NOTHING ELSE. It cannot be derived here: an ordinary replay-from-0 and the Rust

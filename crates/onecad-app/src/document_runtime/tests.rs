@@ -82,6 +82,9 @@ struct FakeBackend {
     /// Per-step created-body overrides; a step without an entry creates one body
     /// `BodyId(opId.uuid)` (the deterministic D1 id).
     body_overrides: HashMap<usize, Vec<BodyId>>,
+    /// Steps that modify an existing body in place (`modified`, SCHEMA §7.2)
+    /// instead of creating one (ONECAD-542).
+    modifies: HashMap<usize, BodyId>,
     /// When set, the solver lane (`sketch_upsert`) hard-fails — models a worker error
     /// on `enter_sketch` (finding 2c: a failed enter must open NO session).
     solver_fails: bool,
@@ -120,6 +123,9 @@ struct FakeBackend {
     /// ONECAD-537: whether `resolve_refs_post_edit` is served (the worker's
     /// `resolveRefs.editContext`); without it the trait's refusal answers.
     post_edit_supported: Mutex<bool>,
+    /// A post-edit request fails with a generic `OpFailed{Unsupported}`: a worker
+    /// answer, never the capability refusal (ONECAD-543 m1).
+    post_edit_op_unsupported: Mutex<bool>,
     /// The outcome a post-edit request echoes; `None` uses `resolve_outcome`.
     post_edit_outcome: Mutex<Option<onecad_core::regen::ResolveOutcome>>,
     /// Every served `ResolveRefs`: `(postUpstreamEdit, refIds)`.
@@ -137,6 +143,13 @@ struct FakeBackend {
     /// by step index, not execution position, so a plan that skips a step still
     /// fails on the right record.
     failing_steps: std::collections::BTreeSet<usize>,
+    /// A step that starts to halt after earlier plans already executed it.
+    late_failing_step: Mutex<Option<usize>>,
+    /// A step whose inputs only a stored anchor can separate: the §10 veto refuses
+    /// them as `ambiguous` exactly when the plan claims an edit upstream of it.
+    twin_step: Mutex<Option<usize>>,
+    /// The `editedFrom` of every served `ExecutePlan`.
+    plan_claims: Mutex<Vec<Option<usize>>>,
     /// 1-based `ExecutePlan` ordinal from which the plan HARD-fails (a `Failed`
     /// terminal, no steps). `Some(2)` models a worker that dies inside the WP-D1
     /// isolation window, after the halted pass already published.
@@ -155,6 +168,7 @@ impl Default for FakeBackend {
     fn default() -> Self {
         Self {
             body_overrides: HashMap::new(),
+            modifies: HashMap::new(),
             solver_fails: false,
             regions_fail: false,
             plan_fails: false,
@@ -168,12 +182,16 @@ impl Default for FakeBackend {
             resolve_outcome: Mutex::new(None),
             resolve_responses: Mutex::new(None),
             post_edit_supported: Mutex::new(false),
+            post_edit_op_unsupported: Mutex::new(false),
             post_edit_outcome: Mutex::new(None),
             resolve_log: Mutex::new(Vec::new()),
             bind_calls: AtomicUsize::new(0),
             echo_curves: Mutex::new(std::collections::BTreeMap::new()),
             mate_resolved: Mutex::new(None),
             failing_steps: std::collections::BTreeSet::new(),
+            late_failing_step: Mutex::new(None),
+            twin_step: Mutex::new(None),
+            plan_claims: Mutex::new(Vec::new()),
             hard_fail_from_plan: None,
             step_delta: Mutex::new(ElementMapDelta::default()),
             begin_override: Mutex::new(None),
@@ -343,6 +361,9 @@ fn echo_hash(request: &PlanRequest, last_valid: Option<usize>) -> HistoryPrefixH
 #[async_trait]
 impl GeometryEngine for FakeBackend {
     async fn execute_plan(&self, request: PlanRequest) -> mpsc::Receiver<PlanEvent> {
+        self.plan_claims.lock().unwrap().push(request.edited_from);
+        let late_failing_step = *self.late_failing_step.lock().unwrap();
+        let twin_step = *self.twin_step.lock().unwrap();
         // Finding 5: a hard regen failure — a single `Failed` terminal, no steps.
         let plan_call = {
             let mut st = self.state.lock().unwrap();
@@ -373,7 +394,7 @@ impl GeometryEngine for FakeBackend {
                 let step = op.step_index;
                 // A halted step emits NO `planStep` event — its verdict rides the
                 // terminal's `perStepResults` row alone (SCHEMA §7.2).
-                if self.failing_steps.contains(&step) {
+                if self.failing_steps.contains(&step) || late_failing_step == Some(step) {
                     per_step.push(StepResult {
                         step_index: step,
                         status: StepStatus::OpFailed,
@@ -384,7 +405,37 @@ impl GeometryEngine for FakeBackend {
                     stopped_reason = StoppedReason::OpFailed;
                     break;
                 }
-                let body_ids = self.bodies_for(step, op.record_id);
+                if twin_step == Some(step) && request.edited_from.is_some_and(|k| k < step) {
+                    let item = serde_json::json!({
+                        "stepIndex": step, "refId": format!("{}.input0", op.record_id),
+                        "ladderFailed": "descriptor", "reason": "ambiguous"
+                    });
+                    events.push(PlanEvent::Step(PlanStepEvent {
+                        step_index: step,
+                        body_events: vec![],
+                        body_rank_keys: Default::default(),
+                        body_health: Default::default(),
+                        element_map_delta: ElementMapDelta::default(),
+                        needs_repair: vec![serde_json::from_value(item).unwrap()],
+                        signatures: sigs(step),
+                        diagnostics: vec![],
+                        mate_placement: None,
+                        mate_resolved: None,
+                        sketch_placement: None,
+                    }));
+                    per_step.push(StepResult {
+                        step_index: step,
+                        status: StepStatus::NeedsRepair,
+                        body_ids: vec![],
+                        message: String::new(),
+                        diagnostics: vec![],
+                    });
+                    stopped_reason = StoppedReason::NeedsRepair;
+                    break;
+                }
+                let modified = self.modifies.get(&step).copied();
+                let body_ids =
+                    modified.map_or_else(|| self.bodies_for(step, op.record_id), |body| vec![body]);
                 if let (true, Some(lod)) = (self.inline_meshes, artifact_lod) {
                     artifact_meshes.extend(body_ids.iter().map(|b| PreparedMeshRef {
                         body: *b,
@@ -394,7 +445,10 @@ impl GeometryEngine for FakeBackend {
                 }
                 let body_events: Vec<BodyLifecycleEvent> = body_ids
                     .iter()
-                    .map(|b| BodyLifecycleEvent::Created { body: *b })
+                    .map(|b| match modified {
+                        Some(_) => BodyLifecycleEvent::Modified { body: *b },
+                        None => BodyLifecycleEvent::Created { body: *b },
+                    })
                     .collect();
                 events.push(PlanEvent::Step(PlanStepEvent {
                     step_index: step,
@@ -567,6 +621,14 @@ impl GeometryEngine for FakeBackend {
     ) -> Result<Vec<RefResolution>, EngineError> {
         if !*self.post_edit_supported.lock().unwrap() {
             return Err(onecad_core::regen::resolve_edit_context_unsupported());
+        }
+        if *self.post_edit_op_unsupported.lock().unwrap() {
+            return Err(EngineError::OpFailed {
+                code: onecad_core::regen::OpFailureCode::Unsupported,
+                recoverable: true,
+                message: "fake worker cannot resolve this reference kind".into(),
+                diagnostics: vec![],
+            });
         }
         self.serve_resolve(r, true)
     }
@@ -4219,6 +4281,7 @@ async fn a_mate_axis_reversed_ref_is_answered_locally_never_from_the_ladder() {
     use onecad_core::document::repair::{LadderLevel, RepairCandidate, RepairItem, RepairReason};
 
     let backend = Arc::new(FakeBackend::new());
+    *backend.post_edit_supported.lock().unwrap() = true;
     // What the worker WOULD say if this ref reached it — and what the panel used
     // to render as "nothing to choose from".
     *backend.resolve_outcome.lock().unwrap() = Some(ResolveOutcome::AutoBind {
@@ -4274,6 +4337,7 @@ async fn a_mate_axis_reversed_ref_is_answered_locally_never_from_the_ladder() {
             resolved_axis: Some(Vec3::new_unchecked(0.0, 0.0, -1.0)),
             frozen_axis: Some(Vec3::new_unchecked(0.0, 0.0, 1.0)),
             resolved_sidedness: Some(MateSidedness::Hole),
+            refused_after_edit: false,
         }],
     );
 
@@ -4394,6 +4458,7 @@ async fn needs_repair_items_name_the_operated_body() {
         resolved_axis: None,
         frozen_axis: None,
         resolved_sidedness: None,
+        refused_after_edit: false,
     };
     rt.regen.repair.set_step(0, vec![item(0, "op.input0")]);
     rt.regen.repair.set_step(1, vec![item(1, "op.input1")]);
@@ -6072,6 +6137,8 @@ fn legacy_chamfer_runtime_with_seed_outcome(
 
     let backend = Arc::new(FakeBackend::new());
     *backend.resolve_outcome.lock().unwrap() = seed_outcome;
+    // A current worker: refs the index does not vouch for need the edit context.
+    *backend.post_edit_supported.lock().unwrap() = true;
     let mut rt = runtime_with(backend);
     // Both the timeline and the repair state are REGEN products; seed the mirror
     // directly so the dry-run derivation is tested without standing up a worker.
@@ -6111,6 +6178,7 @@ fn legacy_chamfer_runtime_with_seed_outcome(
             resolved_axis: None,
             frozen_axis: None,
             resolved_sidedness: None,
+            refused_after_edit: false,
         }],
     );
     let faces = FakeFaces {
@@ -6295,6 +6363,7 @@ async fn a_seed_edge_the_ladder_cannot_bind_yields_no_candidates_without_asking(
         resolved_axis: None,
         frozen_axis: None,
         resolved_sidedness: None,
+        refused_after_edit: false,
     });
     let (rt, record_id, _, faces) =
         legacy_chamfer_runtime_with_seed_outcome(answer, Some(unresolvable));

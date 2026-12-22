@@ -176,6 +176,30 @@ mod tests {
         assert!(state.notices.iter().all(|notice| notice.len() == 4095));
     }
 
+    /// ONECAD-543: the rebind after a publish ends without a command or a capture,
+    /// so its notice arrives as an event and must replace the displayed state.
+    #[test]
+    fn a_pushed_state_delivers_its_notices_without_a_refresh() {
+        let shared = std::sync::Arc::new(crate::bridge::Shared::new(
+            egui::Context::default(),
+            onecad_render::PreparationBudget::cpu_validation(),
+        ));
+        let state = |notices: Vec<String>| DocumentState {
+            runtime_session: "open".into(),
+            revision: 9,
+            notices,
+            ..Default::default()
+        };
+        shared.document_state.lock().unwrap().publish(state(vec![]));
+        let pushed = state(vec!["Face colours not shown: 1".into()]);
+        crate::bridge::emit_for_test(
+            shared.clone(),
+            onecad_app::host::AppEvent::DocumentState(pushed.clone()),
+        );
+        let (serial, latest) = shared.document_state.lock().unwrap().latest().unwrap();
+        assert_eq!((serial, latest), (2, pushed));
+    }
+
     #[test]
     fn projection_updates_preserve_same_session_path_and_bound_title() {
         let mut slot = Slot::default();

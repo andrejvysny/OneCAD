@@ -36,10 +36,13 @@ pub fn start(state: &AppState, host: HostContext) -> Result<(), &'static str> {
     });
     let runtime = state.runtime.clone();
     let projection_source = state.projection_provider();
+    let notice_host = host.clone();
     let post_publish: RegenPostPublish = Arc::new(move |cancel: CancelToken| {
         let runtime = runtime.clone();
+        let host = notice_host.clone();
         let projector = projection_source.read().unwrap().clone();
         Box::pin(async move {
+            api::document_state::emit_refused_anchors(&runtime, &host).await;
             sketch_projection::refresh_projection_staleness(&runtime, &projector, &cancel).await;
         })
     });

@@ -607,6 +607,7 @@ mod tests {
                 resolved_axis: None,
                 frozen_axis: None,
                 resolved_sidedness: None,
+                refused_after_edit: false,
             }],
         );
 

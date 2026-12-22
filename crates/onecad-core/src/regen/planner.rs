@@ -130,26 +130,12 @@ pub fn history_prefix_hash(records: &[OperationRecord]) -> HistoryPrefixHash {
     )
 }
 
-/// One content fingerprint per timeline record, index-aligned with `records`:
-/// the record's [`wire_op_line`] at its TRUE step index, or a marker for a
-/// suppressed record (it executes nothing, yet toggling it moves every later
-/// step). Two timelines whose fingerprints agree over their common length differ
-/// only by appended or truncated records — no record that both contain changed
-/// (ONECAD-537 anchor staleness).
+/// One record's content fingerprint: its [`wire_op_line`] with the step index
+/// left out, so renumbering a record is not a content change. Suppression is not
+/// part of it either; callers compare the flag (ONECAD-542 anchor staleness).
 #[must_use]
-pub fn record_fingerprints(records: &[OperationRecord]) -> Vec<HistoryPrefixHash> {
-    records
-        .iter()
-        .enumerate()
-        .map(|(i, rec)| {
-            let line = if rec.suppressed {
-                format!("suppressed:{}", rec.record_id)
-            } else {
-                wire_op_line(i, rec)
-            };
-            hash_wire_lines(std::iter::once(line))
-        })
-        .collect()
+pub fn record_content_hash(record: &OperationRecord) -> HistoryPrefixHash {
+    hash_wire_lines(std::iter::once(wire_op_line(0, record)))
 }
 
 /// SHA-256 over `\n`-joined canonical lines, lowercase hex. An empty iterator
@@ -363,6 +349,10 @@ impl RegenRequest {
     /// `from`**: an undo/redo restores the state the anchors were authored against,
     /// so an edit claim there would veto every congruent-twin resolution the revert
     /// is supposed to reproduce exactly.
+    ///
+    /// This is the request's OWN claim. The document runtime may lower or add one:
+    /// for an edit no publish covered, and for an op input an edit already made
+    /// ambiguous (SCHEMA §7.2).
     #[must_use]
     pub fn edited_from(self) -> Option<usize> {
         match self {

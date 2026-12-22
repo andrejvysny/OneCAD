@@ -108,6 +108,7 @@ fn symmetric_repair_item(step: usize, ref_id: &str) -> RepairItem {
         resolved_axis: None,
         frozen_axis: None,
         resolved_sidedness: None,
+        refused_after_edit: false,
     }
 }
 

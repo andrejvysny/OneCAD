@@ -639,12 +639,7 @@ impl Bridge {
 
     #[cfg(test)]
     pub(crate) fn emit_autosave_for_test(&self, event: onecad_app::autosave::AutosaveEvent) {
-        let sink = Sink {
-            events: Arc::new(EventMailbox::default()),
-            shared: self.shared.clone(),
-            failed: std::sync::atomic::AtomicBool::new(false),
-        };
-        sink.emit(AppEvent::Autosave(event)).unwrap();
+        emit_for_test(self.shared.clone(), AppEvent::Autosave(event));
     }
 
     pub fn take_display(&self) -> Option<Arc<Display>> {
@@ -658,6 +653,16 @@ impl Bridge {
             &self.shared.stopping,
         )
     }
+}
+
+#[cfg(test)]
+pub(crate) fn emit_for_test(shared: Arc<Shared>, event: AppEvent) {
+    let sink = Sink {
+        events: Arc::new(EventMailbox::default()),
+        shared,
+        failed: std::sync::atomic::AtomicBool::new(false),
+    };
+    sink.emit(event).unwrap();
 }
 
 struct Sink {
@@ -699,6 +704,12 @@ impl EventSink for Sink {
                     .observe_projection(&projection.runtime_session, projection.revision);
                 self.shared.invalidate(None);
                 "Document updating".to_owned()
+            }
+            AppEvent::DocumentState(state) => {
+                if let Ok(mut slot) = self.shared.document_state.lock() {
+                    slot.publish(state);
+                }
+                "Document state changed".to_owned()
             }
             AppEvent::RegenStarted(_) => "Regenerating".to_owned(),
             AppEvent::DocumentChanged(event) => {

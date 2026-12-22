@@ -181,6 +181,40 @@ fn the_preview_plans_exactly_what_the_commit_executes() {
     assert_eq!(job.edited_step, 1);
 }
 
+/// An op input an earlier edit made ambiguous (step 1) is refused again when a later
+/// step is edited, in the preview exactly as in the commit (SCHEMA §7.2).
+#[test]
+fn a_remembered_refusal_lowers_the_preview_claim_like_the_commit() {
+    let mut rt = runtime();
+    let repair = serde_json::from_value(serde_json::json!([{
+        "stepIndex": 1, "refId": "op.input0", "ladderFailed": "descriptor",
+        "reason": "ambiguous", "refusedAfterEdit": true
+    }]))
+    .unwrap();
+    rt.refused_inputs = refused_inputs::RefusedInputs::from_repair(&repair, &rt.regen.timeline);
+    let EditPreviewPrep::Run(job) = rt
+        .plan_edit_preview(rec(0x12), extrude(6.0), Lod::Coarse)
+        .unwrap()
+    else {
+        panic!("expected a run");
+    };
+    assert_eq!(job.request.plan.edited_from, Some(0));
+    assert_eq!(job.edit_claim, Some(2), "the isolation pass starts from it");
+    let excluded = BTreeSet::from([rec(0x11)]);
+    assert_eq!(job.refused.claim(&job.mirror, 2, &excluded), None);
+
+    rt.apply(EditCommand::UpdateOperationParams {
+        record: rec(0x12),
+        op: extrude(6.0),
+    })
+    .unwrap();
+    let prepared = rt.begin_regen(RegenRequest::ToEnd { from: 2 }).unwrap();
+    let PreparedWork::Plan { plan_req, .. } = prepared.work else {
+        panic!("commit compiled no plan");
+    };
+    assert_eq!(plan_req.edited_from, Some(0));
+}
+
 #[test]
 fn an_unchanged_or_unreachable_edit_never_reaches_the_worker() {
     let mut rt = runtime();

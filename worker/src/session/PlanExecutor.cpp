@@ -1332,10 +1332,11 @@ Envelope handle_execute_plan(Session& session, const Envelope& req, HandlerConte
     // degenerated to `editedFrom.is_some()` and turned the shipped edit lane into
     // NeedsRepair (`src-tauri/tests/topology_rebind.rs` H6a).
     //
-    // What it gates is exactly one thing (§10): the anchor-exact carve-out in the
-    // descriptor-tie veto, which would otherwise bless a congruent decoy parked at
-    // the stale anchor. On the ORDINARY edit lane the carve-out stays on and that
-    // teleport remains the accepted, documented residual (H6a).
+    // Since resolverVersion 6 it gates exactly one thing (§10): the v5 clean-replay
+    // anchor reinforcement, which would otherwise lift a congruent decoy parked at
+    // the stale anchor over the margin. The anchor-exact carve-out it used to gate
+    // no longer exists on ANY lane: under `editedFrom` every descriptor tie is
+    // refused, with or without this field.
     if (args.contains("checkpointFallbackReplay") &&
         args["checkpointFallbackReplay"].is_boolean()) {
         job.from_zero_replay = args["checkpointFallbackReplay"].get<bool>();

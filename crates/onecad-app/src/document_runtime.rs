@@ -832,6 +832,13 @@ pub struct DocumentRuntime {
     /// Whether rebinds honour the per-entry `anchor_stale` flag; a component
     /// working runtime keeps its pre-537 context-free lane.
     rebind_context: anchor_staleness::RebindContext,
+    /// What the last answered rebind refused under that context (ONECAD-543).
+    refused_anchors: refused_anchors::RefusedAnchors,
+    /// Whether the host was last pushed a refused-anchor notice, so that its
+    /// disappearance is pushed too.
+    refused_notice_shown: bool,
+    /// Op inputs refused after an edit, for the replays that claim no edit.
+    refused_inputs: refused_inputs::RefusedInputs,
     /// The regen checkpoint cache (SCHEMA §7.7). Populated by
     /// [`take_checkpoint_at_head`](Self::take_checkpoint_at_head) (policy: on explicit
     /// `save_document` only — the cheapest sound policy). [`begin_regen`](Self::begin_regen)
@@ -1128,6 +1135,8 @@ impl DocumentRuntime {
         // the child.
         reintern_split_children(regen.bodies.bodies());
         let anchor_lineage = anchor_staleness::AnchorLineage::of(&regen.timeline);
+        let refused_inputs =
+            refused_inputs::RefusedInputs::from_repair(&regen.repair, &regen.timeline);
         let import_workspace = ImportWorkspace::new(doc.id);
         Self {
             session: DocumentSession::new(doc),
@@ -1180,6 +1189,9 @@ impl DocumentRuntime {
             rebind_transport_failures: 0,
             anchor_lineage,
             rebind_context: anchor_staleness::RebindContext::PerEntry,
+            refused_anchors: refused_anchors::RefusedAnchors::default(),
+            refused_notice_shown: false,
+            refused_inputs,
             checkpoints: InMemoryCheckpointStore::new(),
             last_regen_used_checkpoint: false,
             unaccepted_edit: None,
@@ -1476,6 +1488,7 @@ impl DocumentRuntime {
         let mut cmd = self.hydrate_ref_intents(cmd);
         self.validate_edit_import_identities(&mut cmd)?;
         let staged = self.staged_ids_in(std::slice::from_ref(&cmd));
+        let repicked = refused_inputs::repicked_records(std::slice::from_ref(&cmd));
         let is_rollback = matches!(cmd, EditCommand::SetRollback { .. });
         let imported_elements = match &cmd {
             EditCommand::ImportProject { project } => Some(project.elements.clone()),
@@ -1495,6 +1508,7 @@ impl DocumentRuntime {
         }
         let staged_changed = self.adopt_staged(staged);
         if !changed && !staged_changed {
+            self.accept_repicked_inputs(&repicked);
             return Ok(outcome);
         }
         // Truncation eviction (SCHEMA §7.7): every checkpoint at or above the dirty
@@ -1510,6 +1524,7 @@ impl DocumentRuntime {
             }
         }
         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
+        self.accept_repicked_inputs(&repicked);
         if !matches!(outcome.regen, onecad_core::edit::RegenHint::None) {
             self.regen_requested_at = self.fencing.revision().0;
         }
@@ -1567,6 +1582,7 @@ impl DocumentRuntime {
             hydrated.push(command);
         }
         let staged = self.staged_ids_in(&hydrated);
+        let repicked = refused_inputs::repicked_records(&hydrated);
         self.session.begin_transaction(label);
         for command in hydrated {
             if let Err(error) = self.session.apply(command) {
@@ -1587,6 +1603,7 @@ impl DocumentRuntime {
             self.regen.bodies.remove(body);
         }
         self.after_mutation(outcome.dirty.map(|dirty| dirty.from));
+        self.accept_repicked_inputs(&repicked);
         Ok(outcome)
     }
 
@@ -2010,8 +2027,6 @@ impl DocumentRuntime {
                 undo_mark: position_before,
             },
         });
-        // ONECAD-537: whatever ExecutePlan vetoes, ResolveRefs vetoes too.
-        self.mark_upstream_edit();
     }
 
     /// A revert that unwound past the first unaccepted edit restored the state
@@ -2323,11 +2338,15 @@ impl DocumentRuntime {
                 include_edges: true,
             }),
         };
-        // `edited_from` comes from the REQUEST, not the plan (SCHEMA §7.2): only the
-        // edit lane's `ToEnd { from > 0 }` claims an upstream content edit.
+        // `edited_from` comes from the REQUEST and the outstanding edits, not the plan
+        // (SCHEMA §7.2). A remembered refusal lowers it for this pass only.
+        let edited_from = self.edit_claim(request);
+        let refused =
+            self.refusals_in_force()
+                .claim(&self.regen.timeline, target_step, &BTreeSet::new());
         let mut plan_req = plan
             .into_request(job, plan_rev, epoch, PolicyVersions::default(), artifacts)
-            .with_edited_from(self.edit_claim(request));
+            .with_edited_from(refused_inputs::lower_claim(edited_from, refused));
         // Attach the selected checkpoint's stored artifacts so the executor's
         // RestoreCheckpoint reconstructs the base from them (review F3). A missing
         // stored checkpoint leaves them `None` ⇒ the worker reports `restored:false`
@@ -2338,6 +2357,13 @@ impl DocumentRuntime {
                 plan_req.base_checkpoint_artifacts = Some(stored.artifacts);
             }
         }
+        let replay_scope = anchor_staleness::ReplayScope {
+            floor: match plan_req.base_checkpoint {
+                Some(_) => plan_req.start_step().unwrap_or(0),
+                None => 0,
+            },
+            to_end: !matches!(request, RegenRequest::ToStep(_)),
+        };
         let base_hash_prefix = hash_prefix(plan_req.expected_base_hash.as_str());
         let step_count = plan_req.ops.len();
         tracing::info!(
@@ -2388,7 +2414,8 @@ impl DocumentRuntime {
             planner_ms: planning_started.elapsed().as_millis() as u64,
             clock,
             target_step,
-            edited_from: self.edit_claim(request),
+            replay_scope,
+            edited_from,
             isolation: None,
         })
     }
@@ -2452,6 +2479,10 @@ impl DocumentRuntime {
             planner_ms: 0,
             clock: Arc::new(EngineClock::default()),
             target_step: target.saturating_sub(1),
+            replay_scope: anchor_staleness::ReplayScope {
+                floor: 0,
+                to_end: target >= self.regen.timeline.cursor(),
+            },
             edited_from: None,
             // A CLEAR publishes NO geometry and never halts, so it is never a
             // candidate for isolation and never IS one.
@@ -2556,6 +2587,11 @@ impl DocumentRuntime {
             return None;
         }
         let planning_started = std::time::Instant::now();
+        let refused = self.refusals_in_force().claim(
+            &self.regen.timeline,
+            driven.target_step,
+            &scope.excluded,
+        );
         let job = self.next_job_id();
         let (plan_rev, epoch) = self.fencing.get();
         let plan_req = plan
@@ -2572,9 +2608,11 @@ impl DocumentRuntime {
                 },
             )
             // The same edit context the halted pass claimed: the geometry is still
-            // post-edit however the base is rebuilt. This is NOT the F12 checkpoint
-            // fallback, so the §10 anchor-exact carve-out stays available.
-            .with_edited_from(driven.edited_from);
+            // post-edit however the base is rebuilt. A refusal remembered for the
+            // excluded record is not one of the steps this pass runs. This is NOT
+            // the F12 checkpoint fallback, so the §10 v5 clean-replay
+            // reinforcement stays available to a pass without a claim.
+            .with_edited_from(refused_inputs::lower_claim(driven.edited_from, refused));
         self.last_regen_used_checkpoint = false;
         let excluded_steps = scope.excluded_steps.clone();
         tracing::info!(
@@ -2636,6 +2674,11 @@ impl DocumentRuntime {
             planner_ms: planning_started.elapsed().as_millis() as u64,
             clock,
             target_step: driven.target_step,
+            // Always from step 0, whatever base the halted pass used.
+            replay_scope: anchor_staleness::ReplayScope {
+                floor: 0,
+                ..driven.replay_scope
+            },
             edited_from: driven.edited_from,
             isolation: Some(Box::new(carry)),
         })
@@ -2685,6 +2728,7 @@ impl DocumentRuntime {
             timings,
             isolation,
             edited_from,
+            replay_scope,
             ..
         } = driven;
         // WP-D1: an isolation pass excluded the halted record, so the worker
@@ -2730,7 +2774,7 @@ impl DocumentRuntime {
                 let (changed, removed) = self.commit_snapshot(scratch, snap, lod, &prior);
                 self.settle_edit_claim(snap, edited_from);
                 self.rearm_rebind_after_publish();
-                self.settle_anchor_lineage();
+                self.settle_anchor_lineage(snap, replay_scope);
                 // The worker already tessellated every one of these bodies while
                 // preparing and shipped the MESH1 blobs in the plan terminal's tail.
                 // Seed them now so the `document-changed` this commit is about to emit
@@ -2763,6 +2807,7 @@ impl DocumentRuntime {
                 // `value` IS the last evaluated number, and this regen just
                 // evaluated it.
                 self.sync_variable_values(&executed);
+                self.settle_refused_inputs(edited_from);
                 // Label freshly-imported bodies from their STEP product names BEFORE
                 // the rows are adopted — `adopt_regen_bodies` is insert-only, so this
                 // is the one moment the name can reach `document.bodies`.
@@ -3065,8 +3110,9 @@ impl DocumentRuntime {
 
     /// Clears the outstanding edit claim once accepted geometry covers it: a
     /// publish that carried the claim and whose last valid step reached the
-    /// edited one. Steps it halted at are held by their own repair items, and a
-    /// reference re-picked afterwards is authored against this post-edit head.
+    /// edited one. An input it halted at stays refused through
+    /// [`settle_refused_inputs`](Self::settle_refused_inputs), and a reference
+    /// re-picked afterwards is authored against this post-edit head.
     /// A preview or an empty publish resolved nothing under the veto, so the
     /// edit stays owed.
     fn settle_edit_claim(&mut self, snap: &ModelSnapshot, edited_from: Option<usize>) {
@@ -3084,7 +3130,7 @@ impl DocumentRuntime {
     /// completed against an earlier head proves nothing about this one.
     ///
     /// Re-armed after EVERY publish, edit publishes included (ONECAD-537): an
-    /// entry whose anchor predates an upstream content edit is `anchor_stale`
+    /// entry whose anchor predates a change of its body (ONECAD-542) is `anchor_stale`
     /// and resolves only under the §7.5 `editContext`, so no stored anchor can
     /// decide a §10 descriptor tie after an edit. The transport-failure budget
     /// still bounds the retries; a ladder answer stays terminal for its head.
@@ -3322,8 +3368,8 @@ impl DocumentRuntime {
     fn document_for_persistence(&self) -> Document {
         let mut document = self.session.document().clone();
         document.bodies = self.saved_bodies();
-        document.elements = self.regen.elements.clone();
-        document.repair = self.regen.repair.clone();
+        document.elements = self.elements_for_persistence();
+        document.repair = self.repair_for_persistence();
         document
     }
 
@@ -5990,8 +6036,8 @@ impl DocumentRuntime {
         // Nothing answered locally ⇒ exactly the pre-WP-F path, engine answer and
         // all. Only a mixed batch needs re-splicing (and the length check that
         // makes the splice sound).
-        // ONECAD-537: a ref whose persisted anchor is stale is dry-run under the
-        // §7.5 edit context, exactly as the post-publish rebind resolves it.
+        // ONECAD-537/543: a ref whose own anchor is not proven fresh is dry-run
+        // under the §7.5 edit context.
         if local.is_empty() {
             return self
                 .dry_run_refs(snapshot, forwarded.into_iter().map(|(_, r)| r).collect())
@@ -6135,7 +6181,10 @@ impl DocumentRuntime {
             return (0, 0);
         }
         match result.counts {
-            Ok(counts) => counts,
+            Ok(counts) => {
+                self.refused_anchors = result.refused;
+                counts
+            }
             Err(()) => {
                 self.note_rebind_transport_failure();
                 (0, result.pending)
@@ -6219,7 +6268,7 @@ impl DocumentRuntime {
             anchor_staleness::RebindContext::PerEntry,
         )
         .await
-        .map(|report| (report.bound, report.unresolved.len() + report.refused))
+        .map(|report| report.counts())
     }
 
     async fn rebind_entries_report(
@@ -6242,6 +6291,10 @@ impl DocumentRuntime {
         let answers =
             Self::resolve_rebind_refs(engine, snapshot, pending, &by_entry, context).await?;
         let resolutions = answers.resolutions;
+        let mut refused = refused_anchors::RefusedAnchors {
+            unsupported: answers.refused,
+            vetoed: Vec::new(),
+        };
         let mut bindings = Vec::new();
         let mut unresolved = Vec::new();
         let mut unchanged = 0usize;
@@ -6267,7 +6320,14 @@ impl DocumentRuntime {
                 ResolveOutcome::Unchanged {
                     element_id: Some(id),
                 } if id.as_str() == res.ref_id => unchanged += 1,
-                _ => unresolved.push(res.clone()),
+                outcome => {
+                    let ambiguous = matches!(outcome, ResolveOutcome::NeedsRepair(item)
+                        if item.reason == onecad_core::document::repair::RepairReason::Ambiguous);
+                    if ambiguous && entry.anchor_stale {
+                        refused.vetoed.push(ElementId::new(res.ref_id.clone()));
+                    }
+                    unresolved.push(res.clone());
+                }
             }
         }
         let bound = bindings.len() + unchanged;
@@ -6287,19 +6347,19 @@ impl DocumentRuntime {
                 return Err(());
             }
         }
-        if !unresolved.is_empty() || answers.refused > 0 {
+        if !unresolved.is_empty() || !refused.unsupported.is_empty() {
             tracing::info!(
                 target: "onecad_lib::document_runtime",
                 bound,
                 unresolved = unresolved.len(),
-                refused = answers.refused,
+                refused = refused.unsupported.len(),
                 "rebind: some persisted element ids did not resolve confidently and stay unbound"
             );
         }
         Ok(RebindReport {
             bound,
             unresolved,
-            refused: answers.refused,
+            refused,
         })
     }
 
@@ -6492,12 +6552,13 @@ impl DocumentRuntime {
             // evidence the ladder needs, and this is the same dry run every other
             // ref takes.
             let bound = self
-                .dry_run_refs(
+                .dry_run_seed_edge(
                     snapshot,
-                    vec![ResolveRef {
+                    seed.body,
+                    ResolveRef {
                         ref_id: seed.seed_edge_ref_id.clone(),
                         element: seed.seed_edge_ref.clone(),
-                    }],
+                    },
                 )
                 .await?;
             // Only a CONFIDENT bind yields an address. A seed edge that is itself
@@ -6617,6 +6678,7 @@ impl DocumentRuntime {
                 resolved_axis: None,
                 frozen_axis: None,
                 resolved_sidedness: None,
+                refused_after_edit: false,
             }),
             snapshot_id: snapshot,
             revision: self.projection().revision,
@@ -6838,6 +6900,8 @@ pub struct PreparedRegen {
     /// isolation pass must re-plan against (the request's own clamp plus the
     /// §7.3 repair / WP-VE.1 variable ceiling `begin_regen` applied).
     target_step: usize,
+    /// What the plan covers, for the per-body anchor evidence (ONECAD-542).
+    replay_scope: anchor_staleness::ReplayScope,
     /// The triggering request's `editedFrom` claim (SCHEMA §7.2), kept so an
     /// isolation pass re-plans with the SAME edit context — the geometry is
     /// still post-edit however the base is rebuilt.
@@ -7124,6 +7188,7 @@ impl PreparedRegen {
             planner_ms,
             clock,
             target_step,
+            replay_scope,
             edited_from,
             isolation,
         } = self;
@@ -7212,6 +7277,7 @@ impl PreparedRegen {
             mesh_sink,
             timings,
             target_step,
+            replay_scope,
             edited_from,
             isolation,
         }
@@ -7301,6 +7367,7 @@ pub struct DrivenRegen {
     timings: RegenTimings,
     /// Carried verbatim from [`PreparedRegen`] — see the fields there.
     target_step: usize,
+    replay_scope: anchor_staleness::ReplayScope,
     edited_from: Option<usize>,
     isolation: Option<Box<IsolationCarry>>,
 }
@@ -7420,11 +7487,10 @@ impl PersistedRebind {
             self.context,
         )
         .await;
-        let counts = report
-            .as_ref()
-            .map(|report| (report.bound, report.unresolved.len() + report.refused))
-            .map_err(|_| ());
-        let unresolved = report.map(|report| report.unresolved).unwrap_or_default();
+        let counts = report.as_ref().map(RebindReport::counts).map_err(|_| ());
+        let (unresolved, refused) = report
+            .map(|report| (report.unresolved, report.refused))
+            .unwrap_or_default();
         PersistedRebindResult {
             instance: self.instance,
             snapshot: self.snapshot,
@@ -7432,6 +7498,7 @@ impl PersistedRebind {
             pending,
             counts,
             unresolved,
+            refused,
         }
     }
 }
@@ -7444,14 +7511,26 @@ pub(crate) struct PersistedRebindResult {
     pending: usize,
     counts: Result<(usize, usize), ()>,
     unresolved: Vec<RefResolution>,
+    refused: refused_anchors::RefusedAnchors,
 }
 
 struct RebindReport {
     bound: usize,
     unresolved: Vec<RefResolution>,
-    /// Stale anchors whose §7.5 edit context the engine refused: unresolved
-    /// without an answer, and never a transport failure (ONECAD-537).
-    refused: usize,
+    /// Stale anchors refused under the §7.5 edit context. The `unsupported` ones
+    /// are unresolved without an answer, and never a transport failure
+    /// (ONECAD-537); the `vetoed` ones are in `unresolved` as well.
+    refused: refused_anchors::RefusedAnchors,
+}
+
+impl RebindReport {
+    /// `(bound, unresolved)`.
+    fn counts(&self) -> (usize, usize) {
+        (
+            self.bound,
+            self.unresolved.len() + self.refused.unsupported.len(),
+        )
+    }
 }
 
 /// One sketch's projection re-check request (WP-P B4).
@@ -8100,6 +8179,8 @@ pub mod joint_execution;
 mod owed_geometry;
 mod parameter_repair;
 mod quarantined_elements;
+mod refused_anchors;
+mod refused_inputs;
 mod staged_elements;
 mod timeline_states;
 pub use face_entry::FaceEntryTicket;

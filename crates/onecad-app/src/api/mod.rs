@@ -5,7 +5,7 @@
 
 pub(crate) mod component_execution;
 mod document_items;
-mod document_state;
+pub(crate) mod document_state;
 mod edit_operands;
 mod edit_preview;
 mod input_repair;
@@ -5415,7 +5415,7 @@ pub(crate) fn snapshot_of(rt: &DocumentRuntime) -> DocumentSnapshotDto {
         document_id: rt.document_id(),
         runtime_session: rt.runtime_session(),
         title: rt.title().to_string(),
-        notices: rt.parameter_correction_notice().into_iter().collect(),
+        notices: rt.document_notices(),
     }
 }
 

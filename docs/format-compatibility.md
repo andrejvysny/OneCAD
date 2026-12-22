@@ -42,6 +42,27 @@ last binding is repaired and count against the existing 4,096-identity cap.
 They are not evicted or reused. Worker deltas cannot revive them; replay starts
 from zero rather than accepting a checkpoint containing old bindings.
 
+`anchorStale` on an element-index entry is additive within schema 5 and has no
+schema bump. It records that the entry's stored `anchor` may predate a change of
+its body, so the anchor may no longer decide between congruent candidates
+(`protocol/SCHEMA.md` §7.5 `editContext`, §10). Only `true` is written; fresh
+evidence for the entry removes it. An absent key means fresh, so files written
+before the flag existed load unchanged. An explicit `false` is accepted and
+dropped on the next save. Null and every other type are refused.
+
+Builds that predate the flag do not know the key and refuse a file that carries
+`anchorStale: true`, as for any other unsupported field; they never open it with
+the mark silently lost. A file without a stale entry stays readable by them. The
+refusal reads as an unsupported field, not as a newer schema version. An ordinary
+upstream edit is enough to produce such a file, so a document edited in this build
+may not open in an older one.
+
+`refusedAfterEdit` on a repair item is additive in the same way. It records that an
+operation input was refused as ambiguous after an edit, on exactly the records the
+file holds, so the replay after a reopen refuses it again instead of binding a
+congruent face (`protocol/SCHEMA.md` §7.2). Only `true` is written, and only while
+that refusal stands. Older builds refuse such a file as an unsupported field.
+
 Automatic reservation currently requires an actual, complete worker
 `NeedsRepair` answer and a closed consumer proof for the whole batch. The
 implemented proof admits native Sketch/Extrude/Hole histories and Revolve

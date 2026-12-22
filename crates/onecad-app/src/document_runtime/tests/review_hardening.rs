@@ -132,6 +132,13 @@ fn face_pick() -> Vec<(TopoKey, Option<AnchorIntent>)> {
     vec![(TopoKey::new("f:1"), None)]
 }
 
+/// [`face_pick`] under an anchor: only an anchored entry can go stale and take the
+/// §7.5 edit-context lane.
+fn anchored_face_pick() -> Vec<(TopoKey, Option<AnchorIntent>)> {
+    let anchor = serde_json::from_value(serde_json::json!({ "worldPoint": [1.0, 0.0, 0.0] }));
+    vec![(TopoKey::new("f:1"), Some(anchor.unwrap()))]
+}
+
 /// Audit 8 / SR-04: a persistent id promoted while a regen is out lives only in
 /// the live index. Adopting the older scratch must not erase it.
 #[tokio::test]
@@ -355,6 +362,7 @@ async fn only_a_supersede_without_a_successor_is_stranded() {
 #[tokio::test]
 async fn claim_free_publish_keeps_the_claim_and_claimed_publish_rearms_rebind() {
     let backend = Arc::new(FakeBackend::new());
+    *backend.post_edit_supported.lock().unwrap() = true;
     let mut rt = runtime_with(backend.clone());
     rt.apply(add_extrude(0x10, 25.0)).unwrap();
     let report = rt
@@ -362,7 +370,7 @@ async fn claim_free_publish_keeps_the_claim_and_claimed_publish_rearms_rebind() 
         .await;
     let body = BodyId(Uuid::from_u128(0x10));
     let promoted = rt
-        .promote_selection(SnapshotId(report.snapshot_id), body, face_pick())
+        .promote_selection(SnapshotId(report.snapshot_id), body, anchored_face_pick())
         .await
         .unwrap();
     *backend.resolve_outcome.lock().unwrap() = Some(ResolveOutcome::Unchanged {
@@ -393,7 +401,13 @@ async fn claim_free_publish_keeps_the_claim_and_claimed_publish_rearms_rebind() 
         rt.has_unbound_persisted_elements(),
         "the edit publish re-arms the rebind; stale anchors resolve under context"
     );
+    backend.resolve_log.lock().unwrap().clear();
     assert_eq!(rt.rebind_persisted_elements().await, (1, 0));
+    assert_eq!(
+        *backend.resolve_log.lock().unwrap(),
+        vec![(true, vec![promoted[0].element_id.clone()])],
+        "the anchor the edit made stale resolves under the edit context"
+    );
     let replay = rt
         .run_regen(RegenRequest::RevertToEnd { from: 0 }, CancelToken::new())
         .await;

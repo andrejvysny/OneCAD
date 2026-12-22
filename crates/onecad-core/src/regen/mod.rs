@@ -23,6 +23,8 @@
 //!   cancellation).
 //! * [`isolation`] — WP-D1: which records may execute past a halted step, so one
 //!   broken feature cannot wipe bodies outside its dependency closure.
+//! * [`body_lineage`] — ONECAD-542: per-body evidence that two heads built the
+//!   same body, which decides whether a stored anchor is still current.
 //! * [`snapshot`] — the immutable [`ModelSnapshot`] + [`SnapshotPublisher`].
 //! * [`checkpoint`] — the [`CheckpointStore`] + versioned envelope validation.
 //! * [`scheduler`] — the single-in-flight, latest-wins debounce/coalesce/cancel
@@ -41,6 +43,7 @@
 //! `regen_executor` / `regen_planner` integration tests, and it runs under a
 //! plain `cargo test` with no feature flag.
 
+pub mod body_lineage;
 pub mod checkpoint;
 pub mod engine;
 pub mod executor;
@@ -51,6 +54,7 @@ pub mod scheduler;
 pub mod snapshot;
 pub mod variables;
 
+pub use body_lineage::{body_evidence, BodyEvidence, LineageStep};
 pub use checkpoint::{
     CheckpointArtifact, CheckpointArtifacts, CheckpointEnvelope, CheckpointId, CheckpointMeta,
     CheckpointRef, CheckpointStore, DriftDetail, DriftSignature, InMemoryCheckpointStore,
@@ -73,7 +77,7 @@ pub use feature_pattern::{
 };
 pub use isolation::{isolation_scope, IsolationScope};
 pub use planner::{
-    history_prefix_hash, record_fingerprints, HistoryPrefixHash, PlanContext, RegenPlan,
+    history_prefix_hash, record_content_hash, HistoryPrefixHash, PlanContext, RegenPlan,
     RegenPlanner, RegenRequest,
 };
 pub use scheduler::{

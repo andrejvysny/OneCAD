@@ -1,59 +1,334 @@
-//! ONECAD-537: which persisted element anchors may predate an upstream content
-//! edit, and how a rebind resolves them (SCHEMA §7.5 `editContext`, §10 veto).
+//! ONECAD-537/542: which persisted element anchors may predate a change of their
+//! body, and how a rebind resolves them (SCHEMA §7.5 `editContext`, §10 veto).
 //!
 //! An element's `anchor` is a world point frozen on the head it was captured on.
-//! Once an EXISTING timeline record changes (an edit, a delete or insert in the
-//! middle, a suppression toggle, or the undo/redo of any of those) the geometry
-//! may move under it, and a congruent twin can sit closer to the stale point
-//! than the real element. Such an entry is marked `anchor_stale` — persisted, so
-//! undo, redo, restart and reopen keep the veto — and every later `ResolveRefs`
-//! for it carries the edit context. Appending or truncating records, and cursor
-//! motion, move nothing that existed and mark nothing (SCHEMA §7.2 append rule).
+//! Once its body changes, a congruent twin can sit closer to that point than the
+//! real element. Such an entry is marked `anchor_stale` (persisted, so undo, redo,
+//! restart and reopen keep the veto) and every later `ResolveRefs` for it carries
+//! the edit context.
+//!
+//! The decision is per body and is made at the fenced publish, under the lock:
+//! [`body_evidence`] digests what each body of the new head was built from, and an
+//! entry stays fresh only when its body's digest equals the one of the head before.
+//! That sees an appended transform, fillet or cut, the undo and redo of one, a
+//! rollback and a halted plan alike, including rotations and mirrors no geometry
+//! signature can see. Missing evidence means stale: a checkpoint base whose steps
+//! this session never observed, a body it has not seen before, or a first publish
+//! that does not reproduce the opened file.
+//!
+//! An edit of existing records also marks at apply time, narrowed to the bodies
+//! whose history contains it. A structural change (a record inserted, moved or
+//! (un)suppressed among existing ones) has effects no published step describes, so
+//! it marks every body.
 //!
 //! The flag is cleared only by fresh evidence (a new promotion). Resolution never
 //! restamps: `ResolveRefs` returns no new anchor, and a post-publish pass may not
 //! bump the persisted generation the UI capture fences on.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use onecad_core::document::element_index::ElementEntry;
-use onecad_core::history::Timeline;
-use onecad_core::ids::{ElementId, SnapshotId};
+use sha2::{Digest, Sha256};
+
+use onecad_core::document::body::{BodyLifecycleEvent, BodyRegistry};
+use onecad_core::document::element_index::{ElementEntry, ElementIndex};
+use onecad_core::history::{StepState, Timeline};
+use onecad_core::ids::{BodyId, ElementId, RecordId, SnapshotId};
 use onecad_core::regen::{
-    is_resolve_edit_context_refusal, record_fingerprints, EngineError, GeometryEngine,
-    HistoryPrefixHash, RefResolution, ResolveRef, ResolveRequest,
+    body_evidence, is_resolve_edit_context_refusal, record_content_hash, BodyEvidence, EngineError,
+    GeometryEngine, HistoryPrefixHash, LineageStep, ModelSnapshot, RefResolution, ResolveRef,
+    ResolveRequest, StoppedReason,
 };
 
 use super::DocumentRuntime;
 
-/// The effective-timeline lineage persisted anchors are judged against. Session
-/// state only: the per-entry flags are what persists.
+/// What a regen plan covered, captured when it was compiled.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ReplayScope {
+    /// The first PLANNED step; the steps below it come from a restored checkpoint
+    /// unless the executor fell back to a replay from step 0, which only the
+    /// snapshot's step states show. Zero for a replay from the empty base.
+    pub(super) floor: usize,
+    /// Whether it ran to the end of the applied timeline (a reopen's replay would).
+    pub(super) to_end: bool,
+}
+
+/// One timeline record as the lineage last saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RecordRow {
+    id: RecordId,
+    suppressed: bool,
+    content: HistoryPrefixHash,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimelineRows {
+    rows: Vec<RecordRow>,
+    cursor: usize,
+}
+
+impl TimelineRows {
+    fn of(timeline: &Timeline) -> Self {
+        let rows = timeline.records().iter().map(|record| RecordRow {
+            id: record.record_id,
+            suppressed: record.suppressed,
+            content: record_content_hash(record),
+        });
+        Self {
+            rows: rows.collect(),
+            cursor: timeline.cursor(),
+        }
+    }
+
+    fn change_to(&self, next: &Self) -> RecordChange {
+        let index: HashMap<RecordId, usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.id, i))
+            .collect();
+        let (mut last, mut appended, mut kept, mut edited) = (None, false, 0, false);
+        for row in &next.rows {
+            let Some(&i) = index.get(&row.id) else {
+                appended = true;
+                continue;
+            };
+            let before = &self.rows[i];
+            let moved = last.is_some_and(|last| i <= last);
+            if appended || moved || before.suppressed != row.suppressed {
+                return RecordChange::Structure;
+            }
+            edited |= before.content != row.content;
+            last = Some(i);
+            kept += 1;
+        }
+        if edited || kept < self.rows.len() {
+            RecordChange::Content
+        } else {
+            RecordChange::None
+        }
+    }
+
+    /// Per step, a digest of everything up to and including it.
+    fn prefixes(&self) -> Vec<[u8; 32]> {
+        let mut running = [0u8; 32];
+        self.rows
+            .iter()
+            .map(|row| {
+                let mut hasher = Sha256::new();
+                hasher.update(running);
+                hasher.update([u8::from(row.suppressed)]);
+                hasher.update(row.content.as_str().as_bytes());
+                running = hasher.finalize().into();
+                running
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordChange {
+    /// At most records appended after every existing one.
+    None,
+    /// Existing records edited or deleted in place.
+    Content,
+    /// An insertion, reorder or suppression toggle among existing records.
+    Structure,
+}
+
+/// The published head the live anchors are judged against.
+#[derive(Debug, Clone)]
+struct HeadLineage {
+    steps: Vec<LineageStep>,
+    /// `None` when the head's history could not be established.
+    bodies: Option<BTreeMap<BodyId, BodyEvidence>>,
+    to_end: bool,
+}
+
+/// The bodies an applied but unpublished edit already changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Behind {
+    Bodies(BTreeSet<BodyId>),
+    All,
+}
+
+impl Behind {
+    fn covers(&self, body: BodyId) -> bool {
+        match self {
+            Self::Bodies(bodies) => bodies.contains(&body),
+            Self::All => true,
+        }
+    }
+}
+
+/// Session state only: the per-entry flags are what persists.
 #[derive(Debug, Clone)]
 pub(super) struct AnchorLineage {
-    /// Content fingerprint per effective timeline record, as last observed.
-    records: Vec<HistoryPrefixHash>,
-    /// An existing record changed after the current head was published, so an
-    /// anchor captured on that head already predates the edit.
-    head_behind: bool,
+    observed: TimelineRows,
+    /// The timeline the head was published from (the opened one before that).
+    settled: TimelineRows,
+    head: Option<HeadLineage>,
+    /// Last published evidence per body, kept while a rollback hides the body.
+    seen: BTreeMap<BodyId, BodyEvidence>,
+    /// Lifecycle events per step with the prefix they were observed under: a
+    /// checkpoint restore brings bodies back without their history.
+    replayed: BTreeMap<usize, ([u8; 32], Vec<BodyLifecycleEvent>)>,
+    behind: Behind,
 }
 
 impl AnchorLineage {
     pub(super) fn of(timeline: &Timeline) -> Self {
+        let rows = TimelineRows::of(timeline);
         Self {
-            records: record_fingerprints(timeline.records()),
-            head_behind: false,
+            observed: rows.clone(),
+            settled: rows,
+            head: None,
+            seen: BTreeMap::new(),
+            replayed: BTreeMap::new(),
+            behind: Behind::Bodies(BTreeSet::new()),
         }
     }
 
-    /// Re-observes `timeline`; true iff a record present in both changed.
+    /// Re-observes an edited timeline and updates which bodies the head is behind
+    /// on. True iff an existing record changed.
     fn observe(&mut self, timeline: &Timeline) -> bool {
-        let next = record_fingerprints(timeline.records());
-        let common = self.records.len().min(next.len());
-        let changed = self.records[..common] != next[..common];
-        self.records = next;
-        changed
+        let next = TimelineRows::of(timeline);
+        let change = self.observed.change_to(&next);
+        self.observed = next;
+        match change {
+            RecordChange::None => return false,
+            RecordChange::Structure => self.behind = Behind::All,
+            RecordChange::Content if self.behind == Behind::All => {}
+            RecordChange::Content => self.behind = self.changed_since_head(timeline),
+        }
+        true
     }
+
+    /// The head's bodies whose own history reads differently under the current
+    /// records. What an edited record will touch ANEW only the publish can tell.
+    fn changed_since_head(&self, timeline: &Timeline) -> Behind {
+        let Some(head) = &self.head else {
+            return Behind::All;
+        };
+        let Some(before) = &head.bodies else {
+            return Behind::All;
+        };
+        let now = body_evidence(timeline.records(), &head.steps);
+        Behind::Bodies(
+            before
+                .iter()
+                .filter(|(body, evidence)| now.get(body) != Some(*evidence))
+                .map(|(body, _)| *body)
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn forget_history(&mut self) {
+        self.replayed.clear();
+    }
+
+    /// Whether a reopen would rebuild exactly the head the flags describe.
+    fn head_is_current(&self) -> bool {
+        self.observed == self.settled && self.head.as_ref().is_none_or(|head| head.to_end)
+    }
+
+    /// Adopts a published head and returns its bodies not proven unchanged.
+    fn settle(
+        &mut self,
+        timeline: &Timeline,
+        registry: &BodyRegistry,
+        snap: &ModelSnapshot,
+        scope: ReplayScope,
+    ) -> BTreeSet<BodyId> {
+        let reproduces_open = self.head.is_none()
+            && self.observed == self.settled
+            && scope.to_end
+            && completed(timeline, snap);
+        // Re-observed: the publish wrote derived fields back into its records.
+        self.observed = TimelineRows::of(timeline);
+        self.settled = self.observed.clone();
+        self.behind = Behind::Bodies(BTreeSet::new());
+        let steps = self.head_steps(timeline, registry, snap, scope.floor);
+        let bodies = steps
+            .as_ref()
+            .map(|steps| body_evidence(timeline.records(), steps));
+        let mut stale = BTreeSet::new();
+        for body in registry.bodies().iter().map(|meta| meta.id) {
+            let now = bodies.as_ref().and_then(|bodies| bodies.get(&body));
+            let unchanged = now.is_some() && self.seen.get(&body) == now;
+            if !unchanged && !reproduces_open {
+                stale.insert(body);
+            }
+            match now {
+                Some(evidence) => self.seen.insert(body, evidence.clone()),
+                None => self.seen.remove(&body),
+            };
+        }
+        self.head = Some(HeadLineage {
+            steps: steps.unwrap_or_default(),
+            bodies,
+            to_end: scope.to_end,
+        });
+        stale
+    }
+
+    /// The head's steps with their lifecycle events. `None` when a step below the
+    /// checkpoint base was never observed under the current prefix.
+    fn head_steps(
+        &mut self,
+        timeline: &Timeline,
+        registry: &BodyRegistry,
+        snap: &ModelSnapshot,
+        floor: usize,
+    ) -> Option<Vec<LineageStep>> {
+        let mut logged: BTreeMap<usize, Vec<BodyLifecycleEvent>> = BTreeMap::new();
+        for entry in registry.log() {
+            let events = logged.entry(entry.step_index).or_default();
+            events.push(entry.event.clone());
+        }
+        let valid: BTreeSet<usize> = snap
+            .step_states
+            .iter()
+            .filter(|(_, state)| *state == StepState::Valid)
+            .map(|(step, _)| *step)
+            .collect();
+        // A checkpoint that cannot be restored becomes a silent replay from step 0.
+        // The plan then reports the steps below `floor` too, and what THIS run did
+        // to them decides, never the remembered history.
+        let reported: BTreeSet<usize> = snap.step_states.iter().map(|(step, _)| *step).collect();
+        let prefixes = self.observed.prefixes();
+        let mut steps = Vec::new();
+        for (i, record) in timeline.records()[..timeline.cursor()].iter().enumerate() {
+            if record.suppressed {
+                continue;
+            }
+            let events = match logged.remove(&i) {
+                Some(events) => Some(events),
+                None if i < floor && !reported.contains(&i) => match self.replayed.get(&i) {
+                    Some((prefix, events)) if *prefix == prefixes[i] => Some(events.clone()),
+                    _ => return None,
+                },
+                None => valid.contains(&i).then(Vec::new),
+            };
+            if let Some(events) = &events {
+                self.replayed.insert(i, (prefixes[i], events.clone()));
+            }
+            steps.push(LineageStep {
+                record: record.record_id,
+                events,
+            });
+        }
+        Some(steps)
+    }
+}
+
+/// Whether `snap` executed every applied, unsuppressed step.
+fn completed(timeline: &Timeline, snap: &ModelSnapshot) -> bool {
+    let last = timeline.records()[..timeline.cursor()]
+        .iter()
+        .rposition(|record| !record.suppressed);
+    snap.stopped_reason == StoppedReason::Completed && snap.step_index == last
 }
 
 /// How a rebind decides each ref's §7.5 edit context.
@@ -70,57 +345,73 @@ pub(crate) enum RebindContext {
 /// engine refused (no `resolveRefs.editContext`: they stay unresolved).
 pub(super) struct RebindAnswers {
     pub(super) resolutions: Vec<RefResolution>,
-    pub(super) refused: usize,
+    pub(super) refused: Vec<ElementId>,
 }
 
 impl DocumentRuntime {
-    /// `after_mutation` hook: an existing record changed ⇒ every anchored entry,
-    /// staged ones included, is stale, and so is anything captured before the
-    /// next publish. A component working runtime marks nothing (context-free).
+    /// `after_mutation` hook: an existing record changed ⇒ the entries on every body
+    /// it already reaches, staged ones included, are stale, and so is anything
+    /// captured on them before the next publish. A component working runtime marks
+    /// nothing (context-free).
     pub(super) fn note_anchor_lineage(&mut self) {
         if self.rebind_context == RebindContext::ContextFree
             || !self.anchor_lineage.observe(&self.regen.timeline)
         {
             return;
         }
-        self.mark_upstream_edit();
+        let behind = self.anchor_lineage.behind.clone();
+        self.mark_stale_on("edit", |body| behind.covers(body));
     }
 
-    /// Marks every anchored entry stale, staged ones included, and anything
-    /// captured before the next publish. Also called wherever the SCHEMA §7.2
-    /// `editedFrom` claim is recorded, so ResolveRefs never treats as clean an
-    /// edit ExecutePlan vetoes.
-    pub(super) fn mark_upstream_edit(&mut self) {
+    /// Fenced-publish hook: marks the entries on every body the new head does not
+    /// prove unchanged. Runs under the lock before the rebind this publish re-arms.
+    pub(super) fn settle_anchor_lineage(&mut self, snap: &ModelSnapshot, scope: ReplayScope) {
         if self.rebind_context == RebindContext::ContextFree {
             return;
         }
-        self.anchor_lineage.head_behind = true;
-        let marked = self.regen.elements.mark_anchors_stale()
+        let stale =
+            self.anchor_lineage
+                .settle(&self.regen.timeline, &self.regen.bodies, snap, scope);
+        self.mark_stale_on("publish", |body| stale.contains(&body));
+    }
+
+    fn mark_stale_on(&mut self, cause: &'static str, changed: impl Fn(BodyId) -> bool) {
+        let marked = self.regen.elements.mark_anchors_stale_where(&changed)
             + self
                 .staged
                 .values_mut()
+                .filter(|entry| changed(entry.body))
                 .map(ElementEntry::mark_anchor_stale)
                 .filter(|marked| *marked)
                 .count();
-        tracing::debug!(
-            target: "onecad_lib::document_runtime",
-            marked,
-            "rebind: an upstream edit landed; anchors captured before it are stale"
-        );
-    }
-
-    /// Fenced-publish hook: the new head reflects the current timeline. The
-    /// re-observation absorbs the publish's own derived writebacks.
-    pub(super) fn settle_anchor_lineage(&mut self) {
-        self.anchor_lineage = AnchorLineage::of(&self.regen.timeline);
+        if marked > 0 {
+            tracing::debug!(
+                target: "onecad_lib::document_runtime",
+                marked,
+                cause,
+                "rebind: bodies changed; anchors captured on them before are stale"
+            );
+        }
     }
 
     /// Fresh evidence captured on the current head is stale already when an
-    /// upstream edit has been applied but not yet published.
+    /// upstream edit of its body has been applied but not yet published.
     pub(super) fn stamp_anchor_freshness(&self, entry: &mut ElementEntry) {
-        if self.anchor_lineage.head_behind {
+        if self.anchor_lineage.behind.covers(entry.body) {
             entry.mark_anchor_stale();
         }
+    }
+
+    /// The element index a save writes. While the timeline is ahead of the head,
+    /// only the next publish can tell which bodies change, and the evidence to
+    /// judge it by dies with the session; the file therefore keeps no fresh claim.
+    pub(super) fn elements_for_persistence(&self) -> ElementIndex {
+        let mut elements = self.regen.elements.clone();
+        if self.rebind_context == RebindContext::PerEntry && !self.anchor_lineage.head_is_current()
+        {
+            elements.mark_anchors_stale_where(|_| true);
+        }
+        elements
     }
 
     /// Resolves every pending entry: fresh anchors context-free, stale anchors in
@@ -147,7 +438,7 @@ impl DocumentRuntime {
             .collect();
         let mut answers = RebindAnswers {
             resolutions: Vec::new(),
-            refused: 0,
+            refused: Vec::new(),
         };
         let mut revision = None;
         if !fresh.is_empty() {
@@ -173,7 +464,10 @@ impl DocumentRuntime {
                     stale = post_edit.len(),
                     "rebind: worker lacks resolveRefs.editContext; stale anchors stay unbound"
                 );
-                answers.refused = post_edit.len();
+                answers.refused = post_edit
+                    .iter()
+                    .map(|r| ElementId::new(r.ref_id.clone()))
+                    .collect();
             } else {
                 answers.resolutions.extend(Self::accept_rebind_reply(
                     reply,
@@ -187,19 +481,60 @@ impl DocumentRuntime {
         Ok(answers)
     }
 
-    /// Repair-dialog dry run (§7.5): a ref whose persisted entry's anchor is
-    /// stale resolves under `editContext`, the rest context-free; answers come
-    /// back in request order. A refused context is an error here, never a
-    /// context-free fallback.
+    /// Repair-dialog dry run (§7.5): a ref resolves context-free only when its
+    /// own anchor is proven fresh, else under `editContext`; answers come back in
+    /// request order. A refused context is an error here, never a context-free
+    /// fallback.
+    ///
+    /// An anchor-only ref (no `intent.descriptor`) not proven fresh is therefore
+    /// refused as `ambiguous` whenever its body has two candidates of its kind:
+    /// nothing but the anchor separates them, and §10 forbids it to decide.
     pub(super) async fn dry_run_refs(
         &self,
         snapshot: SnapshotId,
         refs: Vec<ResolveRef>,
     ) -> Result<Vec<RefResolution>, EngineError> {
-        let stale: Vec<bool> = refs.iter().map(|r| self.ref_anchor_is_stale(r)).collect();
+        let proven = refs.iter().map(|r| self.ref_anchor_is_fresh(r)).collect();
+        self.dry_run_in_lanes(snapshot, refs, proven).await
+    }
+
+    /// Re-binds the seed edge of a standing `legacyReferenceFace` item (§9) on the
+    /// head the halted plan published.
+    ///
+    /// The op builds that item only after the plan itself bound this very ref on
+    /// this geometry, under the plan's own `editedFrom`. So when the index says
+    /// nothing about the edge (a document older than the index) and no edit is
+    /// waiting to be published, the dry run repeats that answer. It is no better
+    /// than it: an edge the veto refused halts as `ambiguous` instead and stays
+    /// refused on later replays (`refused_inputs`), but a claim-free replay after an
+    /// edit that never refused this edge resolves it without a veto. Asking for the
+    /// context here would leave the item without candidates: such refs are
+    /// anchor-only. An index entry that exists still decides.
+    pub(super) async fn dry_run_seed_edge(
+        &self,
+        snapshot: SnapshotId,
+        body: BodyId,
+        seed: ResolveRef,
+    ) -> Result<Vec<RefResolution>, EngineError> {
+        let indexed = seed.element.primary.as_ref().is_some_and(|primary| {
+            self.regen.elements.contains(&primary.element)
+                || self.staged.contains_key(&primary.element)
+        });
+        let bound_by_the_plan = !indexed && !self.anchor_lineage.behind.covers(body);
+        let proven = bound_by_the_plan || self.ref_anchor_is_fresh(&seed);
+        self.dry_run_in_lanes(snapshot, vec![seed], vec![proven])
+            .await
+    }
+
+    async fn dry_run_in_lanes(
+        &self,
+        snapshot: SnapshotId,
+        refs: Vec<ResolveRef>,
+        proven: Vec<bool>,
+    ) -> Result<Vec<RefResolution>, EngineError> {
         let count = refs.len();
-        let (post_edit, fresh): (Vec<_>, Vec<_>) =
-            refs.into_iter().enumerate().partition(|(i, _)| stale[*i]);
+        let (fresh, post_edit): (Vec<_>, Vec<_>) =
+            refs.into_iter().enumerate().partition(|(i, _)| proven[*i]);
         let mut out: Vec<Option<RefResolution>> = vec![None; count];
         for (post_edit, group) in [(false, fresh), (true, post_edit)] {
             if group.is_empty() {
@@ -231,13 +566,25 @@ impl DocumentRuntime {
         Ok(out.into_iter().flatten().collect())
     }
 
-    fn ref_anchor_is_stale(&self, r: &ResolveRef) -> bool {
-        self.rebind_context == RebindContext::PerEntry
-            && r.element
-                .primary
-                .as_ref()
-                .and_then(|primary| self.regen.elements.get(&primary.element))
-                .is_some_and(|entry| entry.anchor_stale)
+    /// Whether the anchor `r` carries is current. The request holds the op
+    /// input's OWN stored anchor, so an index entry vouches for it only when it
+    /// is persisted, on the same body, fresh, and holds that very anchor.
+    fn ref_anchor_is_fresh(&self, r: &ResolveRef) -> bool {
+        if self.rebind_context == RebindContext::ContextFree {
+            return true;
+        }
+        let Some((primary, anchor)) = r.element.primary.as_ref().zip(r.element.anchor.as_ref())
+        else {
+            return false;
+        };
+        self.regen
+            .elements
+            .get(&primary.element)
+            .is_some_and(|entry| {
+                entry.body == primary.body
+                    && !entry.anchor_stale
+                    && entry.anchor.as_ref() == Some(anchor)
+            })
     }
 
     /// Validates one reply before any identity from it is installed. A malformed

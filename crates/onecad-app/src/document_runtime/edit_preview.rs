@@ -11,7 +11,7 @@
 //! and classifies the rest. Nothing here touches the session, the revision, the
 //! dirty flag, undo, checkpoints or the mesh cache.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use onecad_core::document::record::{Operation, OperationRecord};
 use onecad_core::document::repair::RepairItem;
@@ -24,7 +24,7 @@ use onecad_core::regen::{
     RegenPlanner, RegenRequest, StepSignatures,
 };
 
-use super::{lower_feature_patterns, DocumentRuntime};
+use super::{lower_feature_patterns, refused_inputs, DocumentRuntime};
 use crate::dto::PreviewBodyDto;
 use crate::error::ApiError;
 use crate::worker::{PlanPreview, PreviewPlanRequest};
@@ -196,6 +196,10 @@ pub struct EditPreviewJob {
     records: Vec<OperationRecord>,
     graph: DependencyGraph,
     mirror: Timeline,
+    /// The commit's own claim, without the refusals its halted pass adds.
+    edit_claim: Option<usize>,
+    /// The refusals the commit's isolation pass would add for the steps it runs.
+    refused: refused_inputs::RefusedInputs,
     isolation_job: JobId,
     head_bodies: Vec<BodyId>,
 }
@@ -336,6 +340,9 @@ impl DocumentRuntime {
         }
         let records = doc.timeline.records().to_vec();
         let graph = candidate.graph().clone();
+        let edit_claim = self.edit_claim(request);
+        let refused = self.refusals_in_force();
+        let halted_claim = refused.claim(&mirror, plan.target_step, &BTreeSet::new());
         let job = self.next_job_id();
         let isolation_job = self.next_job_id();
         let (revision, epoch) = self.fencing.get();
@@ -349,7 +356,7 @@ impl DocumentRuntime {
             )
             // The same claim the commit will make, including edits no publish
             // has covered yet: the preview must veto exactly what the commit vetoes.
-            .with_edited_from(self.edit_claim(request));
+            .with_edited_from(refused_inputs::lower_claim(edit_claim, halted_claim));
         let (seq, cancel) = self.edit_preview.install();
         Ok(EditPreviewPrep::Run(Box::new(EditPreviewJob {
             seq,
@@ -365,6 +372,8 @@ impl DocumentRuntime {
             records,
             graph,
             mirror,
+            edit_claim,
+            refused,
             isolation_job,
             head_bodies: self.head_body_ids(),
         })))
