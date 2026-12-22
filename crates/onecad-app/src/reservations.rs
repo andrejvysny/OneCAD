@@ -125,6 +125,15 @@ impl Reservations {
             .find_map(|key| owners.get(key).map(|(host, _)| *host))
     }
 
+    /// The host owning `document`, if any. The lease outlives the runtime until its
+    /// close has settled the document's recovery state.
+    #[must_use]
+    pub fn document_owner(&self, document: DocumentId) -> Option<HostId> {
+        self.owners()
+            .get(&Key::Document(document))
+            .map(|(host, _)| *host)
+    }
+
     /// Number of hosts currently holding a document.
     #[must_use]
     pub fn open_documents(&self) -> usize {

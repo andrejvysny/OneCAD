@@ -374,3 +374,67 @@ async fn a_saved_document_reports_no_changes_and_a_fresh_one_reports_its_state()
     assert_eq!(changes.labels, Some(Vec::new()));
     api::shutdown_host(&a, a_ctx, None).await.unwrap();
 }
+
+/// Autosaves one edit in `state`'s document and returns its id and marker.
+async fn autosaved(
+    state: &AppState,
+    ctx: &HostContext,
+    root: &Path,
+) -> (
+    onecad_core::ids::DocumentId,
+    onecad_core::io::recovery::SessionMarker,
+) {
+    api::new_document(state, ctx.clone()).await.unwrap();
+    api::upsert_variable(state, ctx.clone(), "Depth".into(), 8.0)
+        .await
+        .unwrap();
+    onecad_app::autosave::autosave_current(&state.runtime, root, &state.persistence)
+        .await
+        .unwrap();
+    let id = state.runtime.lock().await.as_ref().unwrap().document_uuid();
+    let bytes = std::fs::read(onecad_core::io::recovery::marker_path(root, id)).unwrap();
+    (id, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// ONECAD-274: inside an exclusively owned profile this process's own pid proves
+/// nothing by itself; only a document open in one of its hosts holds a checkpoint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_exclusive_profile_offers_only_checkpoints_no_open_document_owns() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let services = Arc::new(ProcessServices::new());
+    let lock = Arc::new(());
+    let (a, a_ctx) = pending_host(&services, root);
+    let (b, b_ctx) = pending_host(&services, root);
+    let root = &root.join("data");
+    services.declare_exclusive_profile(root, &lock);
+    let (open, marker) = autosaved(&a, &a_ctx, root).await;
+    assert_eq!(marker.pid, std::process::id());
+
+    // The same pid from an earlier process life: its session is open nowhere.
+    let lost = onecad_core::ids::DocumentId::new();
+    let stale = onecad_core::io::recovery::SessionMarker {
+        document_id: lost,
+        runtime_session: Some(uuid::Uuid::new_v4().to_string()),
+        ..marker
+    };
+    onecad_core::io::recovery::write_marker(root, &stale).unwrap();
+    let copy = onecad_core::io::recovery::autosave_path(root, lost);
+    std::fs::copy(onecad_core::io::recovery::autosave_path(root, open), &copy).unwrap();
+
+    for (state, ctx) in [(&a, &a_ctx), (&b, &b_ctx)] {
+        let offers = api::check_recovery(state, ctx.clone()).await.unwrap();
+        let ids: Vec<_> = offers.into_iter().map(|offer| offer.document_id).collect();
+        assert_eq!(ids, [lost.to_string()], "from any host of this process");
+    }
+
+    // The declaration ends with the lock and never covers another profile.
+    assert!(services.owns_profile(root));
+    assert!(!services.owns_profile(&root.join("other")));
+    drop(lock);
+    assert!(!services.owns_profile(root));
+    let offers = api::check_recovery(&b, b_ctx.clone()).await.unwrap();
+    assert!(offers.is_empty(), "back to the conservative pid rule");
+    api::shutdown_host(&a, a_ctx, None).await.unwrap();
+    api::shutdown_host(&b, b_ctx, None).await.unwrap();
+}

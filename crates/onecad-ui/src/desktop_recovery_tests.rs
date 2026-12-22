@@ -144,3 +144,33 @@ async fn desktop_recovery_refuses_external_file_replaced_with_another_identity()
     assert_eq!(std::fs::read(&offers[0].autosave_path).unwrap(), checkpoint);
     assert!(marker_path(&paths.data, id).exists());
 }
+
+/// ONECAD-274: the desktop holds the profile lock, so a live process that merely
+/// reuses the crashed owner's pid must not hide the offer. A sandbox has no lock.
+#[cfg(unix)]
+#[tokio::test]
+async fn desktop_lock_exposes_an_offer_hidden_by_a_reused_pid() {
+    let area = tempfile::tempdir().unwrap();
+    let (mut paths, host, _, id) = crashed_desktop(area.path()).await;
+    let mut stranger = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let mut marker = read_marker(&paths.data, id).unwrap();
+    marker.pid = stranger.id();
+    write_marker(&paths.data, &marker).unwrap();
+
+    let desktop = new_state();
+    paths.declare_ownership(desktop.services());
+    let owned = api::check_recovery(&desktop, host.clone()).await;
+    let sandbox = new_state();
+    let lock = paths._lock.take();
+    paths.declare_ownership(sandbox.services());
+    let unowned = api::check_recovery(&sandbox, host).await;
+    stranger.kill().unwrap();
+    stranger.wait().unwrap();
+    drop(lock);
+
+    assert_eq!(owned.unwrap().len(), 1);
+    assert!(unowned.unwrap().is_empty());
+}

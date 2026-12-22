@@ -37,8 +37,8 @@
 //! * dirty close preserves the container and releases marker ownership with
 //!   `pid = 0`; only an explicit discard authorizes cleanup of dirty work;
 //! * the next launch scans the autosave directory for CONTAINERS no live session
-//!   owns — a released marker, a dead `pid` (per [`pid_alive`]), or no
-//!   marker at all — and offers them
+//!   owns — a released marker, an owner that is gone (per
+//!   [`checkpoint_is_owned`]), or no marker at all — and offers them
 //!   ([`check_recovery`](crate::api::check_recovery)). Discovery is keyed to the
 //!   container, not the marker, so losing a marker costs a label rather than the
 //!   whole document.
@@ -170,6 +170,32 @@ pub fn pid_alive(pid: u32) -> bool {
         let _ = pid;
         true
     }
+}
+
+/// Whether `marker` proves that a running session still owns `document`'s checkpoint.
+///
+/// A pid outlives its process: once reused, [`pid_alive`] is true for a stranger and
+/// the user's work would never be offered. A host that declared exclusive ownership
+/// of the profile ([`ProcessServices::declare_exclusive_profile`]) knows no other
+/// process can own a checkpoint there, so only a document open in THIS process does.
+///
+/// Openness is the document lease, not the marker's session id. The lease covers the
+/// session from publication until its close has settled the checkpoint, and it still
+/// holds if the document was reopened as a new session: offering its container then
+/// would let a Discard delete the live session's own checkpoint.
+///
+/// [`ProcessServices::declare_exclusive_profile`]: crate::process::ProcessServices::declare_exclusive_profile
+#[must_use]
+pub fn checkpoint_is_owned(
+    services: &crate::process::ProcessServices,
+    app_data: &Path,
+    document: DocumentId,
+    marker: &SessionMarker,
+) -> bool {
+    if !services.owns_profile(app_data) {
+        return pid_alive(marker.pid);
+    }
+    marker.pid == std::process::id() && services.reservations().document_owner(document).is_some()
 }
 
 /// The outcome of one [`attempt`] — richer than [`autosave_current`]'s collapsed

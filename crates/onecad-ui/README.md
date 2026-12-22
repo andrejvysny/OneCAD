@@ -94,7 +94,10 @@ never overwritten from its original fixture. Settings, recents, autosave,
 recovery, library, temporary imports and logs stay in this profile. Shared data
 continuity is available through the separate default desktop profile.
 
-Startup discovers crash recovery before opening the prepared saved document. Each
+Startup discovers crash recovery before opening the prepared saved document. While
+the host holds the exclusive profile lock, only a document open in this process
+keeps its checkpoint from being offered; without the lock, as in a sandbox, any live
+process with the marker's pid still does. Each
 offer requires Restore, Open saved (which explicitly discards that recovery copy),
 or Discard recovery. Restoring or opening one document enters the editor; other
 offers stay protected for the next startup, rather than replacing unsaved recovered

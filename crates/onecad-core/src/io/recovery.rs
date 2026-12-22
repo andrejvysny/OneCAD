@@ -36,6 +36,10 @@
 //! dependency**. On Unix the app typically implements it as `kill(pid, 0) != ESRCH`;
 //! on Windows via `OpenProcess`. A conservative predicate (treat unknown as alive)
 //! simply defers recovery to a later launch — never a false "safe to discard".
+//!
+//! A pid can be reused, so a live pid proves only that SOME process has it. A host
+//! that owns the profile exclusively decides from the marker itself instead, through
+//! [`scan_unowned`].
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -198,6 +202,19 @@ pub fn scan_recoverable(
     pid_alive: impl Fn(u32) -> bool,
     _now: SystemTime,
 ) -> IoResult<Vec<RecoveryOffer>> {
+    scan_unowned(app_data, |_, marker| pid_alive(marker.pid))
+}
+
+/// [`scan_recoverable`] with ownership decided by the whole marker, for a host that
+/// can prove more than a pid does. `owned` receives the container's document and its
+/// marker; it is never asked about a released (`pid == 0`) or missing marker.
+///
+/// # Errors
+/// [`IoError::Io`] if the directory exists but cannot be read.
+pub fn scan_unowned(
+    app_data: &Path,
+    owned: impl Fn(DocumentId, &SessionMarker) -> bool,
+) -> IoResult<Vec<RecoveryOffer>> {
     let dir = autosave_dir(app_data);
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
@@ -225,7 +242,7 @@ pub fn scan_recoverable(
         let marker = read_marker(app_data, document_id);
         if marker
             .as_ref()
-            .is_some_and(|m| m.pid != 0 && pid_alive(m.pid))
+            .is_some_and(|m| m.pid != 0 && owned(document_id, m))
         {
             continue; // a live session owns this container.
         }

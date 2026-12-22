@@ -92,7 +92,7 @@ use onecad_core::ids::{
     VariableId,
 };
 use onecad_core::io::container::SaveMeta;
-use onecad_core::io::recovery::{scan_recoverable, RecoveryOffer, SessionMarker};
+use onecad_core::io::recovery::{scan_unowned, RecoveryOffer, SessionMarker};
 use onecad_core::regen::{
     is_bare_name, resolve_variable_table, RegenRequest, ResolveRef, ResolveRequest,
 };
@@ -1300,7 +1300,7 @@ fn reconcile_closed_recovery(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// Scans for crash-recovery offers at startup (`CadClient.checkRecovery`): autosave
-/// containers no live session owns (per [`autosave::pid_alive`]), newest first.
+/// containers no live session owns (per [`autosave::checkpoint_is_owned`]), newest first.
 /// Stashes them for later [`recover_document`] decisions and returns their display
 /// info; an empty list when there is nothing to recover.
 ///
@@ -1314,8 +1314,11 @@ pub async fn check_recovery(
     let Some(root) = autosave::autosave_root(&app) else {
         return Ok(Vec::new());
     };
-    let offers = scan_recoverable(&root, autosave::pid_alive, SystemTime::now())
-        .map_err(|e| ApiError::Io(e.to_string()))?;
+    let services = state.services();
+    let offers = scan_unowned(&root, |document, marker| {
+        autosave::checkpoint_is_owned(services, &root, document, marker)
+    })
+    .map_err(|e| ApiError::Io(e.to_string()))?;
     let dtos = offers.iter().map(recovery_info_dto).collect();
     state.set_pending_recovery(offers);
     Ok(dtos)

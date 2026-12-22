@@ -11,15 +11,19 @@
 //!   owns, independent of which host later restores one;
 //! * the **reservations** — which host owns which `.onecad` path and document
 //!   identity, and the open-document cap (see [`crate::reservations`]);
+//! * the **profile declaration** — a host that holds an OS lock on its app-data
+//!   directory says so here, which makes a foreign pid in a crash marker stale;
 //! * the **maintenance claim** — the import sweep and library seed run once, not once
 //!   per host over the same roots.
 //!
 //! A host built with [`AppState::default`](crate::state::AppState) gets a private
 //! instance, so isolated hosts (tests, headless tools) keep their previous behaviour.
 
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError, Weak};
 
 use onecad_core::ids::DocumentId;
 use onecad_core::io::recovery::RecoveryOffer;
@@ -34,8 +38,13 @@ pub(crate) type WorkerSlot = Arc<StdMutex<Option<WorkerManager>>>;
 /// Identity of one document host within this process.
 pub type HostId = u64;
 
+/// Evidence of an OS-level profile lock, observed without extending its life.
+type ProfileLock = Weak<dyn Any + Send + Sync>;
+
 /// Services shared by every document host in one process.
 pub struct ProcessServices {
+    /// The app-data root this process owns alone, and the lock that proves it.
+    exclusive_profile: StdMutex<Option<(PathBuf, ProfileLock)>>,
     /// Where every worker of this process runs (explicit; never inferred).
     backend: WorkerBackend,
     warm: WorkerSlot,
@@ -63,6 +72,7 @@ impl ProcessServices {
     #[must_use]
     pub fn with_backend(backend: WorkerBackend) -> Self {
         Self {
+            exclusive_profile: StdMutex::new(None),
             backend,
             warm: Arc::new(StdMutex::new(None)),
             pending_recovery: StdMutex::new(BTreeMap::new()),
@@ -82,6 +92,29 @@ impl ProcessServices {
     #[must_use]
     pub fn reservations(&self) -> &Arc<Reservations> {
         &self.reservations
+    }
+
+    /// Declares that this process alone uses the app-data directory `root`, proved
+    /// by an exclusive OS lock the host holds as `lock`. Every process sharing the
+    /// profile must take that lock before touching `root`. The declaration ends
+    /// when the host drops the lock.
+    pub fn declare_exclusive_profile<L: Any + Send + Sync>(&self, root: &Path, lock: &Arc<L>) {
+        let lock: Arc<dyn Any + Send + Sync> = lock.clone();
+        *self
+            .exclusive_profile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some((root.to_path_buf(), Arc::downgrade(&lock)));
+    }
+
+    /// Whether the declared lock is still held and covers exactly `root`.
+    #[must_use]
+    pub fn owns_profile(&self, root: &Path) -> bool {
+        self.exclusive_profile
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|(owned, lock)| owned == root && lock.strong_count() > 0)
     }
 
     /// `true` exactly once per process: the caller runs the process maintenance.

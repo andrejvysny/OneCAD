@@ -220,3 +220,125 @@ fn save_and_repeated_restore_survive_process_exit() {
         assert_ne!(marker.pid, 0);
     }
 }
+
+// ── Exclusive profile ownership (ONECAD-274) ─────────────────────────────────
+
+const LIVE_OWNER: &str = "a_live_owner_keeps_its_checkpoint_and_a_reused_pid_does_not_hide_it";
+const LOCK: &str = ".profile.lock";
+
+/// A child this test started, killed and reaped even when an assertion fails.
+struct Reaped(std::process::Child);
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn lock_profile(root: &Path) -> Option<Arc<std::fs::File>> {
+    let file = std::fs::File::create(root.join(LOCK)).unwrap();
+    file.try_lock().ok().map(|()| Arc::new(file))
+}
+
+/// Autosaves an open document under the held lock, reports it, then stays alive.
+async fn own_profile(root: &Path) {
+    let lock = lock_profile(root).expect("the owner takes a free profile");
+    let (state, host) = setup(root);
+    state.services().declare_exclusive_profile(root, &lock);
+    api::new_document(&state, host.clone()).await.unwrap();
+    add(&state, 1, 42.0).await;
+    autosave::autosave_current(&state.runtime, root, &state.persistence)
+        .await
+        .unwrap();
+    let offers = api::check_recovery(&state, host).await.unwrap();
+    assert!(offers.is_empty(), "an open document is not offered");
+    let id = state.runtime.lock().await.as_ref().unwrap().document_uuid();
+    std::fs::write(root.join("ready.tmp"), id.to_string()).unwrap();
+    std::fs::rename(root.join("ready.tmp"), root.join("ready")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(120));
+}
+
+fn spawn_test(name: &str, phase: &str, root: &Path) -> Reaped {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("ONECAD_RECOVERY_PHASE", phase)
+        .env("ONECAD_RECOVERY_ROOT", root)
+        .spawn();
+    Reaped(child.unwrap())
+}
+
+fn wait_for_owner(root: &Path, owner: &mut Reaped) -> onecad_core::ids::DocumentId {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !root.join("ready").exists() {
+        assert!(owner.0.try_wait().unwrap().is_none(), "the owner failed");
+        assert!(std::time::Instant::now() < deadline, "the owner stalled");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let id = std::fs::read_to_string(root.join("ready")).unwrap();
+    onecad_core::ids::DocumentId(id.parse().unwrap())
+}
+
+fn stored_pair(root: &Path, id: onecad_core::ids::DocumentId) -> (Vec<u8>, Vec<u8>) {
+    let container = onecad_core::io::recovery::autosave_path(root, id);
+    let marker = marker_path(root, id);
+    (
+        std::fs::read(container).unwrap(),
+        std::fs::read(marker).unwrap(),
+    )
+}
+
+async fn offers(root: &Path, lock: Option<&Arc<std::fs::File>>) -> Vec<String> {
+    let (state, host) = setup(root);
+    if let Some(lock) = lock {
+        state.services().declare_exclusive_profile(root, lock);
+    }
+    let offers = api::check_recovery(&state, host).await.unwrap();
+    offers.into_iter().map(|offer| offer.document_id).collect()
+}
+
+#[test]
+fn a_live_owner_keeps_its_checkpoint_and_a_reused_pid_does_not_hide_it() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    if std::env::var_os("ONECAD_RECOVERY_PHASE").is_some() {
+        let root = std::env::var_os("ONECAD_RECOVERY_ROOT").unwrap();
+        runtime.block_on(own_profile(Path::new(&root)));
+        return;
+    }
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let mut owner = spawn_test(LIVE_OWNER, "own", root);
+    let id = wait_for_owner(root, &mut owner);
+    let before = stored_pair(root, id);
+
+    // A second process cannot take the lock, so it cannot declare ownership.
+    assert!(lock_profile(root).is_none());
+    assert!(runtime.block_on(offers(root, None)).is_empty());
+    assert_eq!(
+        stored_pair(root, id),
+        before,
+        "a live owner's work is intact"
+    );
+
+    drop(owner);
+    // The dead owner's pid is reused by a process that has nothing to do with it.
+    let stranger = Reaped(Command::new("sleep").arg("120").spawn().unwrap());
+    let mut marker: SessionMarker = serde_json::from_slice(&before.1).unwrap();
+    marker.pid = stranger.0.id();
+    onecad_core::io::recovery::write_marker(root, &marker).unwrap();
+
+    assert!(
+        runtime.block_on(offers(root, None)).is_empty(),
+        "without exclusivity a live pid stays a conservative skip"
+    );
+    let lock = lock_profile(root).expect("the owner's exit released the profile");
+    assert_eq!(
+        runtime.block_on(offers(root, Some(&lock))),
+        [id.to_string()],
+        "the profile's sole owner knows the pid was reused"
+    );
+    assert_eq!(
+        stored_pair(root, id).0,
+        before.0,
+        "scanning changes nothing"
+    );
+}

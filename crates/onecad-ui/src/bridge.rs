@@ -768,6 +768,8 @@ async fn actor(
         }),
         dialogs,
     };
+    // Before any recovery scan: it decides what a foreign pid in a marker means.
+    paths.declare_ownership(&services);
     let state = Arc::new(AppState::with_services(services));
     let archive_budget = onecad_app::resource_admission::ArchiveBudget::new(Arc::new(
         crate::budget::ArchiveBudgetAdapter(shared.host_budget.clone()),

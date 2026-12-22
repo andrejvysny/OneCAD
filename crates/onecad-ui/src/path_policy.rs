@@ -78,6 +78,14 @@ impl QaPaths {
         })
     }
 
+    /// Tells the shared services that this process holds the profile's exclusive
+    /// lock. A sandboxed profile has none and stays undeclared.
+    pub(crate) fn declare_ownership(&self, services: &onecad_app::process::ProcessServices) {
+        if let Some(lock) = &self._lock {
+            services.declare_exclusive_profile(&self.data, lock);
+        }
+    }
+
     pub(crate) fn target(&self, target: &Path) -> Result<PathBuf, String> {
         target_path(self.policy, &self.documents, target)
     }
