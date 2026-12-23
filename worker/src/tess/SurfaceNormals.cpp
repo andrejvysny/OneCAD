@@ -220,7 +220,11 @@ private:
     void blend_missing(std::vector<std::optional<gp_Vec>>& found) const {
         std::vector<gp_Vec> blend(points_.size(), gp_Vec(0, 0, 0));
         for (const Corners& t : triangles_) {
-            const auto flat = unit(facet(t), 0.0);
+            // Two corners can be one point (the mesher closes an apex that way). The cross
+            // product is then round-off, and exactly zero only without FMA contraction.
+            const double longest = std::max(points_[t[0]].SquareDistance(points_[t[1]]),
+                                            points_[t[0]].SquareDistance(points_[t[2]]));
+            const auto flat = unit(facet(t), kCollapsed * longest);
             if (!flat) continue;
             for (int k = 0; k < 3; ++k) {
                 if (found[t[k]]) continue;

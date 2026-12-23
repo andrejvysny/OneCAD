@@ -335,6 +335,33 @@ void test_crease_inside_a_face_is_blended() {
     }
 }
 
+// The mesher closes a cone with triangles that have two corners AT the apex. Whether their
+// cross product is exactly zero depends on the build (FMA contraction), so the round-off is
+// written down here: such a triangle has no say in the normal of its corners.
+void test_apex_ignores_round_off_triangles() {
+    const TopoDS_Face face = first_face(BRepPrimAPI_MakeCone(6, 0, 9).Shape());
+    const double slant = std::hypot(6.0, 9.0);
+    const std::vector<double> us{0.0, 0.5, 1.0, 1.5, 2.0};
+    for (const double noise : {0.0, 1e-16, -1e-16, 1e-15, -1e-15}) {
+        Grid g = grid(face, us, {0.0, slant / 2, slant}, 0, true);
+        const std::size_t row = 2 * us.size();
+        for (std::size_t i = 0; i < us.size(); ++i) {
+            const double away = noise * static_cast<double>(i);
+            g.points[row + i] = gp_Pnt(-std::sin(us[i]) * away, std::cos(us[i]) * away, 9.0);
+        }
+        const auto normals = onecad::tess::vertex_normals(face, g.mesh, g.points);
+        // Apex node i closes one triangle with area, over us[i - 1]..us[i]; node 0 closes none.
+        for (std::size_t i = 1; i < us.size(); ++i) {
+            const double u = (us[i - 1] + us[i]) / 2;
+            const gp_Vec generator(std::cos(u) * 9.0, std::sin(u) * 9.0, 6.0);
+            const double off = angle(normals[row + i], generator);
+            check(off <= kAngularTolerance, "apex round-off " + std::to_string(noise * 1e15) +
+                                                "e-15: node " + std::to_string(i) + " is " +
+                                                std::to_string(off) + " rad off its generator");
+        }
+    }
+}
+
 // The same kind of crease through the real mesher, which leaves slivers next to it. Only a
 // node ON the crease lacks a normal of its own; every other one has its segment's.
 void test_meshed_creases(bool along_v) {
@@ -457,6 +484,7 @@ int main() {
         for (const char* lod : {"coarse", "medium", "fine"}) check_fixture(f, lod);
     }
     test_apex();
+    test_apex_ignores_round_off_triangles();
     test_crease_inside_a_face_is_blended();
     for (const bool along_v : {false, true}) test_meshed_creases(along_v);
     test_missing_evidence();
