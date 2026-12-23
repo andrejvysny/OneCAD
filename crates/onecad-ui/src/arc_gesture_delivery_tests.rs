@@ -91,7 +91,7 @@ fn frame_prepared_arc(host: &mut Host) {
 #[ignore = "requires production worker and Metal; prepared Arc fixture does not qualify native Arc creation or physical input"]
 async fn prepared_arc_center_drag_translates_circle_and_preserves_local_history() {
     let root = tempfile::tempdir().unwrap();
-    let (mut host, ids) = prepared_arc(root.path()).await;
+    let (mut host, ids) = Box::pin(prepared_arc(root.path())).await;
     let before = host.sketch().clone();
     let depth = undo_depth(&host);
     drag(
@@ -138,7 +138,7 @@ async fn prepared_arc_center_drag_translates_circle_and_preserves_local_history(
 #[ignore = "requires production worker and Metal; prepared Arc fixture does not qualify native Arc creation or physical input"]
 async fn prepared_arc_endpoint_drag_preserves_roles_and_cancel_keeps_authority() {
     let root = tempfile::tempdir().unwrap();
-    let (mut host, ids) = prepared_arc(root.path()).await;
+    let (mut host, ids) = Box::pin(prepared_arc(root.path())).await;
     let before = host.sketch().clone();
     let depth = undo_depth(&host);
     drag(
@@ -389,6 +389,6 @@ mod failure;
 #[ignore = "requires production worker and Metal; prepared Arc fixture does not qualify native Arc creation or physical input"]
 async fn prepared_arc_accepted_end_capture_failure_preserves_history_and_blocks_stale_authoring() {
     let root = tempfile::tempdir().unwrap();
-    let (host, ids) = prepared_arc(root.path()).await;
-    failure::accepted_capture_failure(host, ids).await;
+    let (host, ids) = Box::pin(prepared_arc(root.path())).await;
+    Box::pin(failure::accepted_capture_failure(host, ids)).await;
 }
