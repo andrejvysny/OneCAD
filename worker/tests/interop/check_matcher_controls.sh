@@ -22,7 +22,8 @@ control() {
     local name="$1" fixture="$2" from="$3" to="$4" wanted="$5"
     local source mutated log="${tmp}/log"
     source="$(cat "${FIXDIR}/${fixture}")"
-    mutated="${source/"${from}"/"${to}"}"
+    # No outer quotes: inside them bash 3.2 (macOS) keeps the inner ones as text.
+    mutated=${source/"${from}"/"${to}"}
     if [ "${mutated}" = "${source}" ]; then
         echo "control: ${name}: STALE, the mutation changed nothing"
         rc=1
