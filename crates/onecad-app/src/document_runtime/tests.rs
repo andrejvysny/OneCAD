@@ -565,6 +565,7 @@ impl GeometryEngine for FakeBackend {
             element_map_partition: Vec::new(),
             signatures: sigs(step),
             history_prefix_hash: HistoryPrefixHash::empty(),
+            context: None,
         })
     }
     async fn restore_checkpoint(&self, _r: RestoreRequest) -> Result<RestoreResult, EngineError> {
@@ -7074,3 +7075,6 @@ mod review_hardening;
 
 #[path = "tests/anchor_staleness.rs"]
 mod anchor_staleness_tests;
+
+#[path = "tests/automatic_checkpoint.rs"]
+mod automatic_checkpoint_tests;

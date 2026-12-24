@@ -271,8 +271,7 @@ pub struct MeshCache {
     /// assembles this carrier while holding its single-writer lock, from blobs it
     /// already holds behind an `Arc` in its mesh LRU. A `Vec<u8>` here would turn
     /// that assembly into a `memcpy` of the whole persisted mesh budget under the
-    /// lock. The writer's own copy into a [`Section`] still happens — but off the
-    /// lock, on the blocking thread, where it belongs.
+    /// lock. The writer borrows these bytes for its [`Section`] and never copies them.
     pub bytes: Arc<Vec<u8>>,
 }
 
@@ -336,7 +335,9 @@ pub struct SaveMeta {
 // Writer
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// One in-memory section to write: its path and uncompressed bytes.
+/// One in-memory section to write: its path and uncompressed bytes. Blobs are borrowed
+/// from the caller's carriers, which outlive the write; only the document and the ops
+/// projection, serialized here, are owned.
 struct Section<'a> {
     path: String,
     bytes: std::borrow::Cow<'a, [u8]>,
@@ -639,8 +640,8 @@ impl ContainerWriter {
 #[cfg(test)]
 fn build_sections<'a>(
     document: &Document,
-    caches: &ContainerCaches,
-    imports: &ImportBlobs,
+    caches: &'a ContainerCaches,
+    imports: &'a ImportBlobs,
     archives: &'a super::library::LibraryArchives,
 ) -> IoResult<Vec<Section<'a>>> {
     build_sections_bounded(document, caches, imports, archives, SaveLimits::default())
@@ -648,8 +649,8 @@ fn build_sections<'a>(
 
 fn build_sections_bounded<'a>(
     document: &Document,
-    caches: &ContainerCaches,
-    imports: &ImportBlobs,
+    caches: &'a ContainerCaches,
+    imports: &'a ImportBlobs,
     archives: &'a super::library::LibraryArchives,
     limits: SaveLimits,
 ) -> IoResult<Vec<Section<'a>>> {
@@ -673,7 +674,7 @@ fn build_sections_bounded<'a>(
         guard_authored_name(&path)?;
         sections.push(Section {
             path,
-            bytes: std::borrow::Cow::Owned(bytes.to_vec()),
+            bytes: std::borrow::Cow::Borrowed(bytes),
         });
     }
     for (sha, bytes) in archives {
@@ -686,7 +687,7 @@ fn build_sections_bounded<'a>(
     for (body, bytes) in &caches.geometry {
         sections.push(Section {
             path: format!("{GEOMETRY_DIR}{body}.brep"),
-            bytes: std::borrow::Cow::Owned(bytes.clone()),
+            bytes: std::borrow::Cow::Borrowed(bytes),
         });
     }
     for mesh in &caches.meshes {
@@ -694,25 +695,25 @@ fn build_sections_bounded<'a>(
         guard_authored_name(&path)?;
         sections.push(Section {
             path,
-            bytes: std::borrow::Cow::Owned(mesh.bytes.as_ref().clone()),
+            bytes: std::borrow::Cow::Borrowed(mesh.bytes.as_slice()),
         });
     }
     for cp in &caches.checkpoints {
         sections.push(Section {
             path: format!("{CHECKPOINTS_DIR}{}.json", cp.step),
-            bytes: std::borrow::Cow::Owned(cp.json.clone()),
+            bytes: std::borrow::Cow::Borrowed(&cp.json),
         });
         if let Some(bin) = &cp.bin {
             sections.push(Section {
                 path: format!("{CHECKPOINTS_DIR}{}.bin", cp.step),
-                bytes: std::borrow::Cow::Owned(bin.clone()),
+                bytes: std::borrow::Cow::Borrowed(bin),
             });
         }
     }
     if let Some(png) = &caches.preview_png {
         sections.push(Section {
             path: PREVIEW_PATH.to_string(),
-            bytes: std::borrow::Cow::Owned(png.clone()),
+            bytes: std::borrow::Cow::Borrowed(png),
         });
     }
     Ok(sections)
@@ -1403,6 +1404,8 @@ fn cross_validate_ops<R: Read + Seek>(
 
 #[cfg(test)]
 mod tests {
+    mod borrowed_sections;
+
     use super::*;
     use crate::document::modules::{ModuleId, ModuleState};
     use crate::document::record::{
@@ -1530,13 +1533,8 @@ mod tests {
         let sha = sha256_hex(&bytes);
         let archived = std::sync::Arc::new(super::super::library::ArchiveBytes::untracked(bytes));
         let archives = super::super::library::LibraryArchives::from([(sha, archived.clone())]);
-        let sections = build_sections(
-            &doc,
-            &ContainerCaches::none(),
-            &ImportBlobs::new(),
-            &archives,
-        )
-        .unwrap();
+        let (caches, imports) = (ContainerCaches::none(), ImportBlobs::new());
+        let sections = build_sections(&doc, &caches, &imports, &archives).unwrap();
         let section = sections
             .iter()
             .find(|section| section.path.starts_with("library/"))
@@ -1700,13 +1698,8 @@ mod tests {
         assert!(error.to_string().contains("typed ref body"));
         assert!(!path.exists());
         let archives = Default::default();
-        let sections = build_sections(
-            &document,
-            &ContainerCaches::none(),
-            &ImportBlobs::new(),
-            &archives,
-        )
-        .unwrap();
+        let (caches, imports) = (ContainerCaches::none(), ImportBlobs::new());
+        let sections = build_sections(&document, &caches, &imports, &archives).unwrap();
         let manifest = build_manifest(&document, &meta(), &sections);
         write_archive(
             std::fs::File::create(&path).unwrap(),

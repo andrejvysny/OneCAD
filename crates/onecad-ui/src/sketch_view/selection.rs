@@ -135,16 +135,14 @@ pub(super) fn pick_sketch(
                 points.consider(target, screen.distance(position));
             }
         }
+        if Curve::from_entity(sketch, entity)
+            .is_some_and(|curve| curve.beyond_reach(rect, view, plane, position, radius))
+        {
+            continue;
+        }
         if let Some(path) = entity_points(sketch, entity, rect, view, plane) {
-            let distance = path
-                .windows(2)
-                .filter_map(|pair| {
-                    Some(segment_distance(
-                        position,
-                        project(rect, view, plane, pair[0])?,
-                        project(rect, view, plane, pair[1])?,
-                    ))
-                })
+            let distance = screen_segments(rect, view, plane, &path)
+                .map(|[a, b]| segment_distance(position, a, b))
                 .fold(f32::INFINITY, f32::min);
             curves.consider(SketchTarget::Entity(entity.id()), distance);
         }
@@ -286,5 +284,7 @@ fn touches(rect: Rect, a: Pos2, b: Pos2) -> bool {
     enter <= exit
 }
 
+#[cfg(test)]
+mod reach_tests;
 #[cfg(test)]
 pub(super) mod tests;

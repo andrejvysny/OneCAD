@@ -3209,8 +3209,13 @@ fn retired_err() -> EngineError {
 /// live state). Each artifact contributes its body; the base element index is empty
 /// in V1 (the worker persists a placeholder partition — a documented divergence — and
 /// the in-session restore uses the retained partition, so a checkpoint history with
-/// no pre-referenced sub-elements reconstructs an empty index correctly).
+/// no pre-referenced sub-elements reconstructs an empty index correctly). The ids alone
+/// serve only artifacts nobody gave a context: a head built on them has forgotten which
+/// operation made its bodies.
 fn reconstruct_base(artifacts: &CheckpointArtifacts) -> (BodyRegistry, ElementIndex) {
+    if let Some(context) = &artifacts.context {
+        return (context.bodies.clone(), context.elements.clone());
+    }
     let mut registry = BodyRegistry::new();
     for (i, artifact) in artifacts.artifacts.iter().enumerate() {
         registry.register(BodyMeta::new(

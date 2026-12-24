@@ -13,7 +13,6 @@
 #include <Message_ProgressRange.hxx>
 #include <Message_ProgressScope.hxx>
 #include <BRepBndLib.hxx>
-#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -29,6 +28,7 @@
 #include <TopoDS_Iterator.hxx>
 
 #include "kernel/validation/GeometryPrecision.h"
+#include "kernel/validation/ShapeMemo.h"
 #include "session/ShapeMetrics.h"
 
 namespace onecad::kernel::validation {
@@ -431,19 +431,30 @@ PublicationDecision evaluate_publication_policy(const ShapeEvidence &evidence,
   return make_decision(PublicationDisposition::Publishable, "", "", "", evidence);
 }
 
-ShapeEvidence collect_shape_evidence(const TopoDS_Shape &shape, PublicationTier tier,
-                                     const onecad::CancelToken *cancel) {
-  const auto started = std::chrono::steady_clock::now();
-  ShapeEvidence out;
-  out.null_shape = shape.IsNull();
-  if (out.null_shape) {
-    out.validator_duration_ms = elapsed_ms(started);
-    return out;
-  }
+namespace {
 
+std::string audit_failure_text(const Standard_Failure &failure) {
+  const char *message = failure.GetMessageString();
+  return message ? message : "OCCT shape audit failed";
+}
+
+// What every tier collects. A thrown failure ends up in `error` with the facts
+// gathered up to it.
+//
+// EVERY tier measures micro topology, deliberately. The micro-topology bounds live on
+// the POLICY, not on the tier, so a Tier A policy may carry one — and if collection
+// were tier-gated, that policy would refuse everything it saw as
+// `PUBLICATION_MICRO_TOPOLOGY_UNKNOWN`. The Tier A callers are not marginal:
+// `validate_modeling_input` runs Tier A on every operation's INPUT, and
+// `result_validation_tier` downgrades every interactive preview to Tier A.
+// Affordable because this is GProp and tolerance queries only — no BOP work,
+// which is the one thing Tier A exists to skip.
+ShapeEvidence collect_base_evidence(const TopoDS_Shape &shape) {
+  ShapeEvidence out;
+  out.null_shape = false;
   try {
     out.top_level_shape = shape.ShapeType();
-    out.brep_valid = BRepCheck_Analyzer(shape).IsValid();
+    out.brep_valid = brep_valid(shape);
     TopTools_IndexedMapOfShape solids;
     TopExp::MapShapes(shape, TopAbs_SOLID, solids);
     out.solid_count = solids.Extent();
@@ -454,51 +465,75 @@ ShapeEvidence collect_shape_evidence(const TopoDS_Shape &shape, PublicationTier 
     out.tolerances.edge = BRep_Tool::MaxTolerance(shape, TopAbs_EDGE);
     out.tolerances.vertex = BRep_Tool::MaxTolerance(shape, TopAbs_VERTEX);
     out.tolerances_checked = true;
-
-    // EVERY tier, deliberately. The micro-topology bounds live on the POLICY,
-    // not on the tier, so a Tier A policy may carry one — and if collection were
-    // tier-gated, that policy would refuse everything it saw as
-    // `PUBLICATION_MICRO_TOPOLOGY_UNKNOWN`. The Tier A callers are not marginal:
-    // `validate_modeling_input` runs Tier A on every operation's INPUT, and
-    // `result_validation_tier` downgrades every interactive preview to Tier A.
-    // Affordable because this is GProp and tolerance queries only — no BOP work,
-    // which is the one thing Tier A exists to skip.
     collect_micro_topology(shape, out);
-
-    if (tier == PublicationTier::TierB) {
-      collect_manifold_evidence(shape, out);
-      BRepAlgoAPI_Check checker;
-      checker.SetData(shape, /*bTestSE=*/false, /*bTestSI=*/true);
-      checker.SetRunParallel(false);
-      Message_ProgressRange range;
-      Handle(CancelIndicator) indicator;
-      if (cancel != nullptr) {
-        indicator = new CancelIndicator(*cancel);
-        range = indicator->Start();
-      }
-      checker.Perform(range);
-      if (cancel != nullptr && cancel->cancelled()) {
-        out.error = "self-interference check cancelled";
-        out.validator_duration_ms = elapsed_ms(started);
-        return out;
-      }
-      if (checker.HasErrors()) {
-        out.error = "OCCT self-interference check failed";
-        out.validator_duration_ms = elapsed_ms(started);
-        return out;
-      }
-      for (const BOPAlgo_CheckResult &result : checker.Result()) {
-        if (result.GetCheckStatus() == BOPAlgo_SelfIntersect) {
-          ++out.self_interference_count;
-        }
-      }
-      out.self_interference_checked = true;
-    }
   } catch (const Standard_Failure &failure) {
-    const char *message = failure.GetMessageString();
-    out.error = message ? message : "OCCT shape audit failed";
+    out.error = audit_failure_text(failure);
   } catch (...) {
     out.error = "unknown shape audit failure";
+  }
+  return out;
+}
+
+// The self-interference pass; without a count, `out.error` says why.
+void collect_self_interference(const TopoDS_Shape &shape, const onecad::CancelToken *cancel,
+                               ShapeEvidence &out) {
+  BRepAlgoAPI_Check checker;
+  checker.SetData(shape, /*bTestSE=*/false, /*bTestSI=*/true);
+  checker.SetRunParallel(false);
+  Message_ProgressRange range;
+  Handle(CancelIndicator) indicator;
+  if (cancel != nullptr) {
+    indicator = new CancelIndicator(*cancel);
+    range = indicator->Start();
+  }
+  checker.Perform(range);
+  if (cancel != nullptr && cancel->cancelled()) {
+    out.error = "self-interference check cancelled";
+    return;
+  }
+  if (checker.HasErrors()) {
+    out.error = "OCCT self-interference check failed";
+    return;
+  }
+  for (const BOPAlgo_CheckResult &result : checker.Result()) {
+    if (result.GetCheckStatus() == BOPAlgo_SelfIntersect) {
+      ++out.self_interference_count;
+    }
+  }
+  out.self_interference_checked = true;
+}
+
+// `base` plus what only Tier B collects.
+ShapeEvidence collect_tier_b_evidence(const TopoDS_Shape &shape, ShapeEvidence base,
+                                      const onecad::CancelToken *cancel) {
+  try {
+    collect_manifold_evidence(shape, base);
+    collect_self_interference(shape, cancel, base);
+  } catch (const Standard_Failure &failure) {
+    base.error = audit_failure_text(failure);
+  } catch (...) {
+    base.error = "unknown shape audit failure";
+  }
+  return base;
+}
+
+} // namespace
+
+ShapeEvidence collect_shape_evidence(const TopoDS_Shape &shape, PublicationTier tier,
+                                     const onecad::CancelToken *cancel) {
+  const auto started = std::chrono::steady_clock::now();
+  ShapeEvidence out;
+  if (!shape.IsNull()) {
+    // Evidence that ends in an error is truncated: never remember it.
+    const auto complete = [](const ShapeEvidence &evidence) { return evidence.error.empty(); };
+    out = measure_once(
+        shape, kBaseEvidence, [&] { return collect_base_evidence(shape); }, complete);
+    if (tier == PublicationTier::TierB && complete(out)) {
+      const auto collect = [&] { return collect_tier_b_evidence(shape, out, cancel); };
+      // A cancelled job still stops at this gate; a remembered pass would carry it on.
+      const bool cancelled = cancel != nullptr && cancel->cancelled();
+      out = cancelled ? collect() : measure_once(shape, kTierBEvidence, collect, complete);
+    }
   }
   out.validator_duration_ms = elapsed_ms(started);
   return out;

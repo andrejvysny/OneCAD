@@ -72,6 +72,13 @@ json signatures_json(const session::BodyStore& bodies) {
 Envelope handle_save_checkpoint(session::Session& session, const Envelope& req) {
     const std::uint64_t step = get_u64(req.args, "stepIndex");
     const session::CheckpointState st = session.save_checkpoint(step, get_retain_steps(req.args));
+    if (!st.retained) {
+        return Envelope::error_response(
+            req.id, protocol::ErrorInfo{"OP_FAILED",
+                                        "SaveCheckpoint: the head's shapes changed after it was "
+                                        "published, so it is no base for a later plan",
+                                        /*retriable=*/false, json{{"stepIndex", step}}});
+    }
 
     Envelope resp = Envelope::ok_response(req.id, json::object());
     json artifacts = json::array();

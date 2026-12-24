@@ -6,6 +6,10 @@ use crate::{
 use onecad_scene::{BodyId, Bounds, SceneBody, SceneIdentity, SceneSnapshot};
 use std::sync::Arc;
 
+#[path = "preparation_admission.rs"]
+mod admission;
+use admission::{Admission, NewSilhouettes};
+
 pub type GeometryAdmission<'a> = dyn FnMut(u64) -> Result<Arc<dyn Send + Sync>, RenderError> + 'a;
 
 /// Copy to a worker thread before CPU scene preparation. GPU upload rechecks current budgets.
@@ -76,11 +80,28 @@ impl PreparationCache {
             geometry.source.shares_source(&body.retained_geometry()) && geometry.retains(retention)
         })
     }
+    /// Retained and source bytes of the geometry `scene` does not use.
+    fn unused_bytes(&self, scene: &SceneSnapshot) -> Result<(u64, u64), RenderError> {
+        self.geometries
+            .iter()
+            .filter(|geometry| !in_use(geometry, scene))
+            .try_fold((0, 0), |(retained, source), geometry| {
+                Ok((
+                    add(retained, geometry.cpu_bytes())?,
+                    add(source, geometry.source.len() as u64)?,
+                ))
+            })
+    }
+    fn release_unused(&mut self, scene: &SceneSnapshot) {
+        self.geometries.retain(|geometry| in_use(geometry, scene));
+    }
+    /// GPU bytes, and CPU bytes to add, for the scene's unique geometry. Without
+    /// `silhouettes` this is a minimum; with them it is exact and keeps what it found.
     fn estimates(
         &self,
         scene: &SceneSnapshot,
         max_buffer: u64,
-        exact: bool,
+        mut silhouettes: Option<&mut NewSilhouettes>,
         retention: &PreparationRetention,
     ) -> Result<(u64, u64), RenderError> {
         let mut gpu = 0;
@@ -96,7 +117,11 @@ impl PreparationCache {
             let bytes = if let Some(geometry) = self.find(body, retention) {
                 geometry.gpu_bytes(max_buffer)?
             } else {
-                let bytes = mesh::body_estimate(body, max_buffer, exact)?;
+                let silhouette_bytes = match silhouettes.as_deref_mut() {
+                    Some(silhouettes) => silhouettes.find(body)?,
+                    None => 0,
+                };
+                let bytes = mesh::body_estimate(body, max_buffer, silhouette_bytes)?;
                 new_cpu = add(
                     new_cpu,
                     add(
@@ -113,6 +138,13 @@ impl PreparationCache {
     }
 }
 
+fn in_use(geometry: &PreparedGeometry, scene: &SceneSnapshot) -> bool {
+    scene
+        .bodies()
+        .iter()
+        .any(|body| geometry.source.shares_source(&body.retained_geometry()))
+}
+
 fn visible_work(scene: &SceneSnapshot) -> Result<(u64, u64), RenderError> {
     let (mut triangles, mut segments) = (0, 0);
     for body in scene.bodies().iter().filter(|body| body.visible()) {
@@ -127,6 +159,9 @@ fn visible_work(scene: &SceneSnapshot) -> Result<(u64, u64), RenderError> {
 
 /// Owned CPU arrays with no wgpu handles. Build on the same background worker that captures
 /// the immutable CPU scene; retain only the latest pending preparation in the host.
+/// A clone shares the packed geometry and its admission guards; a host keeps one to retry
+/// an upload that was refused.
+#[derive(Clone)]
 pub struct PreparedScene {
     pub(crate) identity: SceneIdentity,
     pub(crate) bounds: Option<Bounds>,
@@ -150,8 +185,9 @@ impl PreparedScene {
     ) -> Result<Self, RenderError> {
         Self::new_cached_retained(scene, budget, &mut PreparationCache::default(), retention)
     }
-    /// Reuse immutable geometry despite changed publication revisions. Failure leaves the
-    /// previous cache intact; cache and incoming preparation share one bounded CPU budget.
+    /// Reuse immutable geometry despite changed publication revisions. A refusal leaves the
+    /// previous cache intact; cache and incoming preparation share one bounded CPU budget,
+    /// and only when they exceed it together does unused geometry leave the cache early.
     pub fn new_cached(
         scene: &SceneSnapshot,
         budget: PreparationBudget,
@@ -229,27 +265,10 @@ impl PreparedScene {
                     + std::mem::size_of::<Arc<PreparedGeometry>>()) as u64,
             )?,
         )?;
-        let mut scratch = 0;
-        for body in scene.bodies() {
-            if cache.find(body, &retention).is_none() {
-                scratch = scratch.max(crate::silhouette::scratch_bytes(&body.mesh()?)?);
-            }
+        let mut admission = Admission::check(scene, budget, cache, &retention, metadata)?;
+        if admission.release_unused {
+            cache.release_unused(scene);
         }
-        let retained = add(cache.cpu_bytes(), add(metadata, scratch)?)?;
-        let (_, minimum) = cache.estimates(scene, budget.max_buffer, false, &retention)?;
-        if add(retained, minimum)? > budget.limits.max_cpu_prepared_bytes {
-            return Err(RenderError::Budget("CPU preparation"));
-        }
-        let (geometry_bytes, new_cpu) =
-            cache.estimates(scene, budget.max_buffer, true, &retention)?;
-        let models = scene
-            .bodies()
-            .iter()
-            .filter(|body| body.occurrence_path().is_some())
-            .count() as u64;
-        let gpu_bytes = add(geometry_bytes, mul(models, 64)?)?;
-        let cpu_bytes = add(retained, new_cpu)?;
-        check_preparation_budget(scene, budget, cache, gpu_bytes, cpu_bytes)?;
         let mut bodies = Vec::new();
         let mut geometries: Vec<Arc<PreparedGeometry>> = Vec::new();
         bodies
@@ -266,12 +285,16 @@ impl PreparedScene {
             let prepared = if let Some(geometry) = geometry {
                 PreparedBody::from_geometry(body, Arc::clone(geometry))?
             } else {
-                match allocator.as_mut() {
-                    Some(allocate) => {
-                        PreparedBody::new_allocated(body, retention.clone(), Some(&mut **allocate))?
-                    }
-                    None => PreparedBody::new_retained(body, retention.clone())?,
-                }
+                let silhouettes = admission
+                    .silhouettes
+                    .pop_front()
+                    .ok_or(RenderError::Mesh("silhouettes"))?;
+                PreparedBody::new_allocated(
+                    body,
+                    retention.clone(),
+                    allocator.as_deref_mut(),
+                    silhouettes,
+                )?
             };
             if !geometries
                 .iter()
@@ -293,8 +316,8 @@ impl PreparedScene {
                 .iter()
                 .any(|body| body.occurrence_path().is_some()),
             source_bytes: scene.resident_bytes() as u64,
-            gpu_bytes,
-            cpu_bytes,
+            gpu_bytes: admission.gpu_bytes,
+            cpu_bytes: admission.cpu_bytes,
             bodies,
             _preparation_retention: retention.preparation,
         })
@@ -345,22 +368,10 @@ impl PreparedScene {
 fn check_preparation_budget(
     scene: &SceneSnapshot,
     budget: PreparationBudget,
-    cache: &PreparationCache,
+    old_sources: u64,
     gpu_bytes: u64,
     cpu_bytes: u64,
 ) -> Result<(), RenderError> {
-    let old_sources = cache
-        .geometries
-        .iter()
-        .filter(|geometry| {
-            !scene
-                .bodies()
-                .iter()
-                .any(|body| geometry.source.shares_source(&body.retained_geometry()))
-        })
-        .try_fold(0, |total, geometry| {
-            add(total, geometry.source.len() as u64)
-        })?;
     let incoming = MemoryEstimate {
         source_bytes: add(scene.resident_bytes() as u64, old_sources)?,
         cpu_prepared_bytes: cpu_bytes,

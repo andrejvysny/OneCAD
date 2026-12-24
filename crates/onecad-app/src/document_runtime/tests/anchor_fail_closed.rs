@@ -53,6 +53,7 @@ async fn a_fallback_replay_that_halts_below_the_checkpoint_marks_the_body() {
             history_prefix_hash: onecad_core::regen::history_prefix_hash(
                 &rt.regen.timeline.records()[..3],
             ),
+            context: None,
         },
     );
     append(&mut rt, move_record(0x13, 4.0));

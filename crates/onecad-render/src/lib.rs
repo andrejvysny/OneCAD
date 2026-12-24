@@ -20,6 +20,7 @@ mod ibl;
 mod limits;
 mod mesh;
 mod options;
+mod pass_cache;
 mod passes;
 mod pipelines;
 mod prepared;
@@ -60,6 +61,8 @@ pub enum RenderError {
     SubmissionState,
     #[error("GPU device polling failed: {0}")]
     Device(String),
+    #[error("render profile was built without its {0} pipelines")]
+    MissingPipeline(&'static str),
     #[error("GPU target allocation refused: {0}")]
     Allocation(String),
     #[error("renderer resource budget exceeded: {0}")]
@@ -102,7 +105,13 @@ pub struct Renderer {
     section_contours: [Option<section_contours::GpuSectionContours>; 2],
     options: RenderOptions,
     profile: RenderProfile,
+    /// An input of the contact shadow other than body visibility changed.
     contact_dirty: bool,
+    /// Bodies in the current contact shadow.
+    contact_bodies: Vec<BodyId>,
+    ao_key: Option<pass_cache::AoKey>,
+    /// Counts uploads of committed geometry.
+    geometry_epoch: u64,
     blit: Option<thumbnail::BlitResources>,
 }
 
@@ -138,7 +147,7 @@ impl Renderer {
             MemoryEstimate::default(),
         )?;
         let gpu = gpu::Gpu { device, queue };
-        let pipelines = Pipelines::new(&gpu);
+        let pipelines = Pipelines::new(&gpu, profile);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -191,6 +200,9 @@ impl Renderer {
             options: RenderOptions::default(),
             profile,
             contact_dirty: true,
+            contact_bodies: Vec::new(),
+            ao_key: None,
+            geometry_epoch: 0,
             blit: None,
         })
     }
@@ -290,6 +302,7 @@ impl Renderer {
                     || old.visible != new.visible
             });
         self.committed = bodies;
+        self.geometry_epoch += 1;
         self.clear_section_contours();
         self.highlights = None;
         self.preview.clear();
@@ -416,11 +429,13 @@ impl Renderer {
             MemoryEstimate::default(),
         )?;
         let frames = self.frame_uniforms(view, style)?;
+        let passes = self.frame_passes(&frames.normal)?;
         let uploaded = self.upload_frame_uniforms(&frames);
         debug_assert_eq!(uploaded, stats);
-        self.record(encoder, target, frames.normal.canvas);
+        self.record(encoder, target, frames.normal.canvas, &passes);
+        let (contact, ao) = (passes.contact, passes.ao.is_some());
+        self.remember_passes(contact, ao, frames.normal);
         self.frame_stats = uploaded;
-        self.contact_dirty = false;
         self.flight = flight::Flight::Encoded;
         Ok(true)
     }

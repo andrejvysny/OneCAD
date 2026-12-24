@@ -15,5 +15,7 @@ bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.30", features = ["bytemuck"] }
 
 [dev-dependencies]
+# A device without a GPU, so pass and pipeline counts are checked on any host.
+wgpu = { version = "=30.0.1", default-features = false, features = ["noop"] }
 png = "0.18"
 naga = { version = "=30.0.1", features = ["wgsl-in"] }

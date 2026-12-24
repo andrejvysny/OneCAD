@@ -10,6 +10,9 @@ use onecad_widgets::{
     frame,
 };
 
+#[path = "list_window.rs"]
+pub(crate) mod list_window;
+
 pub fn show(app: &mut App, ctx: &Context, chrome: &Chrome) {
     if let Some(rect) = chrome.inspector_toggle {
         let dot =

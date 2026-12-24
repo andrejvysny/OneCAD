@@ -80,13 +80,15 @@ XcodeGen derives from target names; renaming a target requires updating
 |---|---|---|---|---|
 | Debug | `DEBUG` | dev, default features | `<platform>-Debug` | UI tests only (native test file compiles empty) |
 | Acceptance | `DEBUG ONECAD_ACCEPTANCE` | dev, `onecad-ios/test-hooks` | `<platform>-Debug-test-hooks` | native + UI tests |
-| Release | none | `--release`, default features | `<platform>-Release` | none |
+| Release | none | `--release`, default features, static library only | `<platform>-Release` | none |
 
 The workspace dev profile optimizes `naga` at level 2. Unoptimized WGSL
 lowering can overflow the physical iPad's 1 MiB main-thread stack during renderer
-startup. Debug and Acceptance inherit this dependency override; application debug
-checks remain enabled. Release retains its normal optimized profile. Qualify
-startup on the physical device as well as the simulator after changing it.
+startup. It also optimizes the UI, geometry and codec packages listed in the root
+`Cargo.toml`, for speed only. Debug and Acceptance inherit these overrides;
+application debug checks remain enabled. Release uses the workspace release profile, which adds
+link-time optimization. Qualify startup on the physical device as well as the
+simulator after changing it.
 
 Acceptance also defines `ONECAD_ACCEPTANCE=1` for the Clang importer so the
 bridging headers include `onecad_ios_test.h`, disables dead-code stripping and
@@ -132,12 +134,29 @@ The app target's first phase, **Build Rust (onecad-ios)**, runs
    `ONECAD_EMBEDDED_WORKER_DIR` set to the worker directory. `PATH` gains
    `${CARGO_HOME:-~/.cargo}/bin`; `SDKROOT` is removed from cargo's
    environment so host build scripts do not link against the iOS SDK.
+   Release runs `cargo rustc … --lib --release --crate-type staticlib` instead:
+   `onecad-ios` also lists an `rlib` for its tests, and Cargo leaves the release
+   profile's link-time optimization out, without a warning, for a library with
+   that crate type. The archive has the same path and name either way.
 5. Checks the built archive with `nm --no-llvm-bc`: Debug and Release fail if
    any `onecad_ios_test_` symbol is exported; Acceptance fails if none is.
 6. Copies `libonecad_ios.a` and `libonecad_worker_bundle.a` into
    `$(BUILT_PRODUCTS_DIR)` only when their bytes changed. Both are linked by
    path from the target's link phase, so a changed archive relinks the app and
    an unchanged one does not.
+
+The phase's Cargo commands, the LTO flag and the symbol check have their own test,
+which needs neither Xcode nor an iOS target:
+
+```sh
+scripts/tests/ios-build-rust.test.sh
+```
+
+The iPad app is built without `onecad-ui`'s `desktop` feature, which also leaves
+out Wasmtime, the guest runtime of portable addons: iPadOS has no way to install a
+package. The registry stays, with an empty catalog, and refuses to validate or run
+a guest. Documents never depend on it. `scripts/tests/ios-dependencies.test.sh`
+checks this and the ARMv8 SHA-256 backend in Cargo's resolved graph.
 
 The phase always runs (cargo tracks Rust sources itself) and declares the two
 staged archives as outputs. `ENABLE_USER_SCRIPT_SANDBOXING = NO` on the app

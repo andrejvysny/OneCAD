@@ -1,8 +1,12 @@
 use crate::app::App;
 use crate::performance::{self, Stage};
+use crate::viewport_updates::{NEXT_FRAME, Update};
 use onecad_render::{BodyStyle, RenderStyle, Theme};
 use onecad_scene::{Bounds, DVec2, ViewSnapshot, Viewport};
 use std::sync::atomic::Ordering;
+
+#[path = "viewport_scale.rs"]
+pub(crate) mod scale;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     crate::sketch_entry::show(app, ui.ctx());
@@ -32,11 +36,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 crate::viewport_loading::show(app, ui, rect, false);
                 return;
             };
-            let viewport = Viewport {
-                width: f64::from(rect.width()),
-                height: f64::from(rect.height()),
-                scale_factor: render_scale(app, rect, ui.ctx().pixels_per_point()),
-            };
+            let canvas = scale::Canvas::new(rect, ui.ctx());
+            let viewport = canvas.viewport(app);
             if !app.viewport_ready() {
                 ui.painter().text(
                     rect.center(),
@@ -57,10 +58,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if app.doc.navigation.active(ui.input(|input| input.time)) {
                 crate::viewport_selection::clear_hover(app);
             }
-            if let Err(error) = render(app, ui.ctx(), viewport, &display) {
+            if let Err(error) = render(app, ui.ctx(), canvas, &display) {
                 app.fail_viewport(error);
                 return;
             }
+            // Rendering may have settled on a smaller scene scale.
+            let viewport = canvas.viewport(app);
             // A switched-in document never shows the previous document's image.
             let texture = app.texture.filter(|_| !app.doc.awaiting_scene);
             if let Some(texture) = texture {
@@ -88,6 +91,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if texture.is_none() {
                 crate::viewport_loading::show(app, ui, rect, true);
                 return;
+            }
+            if let Some(error) = crate::viewport_updates::refused_scene(app) {
+                let message = format!("Model display refused: {error}. Save remains available.");
+                ui.painter().text(rect.center(), egui::Align2::CENTER_BOTTOM, message,
+                    egui::FontId::proportional(13.0), app.theme.ink3);
             }
             let Some(view) = drawable_capture(app.doc.view, display.scene.identity(), viewport) else {
                 crate::sketch_creation::clear_candidate(ui.ctx());
@@ -202,18 +210,9 @@ fn drawable_capture(
     view.filter(|view| view.identity().scene == scene && view.viewport() == viewport)
 }
 
-/// Physical pixels per point for the scene image: the display scale times the render
-/// profile's scene scale (1 on Desktop; below 1 for large Mobile viewports or under memory
-/// pressure). Picking, the camera and egui overlays work in points, so only the scene
-/// image's resolution changes; it is composited up to the native rect.
-fn render_scale(app: &mut App, rect: egui::Rect, pixels_per_point: f32) -> f64 {
-    let profile = app.renderer.profile();
-    let (factor, scale) = scale_factor(profile, app.render_scale_limit, rect, pixels_per_point);
-    app.scene_scale = scale;
-    factor
-}
-
-/// `(scale_factor, scene scale)` of a viewport `rect` at `pixels_per_point`.
+/// `(scale_factor, scene scale)` of a viewport `rect` at `pixels_per_point`: physical pixels
+/// per point for the scene image, the display scale times the render profile's scene scale
+/// (1 on Desktop; below 1 for large Mobile viewports, or down to `limit`).
 fn scale_factor(
     profile: onecad_render::RenderProfile,
     limit: f64,
@@ -415,7 +414,7 @@ fn navigate_drag(
 fn render(
     app: &mut App,
     ctx: &egui::Context,
-    viewport: Viewport,
+    canvas: scale::Canvas,
     display: &crate::bridge::Display,
 ) -> Result<(), String> {
     let support_grid = crate::support_view::grid(app);
@@ -443,9 +442,7 @@ fn render(
             return Ok(());
         }
     }
-    if let Ok(mut budget) = app.doc.bridge.shared.budget.lock() {
-        *budget = app.renderer.preparation_budget();
-    }
+    publish_budget(app, canvas);
     if !renderer_idle {
         cad_skipped(app, ctx, 1);
         repaint_waiting(app, ctx);
@@ -458,50 +455,43 @@ fn render(
         && !app.doc.display_options.pending()
     {
         crate::viewport_selection::upload(app, &display.scene, ctx)?;
-        cad_skipped(app, ctx, 5);
-        return Ok(());
-    }
-    if !app.sampling_done.load(Ordering::Acquire) {
-        cad_skipped(app, ctx, 2);
-        repaint_waiting(app, ctx);
-        return Ok(());
-    }
-    if !crate::viewport_updates::apply(app, display)? {
-        cad_skipped(app, ctx, 4);
-        repaint_waiting(app, ctx);
-        return Ok(());
-    }
-    let size = physical_size(viewport);
-    if app.renderer.size() != size || !app.renderer.has_targets() || app.resize_refusal.is_some() {
-        if app
-            .resize_refusal
-            .as_ref()
-            .is_some_and(|(rejected, _)| *rejected == size)
-        {
-            cad_skipped(app, ctx, 6);
+        // A highlight that changed just now is drawn in this frame.
+        if !app.draw_dirty {
+            cad_skipped(app, ctx, 5);
             return Ok(());
         }
-        let result = app.renderer.resize(size).or_else(|error| {
-            if error.recoverable_target_refusal() {
-                app.renderer.resize_reclaiming(size)
-            } else {
-                Err(error)
-            }
-        });
-        match result {
-            Ok(()) => {
-                app.resize_refusal = None;
-                replace_texture(app);
-            }
-            Err(error) if error.recoverable_target_refusal() => {
-                app.resize_refusal = Some((size, error.to_string()));
-                app.doc.view = None;
-                cad_skipped(app, ctx, 6);
+    }
+    // A redraw goes into the targets egui already samples: the shared queue runs it after the
+    // earlier UI pass. Only replacing a resource must wait until nothing samples it.
+    if replaces_resource(app, needs_scene, canvas) {
+        if !app.sampling_done.load(Ordering::Acquire) {
+            cad_skipped(app, ctx, 2);
+            repaint_waiting(app, ctx);
+            return Ok(());
+        }
+        match crate::viewport_updates::apply(app, display, canvas)? {
+            Update::Ready => {}
+            Update::Waiting(delay) => {
+                cad_skipped(app, ctx, 4);
+                repaint_after(app, ctx, delay);
                 return Ok(());
             }
-            Err(error) => return Err(error.to_string()),
+            Update::Deferred(delay) => {
+                repaint_after(app, ctx, delay);
+                let current = app.renderer.scene_identity() == Some(display.scene.identity());
+                if !(app.draw_dirty && current) {
+                    cad_skipped(app, ctx, 4);
+                    return Ok(());
+                }
+            }
+            // Nothing changes until its cause does, and every such change wakes the UI.
+            Update::Refused => {
+                cad_skipped(app, ctx, if app.resize_refusal.is_some() { 6 } else { 4 });
+                return Ok(());
+            }
         }
     }
+    let viewport = canvas.viewport(app);
     let presentation = crate::viewport_capture::Presentation {
         options: *app.renderer.options(),
         dark: app.dark,
@@ -591,7 +581,8 @@ fn render(
             app.doc.bridge.render_submitted(&app.gpu.queue, display);
         }
         app.cad_needs_fence = true;
-        ctx.request_repaint();
+        // The next frame fences this one; a zero delay would ask for two frames.
+        ctx.request_repaint_after(std::time::Duration::from_nanos(1));
     }
     if app.texture.is_none()
         && let Some(view) = app.renderer.output_view()
@@ -604,11 +595,26 @@ fn render(
     }
     app.doc.view = Some(view);
     app.doc.view_presentation = Some(presentation);
-    if let Ok(mut budget) = app.doc.bridge.shared.budget.lock() {
-        *budget = app.renderer.preparation_budget();
-    }
+    publish_budget(app, canvas);
     app.draw_dirty = false;
     Ok(())
+}
+
+/// Whether this draw needs a renderer resource other than the ones on screen.
+fn replaces_resource(app: &mut App, needs_scene: bool, canvas: scale::Canvas) -> bool {
+    needs_scene
+        || app.doc.pending_preview.is_some()
+        || app.doc.clear_preview
+        || app.doc.display_options.pending()
+        || app.renderer.size() != canvas.size(app)
+        || !app.renderer.has_targets()
+        || app.resize_refusal.is_some()
+}
+
+fn publish_budget(app: &App, canvas: scale::Canvas) {
+    if let Ok(mut budget) = app.doc.bridge.shared.budget.lock() {
+        *budget = canvas.preparation_budget(app);
+    }
 }
 
 /// Skip values: reason (1 renderer, 2 sampling, 3 scene, 4 updates, 5 clean, 6 resize),
@@ -626,11 +632,16 @@ fn cad_skipped(app: &App, ctx: &egui::Context, reason: u64) {
 }
 
 fn repaint_waiting(app: &App, ctx: &egui::Context) {
-    if cfg!(target_os = "ios") && app.doc.navigation.active(ctx.input(|input| input.time)) {
+    repaint_after(app, ctx, NEXT_FRAME);
+}
+
+fn repaint_after(app: &App, ctx: &egui::Context, delay: std::time::Duration) {
+    let next = delay <= NEXT_FRAME;
+    if cfg!(target_os = "ios") && next && app.doc.navigation.active(ctx.input(|input| input.time)) {
         // iOS schedules immediate requests at the next display refresh, never inline.
         ctx.request_repaint();
     } else {
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        ctx.request_repaint_after(delay);
     }
 }
 
@@ -766,3 +777,11 @@ fn profile_bounds(display: &crate::bridge::Display) -> Option<Bounds> {
 #[cfg(test)]
 #[path = "viewport_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "desktop"))]
+#[path = "viewport_test_support.rs"]
+pub(crate) mod test_support;
+
+#[cfg(all(test, feature = "desktop"))]
+#[path = "viewport_frame_tests.rs"]
+mod frame_tests;

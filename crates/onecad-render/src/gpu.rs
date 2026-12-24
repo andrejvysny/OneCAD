@@ -178,6 +178,8 @@ impl Pipe<'_> {
         device: &wgpu::Device,
         targets: &[Option<wgpu::ColorTargetState>],
     ) -> wgpu::RenderPipeline {
+        #[cfg(test)]
+        crate::tests::frame_passes::record_pipeline(self.label);
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),
             layout: Some(self.layout),

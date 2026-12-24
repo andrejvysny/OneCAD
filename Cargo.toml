@@ -29,7 +29,8 @@ members = [
 # opt into features via `{ workspace = true, features = [...] }`.
 [workspace.dependencies]
 onecad-extension-api = { path = "crates/onecad-extension-api" }
-onecad-extension-host = { path = "crates/onecad-extension-host" }
+# The guest runtime is chosen by each host: `onecad-ui`'s `desktop` turns it on.
+onecad-extension-host = { path = "crates/onecad-extension-host", default-features = false }
 onecad-extension-sdk = { path = "crates/onecad-extension-sdk" }
 # Backend features are chosen by each binary (docs/ios/KERNEL.md).
 onecad-app = { path = "crates/onecad-app", default-features = false }
@@ -61,6 +62,64 @@ sha2 = "0.10"
 # Unoptimized WGSL lowering overflows the iPad's 1 MiB main-thread stack.
 [profile.dev.package.naga]
 opt-level = 2
+
+# Unoptimized, these make a debug build prepare geometry 5 to 15 times slower and draw the
+# UI 2 to 3 times slower. Assertions and overflow checks stay on.
+[profile.dev.package.egui]
+opt-level = 2
+[profile.dev.package.epaint]
+opt-level = 2
+[profile.dev.package.emath]
+opt-level = 2
+[profile.dev.package.ecolor]
+opt-level = 2
+[profile.dev.package.glam]
+opt-level = 2
+[profile.dev.package.skrifa]
+opt-level = 2
+[profile.dev.package.read-fonts]
+opt-level = 2
+[profile.dev.package.harfrust]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2
+[profile.dev.package.wgpu-core]
+opt-level = 2
+[profile.dev.package.wgpu-hal]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 2
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+[profile.dev.package.resvg]
+opt-level = 2
+[profile.dev.package.usvg]
+opt-level = 2
+[profile.dev.package.roxmltree]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.zip]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.hashbrown]
+opt-level = 2
+[profile.dev.package.onecad-scene]
+opt-level = 2
+[profile.dev.package.onecad-render]
+opt-level = 2
+[profile.dev.package.onecad-protocol]
+opt-level = 2
+
+# Cross-crate inlining for what ships: the Mac app, the iPad archive and the addon
+# guests. Panics must keep unwinding, because the iPad C ABI contains them with
+# `catch_unwind`. Symbol tables stay: build-rust.sh reads them.
+[profile.release]
+lto = "thin"
+codegen-units = 1
 
 # AccessKit #835 preserves AppKit KVO subclasses during native accessibility teardown.
 # Keep the adapter and its path dependencies on one source so their public types match.

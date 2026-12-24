@@ -2,7 +2,7 @@
 mod assembly;
 use crate::bridge::{Backend, Display, record_id};
 use onecad_app::api;
-use onecad_scene::{MeshLimits, SceneBody, SceneIdentity, SceneLimits, SceneSnapshot};
+use onecad_scene::{BodyId, MeshLimits, SceneBody, SceneIdentity, SceneLimits, SceneSnapshot};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
@@ -13,6 +13,32 @@ pub async fn load_display(backend: &mut Backend) -> Result<Display, String> {
     let result = load_display_inner(backend).await;
     crate::document_state::refresh(backend).await;
     result
+}
+
+/// One definition-local body. Content the previous scene shows, placed or not, keeps its
+/// checked geometry, pick index and admission; only new content is copied and admitted.
+fn checked_body(
+    backend: &Backend,
+    id: BodyId,
+    revision: u64,
+    bytes: &[u8],
+    source_pool: &mut crate::budget::LeasePool,
+) -> Result<SceneBody, String> {
+    let previous = backend.previous_scene.iter();
+    let mut body = SceneBody::new_reusing(
+        id,
+        revision,
+        bytes,
+        MeshLimits::default(),
+        previous.flat_map(|(scene, _)| scene.bodies()),
+    )
+    .map_err(|e| e.to_string())?;
+    if body.geometry_retention().is_none() {
+        let bytes = body.geometry_bytes().map_err(|e| e.to_string())?;
+        body.retain_geometry(source_pool.carve(bytes)?)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(body)
 }
 
 async fn load_display_inner(backend: &mut Backend) -> Result<Display, String> {
@@ -109,25 +135,13 @@ async fn load_display_inner(backend: &mut Backend) -> Result<Display, String> {
             "scene checked geometry",
         )?;
         let body_id = body.id.parse().map_err(|e| format!("body id: {e}"))?;
-        let previous = backend
-            .previous_scene
-            .as_ref()
-            .and_then(|(scene, _)| scene.bodies().iter().find(|body| body.body_id() == body_id));
-        let mut captured = SceneBody::new_reusing(
+        bodies.push(checked_body(
+            backend,
             body_id,
             projection.revision,
-            Arc::from(bytes.as_slice()),
-            MeshLimits::default(),
-            previous,
-        )
-        .map_err(|e| e.to_string())?;
-        if captured.geometry_retention().is_none() {
-            let bytes = captured.geometry_bytes().map_err(|e| e.to_string())?;
-            captured
-                .retain_geometry(source_pool.carve(bytes)?)
-                .map_err(|e| e.to_string())?;
-        }
-        bodies.push(captured);
+            &bytes,
+            &mut source_pool,
+        )?);
     }
     let (assembly_generation, assembly_bytes, assembly_projection) = assembly::capture(
         backend,
@@ -283,3 +297,6 @@ async fn load_display_inner(backend: &mut Backend) -> Result<Display, String> {
         prepared: std::sync::Mutex::new(Some(prepared)),
     })
 }
+
+#[cfg(test)]
+mod tests;

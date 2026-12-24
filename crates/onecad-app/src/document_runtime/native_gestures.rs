@@ -51,11 +51,16 @@ impl DocumentRuntime {
     }
 
     fn native_gesture_base_hash(&self) -> onecad_core::regen::HistoryPrefixHash {
-        let count = self
-            .latest_snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.step_index)
-            .map_or(0, |step| step.saturating_add(1));
+        // A plan that halted on its first step left the worker where it started, at a
+        // checkpoint or nothing.
+        let started_at =
+            |head: &ModelSnapshot| head.step_states.iter().map(|(step, _)| *step).min();
+        let count = self.latest_snapshot.as_ref().map_or(0, |head| {
+            head.step_index
+                .map(|step| step.saturating_add(1))
+                .or_else(|| started_at(head))
+                .unwrap_or(0)
+        });
         onecad_core::regen::history_prefix_hash(
             &self.regen.timeline.records()[..count.min(self.regen.timeline.records().len())],
         )

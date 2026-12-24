@@ -549,6 +549,7 @@ void System::clear()
     pIndex.clear();
     pDependentParameters.clear();
     pDependentParametersGroups.clear();
+    unreadDependentPass.reset();
     hasUnknowns = false;
     hasDiagnosis = false;
 
@@ -571,6 +572,25 @@ void System::invalidatedDiagnosis()
     hasDiagnosis = false;
     pDependentParameters.clear();
     pDependentParametersGroups.clear();
+    unreadDependentPass.reset();
+}
+
+void System::settleDependentParams()
+{
+    if (!unreadDependentPass) {
+        return;
+    }
+    const DependentParametersPass pass = std::move(*unreadDependentPass);
+    unreadDependentPass.reset();
+    ++dependentPasses;
+    if (pass.algorithm == EigenDenseQR) {
+        identifyDependentParametersDenseQR(pass.J, pass.jacobianconstraintmap, pass.pdiagnoselist, true);
+    }
+#ifdef EIGEN_SPARSEQR_COMPATIBLE
+    else {
+        identifyDependentParametersSparseQR(pass.J, pass.jacobianconstraintmap, pass.pdiagnoselist, true);
+    }
+#endif
 }
 
 void System::clearByTag(int tagId)
@@ -4945,6 +4965,11 @@ int System::diagnose(Algorithm alg)
     // From here on, presuming `J.rows() > 0`.
     emptyDiagnoseMatrix = false;
 
+    // The parameter lists accumulate until invalidatedDiagnosis(), so an unread pass of an
+    // earlier diagnosis still belongs in them, in order. Also keeps at most one J alive.
+    settleDependentParams();
+    std::future<void> dependentPass;  // valid only when the lists were asked for ahead
+
     if (qrAlgorithm == EigenDenseQR) {
 #ifdef PROFILE_DIAGNOSE
         Base::TimeElapsed DenseQR_start_time;
@@ -4965,14 +4990,17 @@ int System::diagnose(Algorithm alg)
         //
         // identifyDependentParametersDenseQR(J, jacobianconstraintmap, pdiagnoselist, true)
         //
-        auto fut = std::async(
-            &System::identifyDependentParametersDenseQR,
-            this,
-            J,
-            jacobianconstraintmap,
-            pdiagnoselist,
-            true
-        );
+        if (dependentParamsAhead) {
+            ++dependentPasses;
+            dependentPass = std::async(
+                &System::identifyDependentParametersDenseQR,
+                this,
+                J,
+                jacobianconstraintmap,
+                pdiagnoselist,
+                true
+            );
+        }
 
         makeDenseQRDecomposition(J, jacobianconstraintmap, qrJT, rank, R);
 
@@ -4985,7 +5013,12 @@ int System::diagnose(Algorithm alg)
         // identifyDependentGeometryParametersInTransposedJacobianDenseQRDecomposition( qrJT,
         // pdiagnoselist, paramsNum, rank);
 
-        fut.wait();  // wait for the execution of identifyDependentParametersSparseQR to finish
+        if (dependentPass.valid()) {
+            dependentPass.wait();
+        }
+        else {
+            unreadDependentPass = {std::move(J), jacobianconstraintmap, pdiagnoselist, qrAlgorithm};
+        }
 
         dofs = paramsNum - rank;  // unless overconstraint, which will be overridden below
 
@@ -5042,14 +5075,17 @@ int System::diagnose(Algorithm alg)
         // auto fut =
         // std::async(std::launch::deferred,&System::identifyDependentParametersSparseQR, this,
         // J, jacobianconstraintmap, pdiagnoselist, false);
-        auto fut = std::async(
-            &System::identifyDependentParametersSparseQR,
-            this,
-            J,
-            jacobianconstraintmap,
-            pdiagnoselist,
-            /*silent=*/true
-        );
+        if (dependentParamsAhead) {
+            ++dependentPasses;
+            dependentPass = std::async(
+                &System::identifyDependentParametersSparseQR,
+                this,
+                J,
+                jacobianconstraintmap,
+                pdiagnoselist,
+                /*silent=*/true
+            );
+        }
 
         makeSparseQRDecomposition(
             J,
@@ -5064,7 +5100,12 @@ int System::diagnose(Algorithm alg)
         int paramsNum = SqrJT.rows();
         int constrNum = SqrJT.cols();
 
-        fut.wait();  // wait for the execution of identifyDependentParametersSparseQR to finish
+        if (dependentPass.valid()) {
+            dependentPass.wait();
+        }
+        else {
+            unreadDependentPass = {std::move(J), jacobianconstraintmap, pdiagnoselist, qrAlgorithm};
+        }
 
         dofs = paramsNum - rank;  // unless overconstraint, which will be overridden below
 

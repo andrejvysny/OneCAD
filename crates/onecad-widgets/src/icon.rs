@@ -3,12 +3,14 @@
 //! tinted, and cached as egui textures in the context's temp data.
 
 use egui::{Color32, ColorImage, Rect, TextureHandle, TextureOptions, Vec2, pos2};
+use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::theme::look;
 
-type Svgs = HashMap<String, HashMap<u32, String>>;
+/// JSON strings borrowed from the binary; one is only decoded when it is rasterised.
+type Svgs = HashMap<&'static str, HashMap<u32, &'static RawValue>>;
 
 struct Registry {
     icons: Svgs,
@@ -16,31 +18,20 @@ struct Registry {
     gap: String,
 }
 
-fn parse(json: &str) -> Result<Registry, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let sizes = v["sizes"]
-        .as_array()
-        .ok_or("sizes")?
-        .iter()
-        .filter_map(|s| s.as_u64().map(|n| n as u32))
-        .collect();
-    let gap = v["gap"].as_str().ok_or("gap")?.to_owned();
-    let mut icons = Svgs::new();
-    for (name, by_size) in v["icons"].as_object().ok_or("icons")? {
-        let m = by_size.as_object().ok_or("icon sizes")?;
-        let m = m
-            .iter()
-            .filter_map(|(k, s)| Some((k.parse().ok()?, s.as_str()?.to_owned())))
-            .collect();
-        icons.insert(name.clone(), m);
-    }
-    Ok(Registry { icons, sizes, gap })
+fn parse(json: &'static str) -> Result<Registry, serde_json::Error> {
+    let fields: HashMap<&str, &'static RawValue> = serde_json::from_str(json)?;
+    let field = |name| fields.get(name).map_or("null", |raw| raw.get());
+    Ok(Registry {
+        icons: serde_json::from_str(field("icons"))?,
+        sizes: serde_json::from_str(field("sizes"))?,
+        gap: serde_json::from_str(field("gap"))?,
+    })
 }
 
-static LIGHT: LazyLock<Result<Registry, String>> =
-    LazyLock::new(|| parse(include_str!("../assets/icons/light.json")));
-static DARK: LazyLock<Result<Registry, String>> =
-    LazyLock::new(|| parse(include_str!("../assets/icons/dark.json")));
+static LIGHT_JSON: &str = include_str!("../assets/icons/light.json");
+static DARK_JSON: &str = include_str!("../assets/icons/dark.json");
+static LIGHT: LazyLock<Result<Registry, serde_json::Error>> = LazyLock::new(|| parse(LIGHT_JSON));
+static DARK: LazyLock<Result<Registry, serde_json::Error>> = LazyLock::new(|| parse(DARK_JSON));
 
 fn registry(dark: bool) -> Option<&'static Registry> {
     if dark { DARK.as_ref() } else { LIGHT.as_ref() }.ok()
@@ -49,7 +40,7 @@ fn registry(dark: bool) -> Option<&'static Registry> {
 /// Sorted icon names (light registry; both registries share names).
 pub fn names() -> Vec<&'static str> {
     let mut v: Vec<&str> = registry(false)
-        .map(|r| r.icons.keys().map(String::as_str).collect())
+        .map(|r| r.icons.keys().copied().collect())
         .unwrap_or_default();
     v.sort_unstable();
     v
@@ -107,7 +98,7 @@ pub(crate) fn rasterise(
     if !reg.sizes.contains(&b) {
         return None;
     }
-    let svg = reg.icons.get(name)?.get(&b)?;
+    let svg: String = serde_json::from_str(reg.icons.get(name)?.get(&b)?.get()).ok()?;
     let svg = svg
         .replace("currentColor", &hex(style.tint))
         .replace(&reg.gap, &hex(style.bg));
@@ -288,6 +279,27 @@ mod tests {
         }
         assert!(exists("extrude") && exists("panelLeft") && !exists("nope"));
         assert_eq!(names().len(), 154);
+    }
+
+    #[test]
+    fn icons_are_borrowed_and_decode_to_the_text_of_a_full_parse() {
+        for (dark, json) in [(false, LIGHT_JSON), (true, DARK_JSON)] {
+            let all: serde_json::Value = serde_json::from_str(json).unwrap();
+            let reg = registry(dark).unwrap();
+            assert_eq!(Some(&*reg.gap), all["gap"].as_str());
+            let icons = all["icons"].as_object().unwrap();
+            assert_eq!(reg.icons.len(), icons.len());
+            for (name, sizes) in icons {
+                let sizes = sizes.as_object().unwrap();
+                assert_eq!(reg.icons[&**name].len(), sizes.len());
+                for (size, svg) in sizes {
+                    let raw = reg.icons[&**name][&size.parse().unwrap()].get();
+                    let decoded: String = serde_json::from_str(raw).unwrap();
+                    assert_eq!(Some(&*decoded), svg.as_str(), "{name} {size}");
+                    assert!(json.as_bytes().as_ptr_range().contains(&raw.as_ptr()));
+                }
+            }
+        }
     }
 
     #[test]

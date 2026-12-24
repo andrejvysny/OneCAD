@@ -9,10 +9,10 @@
 #include <gp_Vec.hxx>
 
 #include "ops/OffsetFaceOp.h"
+#include "session/BodyMetrics.h"
 #include "session/ClassifyElement.h"
 #include "session/PlanExecutor.h"
 #include "session/ScratchJob.h"
-#include "session/ShapeMetrics.h"
 
 namespace onecad::session {
 using nlohmann::json;
@@ -71,7 +71,7 @@ json edit_operand_context(ScratchJob& job, const json& operation) {
         const auto* body = job.bodies.get(body_id);
         const auto* entry = job.partition.find(element_id);
         if (!refused && body && kind == "body" && element_id == body_id && !body->geom.IsNull()) {
-            const auto metrics = compute_shape_metrics(body->geom);
+            const auto metrics = body_metrics(*body);
             bool valid = true;
             for (std::size_t i = 0; i < 3; ++i)
                 valid = valid && std::isfinite(metrics.bbox_min[i]) &&

@@ -74,14 +74,47 @@ fn paint_path(
     points: &[Vec2],
     stroke: Stroke,
 ) {
-    for pair in points.windows(2) {
-        if let (Some(a), Some(b)) = (
-            project(rect, view, plane, pair[0]),
-            project(rect, view, plane, pair[1]),
-        ) {
-            painter.line_segment([a, b], stroke);
-        }
+    let segments = screen_segments(rect, view, plane, points);
+    painter.extend(segments.map(|ends| Shape::line_segment(ends, stroke)));
+}
+
+/// The pairs of consecutive points that both project; every point is projected once.
+fn screen_segments<'a>(
+    rect: Rect,
+    view: &'a ViewSnapshot,
+    plane: SketchPlane,
+    points: &'a [Vec2],
+) -> impl Iterator<Item = [Pos2; 2]> + 'a {
+    let mut screen = points
+        .iter()
+        .map(move |point| project(rect, view, plane, *point));
+    let mut from = screen.next().flatten();
+    screen.filter_map(move |to| {
+        let ends = std::mem::replace(&mut from, to).zip(to);
+        ends.map(|(a, b)| [a, b])
+    })
+}
+
+/// Whether the screen bounds of `corners` alone put everything inside their hull farther
+/// than `reach` from `pointer`.
+///
+/// Depth is affine over the hull, so when every corner projects, every point inside does too
+/// and lands within the corners' bounds. A corner that does not project proves nothing.
+pub(crate) fn hull_beyond_reach(
+    corners: impl IntoIterator<Item = Option<Pos2>>,
+    pointer: Pos2,
+    reach: f32,
+) -> bool {
+    /// Absorbs the rounding of the projected corners, which is far below a point.
+    const MARGIN: f32 = 1.0;
+    let mut bounds = Rect::NOTHING;
+    for corner in corners {
+        let Some(corner) = corner.filter(|corner| corner.is_finite()) else {
+            return false;
+        };
+        bounds.extend_with(corner);
     }
+    !bounds.expand(reach + MARGIN).contains(pointer)
 }
 
 fn point(sketch: &Sketch, id: EntityId) -> Option<Vec2> {
@@ -98,36 +131,10 @@ fn entity_points(
     view: &ViewSnapshot,
     plane: SketchPlane,
 ) -> Option<Vec<Vec2>> {
-    let curve = match entity {
-        SketchEntity::Point { .. } => return None,
-        SketchEntity::Line { start, end, .. } => {
-            return Some(vec![point(sketch, *start)?, point(sketch, *end)?]);
-        }
-        SketchEntity::Circle { center, radius, .. } => {
-            Curve::circle(point(sketch, *center)?, *radius)
-        }
-        SketchEntity::Arc {
-            center,
-            radius,
-            start_angle,
-            end_angle,
-            ..
-        } => Curve::arc(point(sketch, *center)?, *radius, *start_angle, *end_angle),
-        SketchEntity::Ellipse {
-            center,
-            major_r,
-            minor_r,
-            rotation,
-            ..
-        } => Curve {
-            center: point(sketch, *center)?,
-            axes: [*major_r, *minor_r],
-            rotation: *rotation,
-            start: 0.0,
-            sweep: TAU,
-        },
-    };
-    curve.sample(rect, view, plane)
+    if let SketchEntity::Line { start, end, .. } = entity {
+        return Some(vec![point(sketch, *start)?, point(sketch, *end)?]);
+    }
+    Curve::from_entity(sketch, entity)?.sample(rect, view, plane)
 }
 
 fn draft_points(
@@ -195,6 +202,52 @@ struct Curve {
 }
 
 impl Curve {
+    fn from_entity(sketch: &Sketch, entity: &SketchEntity) -> Option<Self> {
+        Some(match entity {
+            SketchEntity::Point { .. } | SketchEntity::Line { .. } => return None,
+            SketchEntity::Circle { center, radius, .. } => {
+                Curve::circle(point(sketch, *center)?, *radius)
+            }
+            SketchEntity::Arc {
+                center,
+                radius,
+                start_angle,
+                end_angle,
+                ..
+            } => Curve::arc(point(sketch, *center)?, *radius, *start_angle, *end_angle),
+            SketchEntity::Ellipse {
+                center,
+                major_r,
+                minor_r,
+                rotation,
+                ..
+            } => Curve {
+                center: point(sketch, *center)?,
+                axes: [*major_r, *minor_r],
+                rotation: *rotation,
+                start: 0.0,
+                sweep: TAU,
+            },
+        })
+    }
+
+    /// Whether `position` is certainly farther than `radius` from the whole curve.
+    fn beyond_reach(
+        &self,
+        rect: Rect,
+        view: &ViewSnapshot,
+        plane: SketchPlane,
+        position: Pos2,
+        radius: f32,
+    ) -> bool {
+        let half = self.axes[0].max(self.axes[1]);
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
+            let corner = Vec2::new(self.center.x + x * half, self.center.y + y * half);
+            corner.and_then(|corner| project(rect, view, plane, corner))
+        });
+        hull_beyond_reach(corners, position, radius)
+    }
+
     fn arc(center: Vec2, radius: f64, start: f64, end: f64) -> Self {
         let delta = end - start;
         Self {
@@ -230,6 +283,8 @@ impl Curve {
     }
 
     fn sample(&self, rect: Rect, view: &ViewSnapshot, plane: SketchPlane) -> Option<Vec<Vec2>> {
+        #[cfg(test)]
+        SAMPLED.set(SAMPLED.get() + 1);
         if self.axes.iter().any(|r| !r.is_finite() || *r <= 0.0)
             || !self.rotation.is_finite()
             || !self.start.is_finite()
@@ -255,6 +310,12 @@ impl Curve {
             .map(|i| self.at(self.start + self.sweep * i as f64 / count as f64))
             .collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Curves sampled by the current test.
+    static SAMPLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

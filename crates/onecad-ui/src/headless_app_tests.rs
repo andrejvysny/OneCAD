@@ -20,6 +20,9 @@ impl Headless {
 
     pub(crate) fn with_document_on(profile: onecad_render::RenderProfile) -> Self {
         let mut host = app(profile);
+        // Refreshes of all apps in a process queue up, so this one's could end, and wake the
+        // UI, in the middle of any test that counts frames.
+        host.app.ui.extensions.native.attempted = true;
         // The startup request ends without a document; only then can one be made.
         host.until("startup", |app| !app.doc.status.starts_with("Opening"));
         host.new_document();

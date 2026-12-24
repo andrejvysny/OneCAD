@@ -116,7 +116,10 @@ add_library(worker_core STATIC
     src/session/Session.cpp
     src/session/ScratchJob.cpp
     src/session/ShapeMetrics.cpp
+    src/session/BodyMetrics.cpp
+    src/session/PrivateShapes.cpp
     src/session/Signatures.cpp
+    src/session/RetainedMeshes.cpp
     src/session/PlanExecutor.cpp
     src/session/SketchHostReseat.cpp
     src/session/FeaturePattern.cpp
@@ -139,6 +142,8 @@ add_library(worker_core STATIC
     src/kernel/diagnostics/OperationDiagnostic.cpp
     src/kernel/validation/GeometryPrecision.cpp
     src/kernel/validation/ShapeAudit.cpp
+    src/kernel/validation/ShapeMemo.cpp
+    src/kernel/validation/ShapeState.cpp
     src/kernel/fillet/FilletAnalyzer.cpp
     src/kernel/fillet/FilletBuilder.cpp
     src/kernel/fillet/EdgeContour.cpp
@@ -319,6 +324,13 @@ target_compile_definitions(worker_core PUBLIC
     ONECAD_OCCT_FINGERPRINT_SEED="${ONECAD_OCCT_FINGERPRINT_SEED}"
     ONECAD_KERNEL_POLICY_VERSION=${ONECAD_KERNEL_POLICY_VERSION}
 )
+
+# Proof build for the per-plan shape memo (kernel/validation/ShapeMemo.h): every reused
+# measurement is taken again and a difference aborts. Slow; never for a release worker.
+option(ONECAD_SHAPE_MEMO_VERIFY "Recompute and compare every remembered shape measurement" OFF)
+if(ONECAD_SHAPE_MEMO_VERIFY)
+    target_compile_definitions(worker_core PUBLIC ONECAD_SHAPE_MEMO_VERIFY=1)
+endif()
 
 if(OpenCASCADE_LIBRARY_DIR)
     target_link_directories(worker_core PUBLIC ${OpenCASCADE_LIBRARY_DIR})

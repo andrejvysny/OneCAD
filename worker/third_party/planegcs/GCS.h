@@ -25,6 +25,9 @@
 #ifndef PLANEGCS_GCS_H
 #define PLANEGCS_GCS_H
 
+#include <cstddef>
+#include <optional>
+
 #include <Eigen/QR>
 
 #include "SketcherGlobal.h"
@@ -118,6 +121,22 @@ private:
     // This is a map of primary and secondary identifiers that are found dependent by the solver
     // GCS ignores from a type point
     std::vector<std::vector<double*>> pDependentParametersGroups;
+
+    // Inputs of the parameter pass of the last diagnosis, kept until someone reads the two
+    // lists above. A drag discards almost every diagnosis unread, and this pass is the
+    // expensive half of one. Besides these inputs it reads only the fixed pivot threshold, so
+    // running it after parameters or constraints changed still gives that diagnosis's lists.
+    struct DependentParametersPass
+    {
+        Eigen::MatrixXd J;
+        std::map<int, int> jacobianconstraintmap;
+        VEC_pD pdiagnoselist;
+        QRAlgorithm algorithm;
+    };
+    std::optional<DependentParametersPass> unreadDependentPass;
+    bool dependentParamsAhead = false;
+    std::size_t dependentPasses = 0;
+    void settleDependentParams();
 
     std::vector<Constraint*> clist;
     std::map<Constraint*, VEC_pD> c2p;                // constraint to parameter adjacency list
@@ -592,6 +611,18 @@ public:
     void declareDrivenParams(VEC_pD& params);
     void initSolution(Algorithm alg = DogLeg);
 
+    // Announces that the dependent parameters of the next diagnoses will be read: diagnose()
+    // then runs their pass beside the constraint pass. Changes when it runs, never the result.
+    void setDependentParamsAhead(bool ahead)
+    {
+        dependentParamsAhead = ahead;
+    }
+    // Parameter passes this system has run. Lets a test pin the cost of a drag step.
+    std::size_t dependentParamsPasses() const
+    {
+        return dependentPasses;
+    }
+
     int solve(bool isFine = true, Algorithm alg = DogLeg, bool isRedundantsolving = false);
     int solve(VEC_pD& params, bool isFine = true, Algorithm alg = DogLeg, bool isRedundantsolving = false);
     int solve(
@@ -633,10 +664,12 @@ public:
     }
     void getDependentParams(VEC_pD& pdependentparameterlist) const
     {
+        const_cast<System*>(this)->settleDependentParams();
         pdependentparameterlist = pDependentParameters;
     }
     void getDependentParamsGroups(std::vector<std::vector<double*>>& pdependentparametergroups) const
     {
+        const_cast<System*>(this)->settleDependentParams();
         pdependentparametergroups = pDependentParametersGroups;
     }
     bool isEmptyDiagnoseMatrix() const

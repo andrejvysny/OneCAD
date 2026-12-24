@@ -139,6 +139,8 @@ public:
         else live_ = std::move(next);
         return true;
     }
+    // Whether `remap` could reserve its rows now.
+    bool can_remap() const { return rows().empty() || allocate_rows(rows().size()) != nullptr; }
     void clear() noexcept { live_.reset(); }
 
 private:

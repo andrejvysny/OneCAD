@@ -72,6 +72,7 @@ fn artifacts_for(step: usize, envelope: CheckpointEnvelope) -> CheckpointArtifac
         element_map_partition: vec![],
         signatures: sigs(step),
         history_prefix_hash: envelope.history_prefix_hash,
+        context: None,
     }
 }
 
@@ -767,6 +768,57 @@ async fn checkpoint_op_failure_does_not_retry_from_zero() {
         "still the checkpoint plan (not stripped)"
     );
     assert_eq!(exec.engine().restore_calls(), 1, "restored once, no retry");
+}
+
+/// The base is as valid as the steps a replay from 0 would have executed under the
+/// failure, whatever the timeline said about them before.
+#[tokio::test]
+async fn a_failure_right_above_the_checkpoint_keeps_the_steps_under_it_valid() {
+    let tl = timeline_of(4);
+    let mut store = InMemoryCheckpointStore::new();
+    store.save(1, artifacts_for(1, compatible_envelope(1, &tl)));
+    let req = RegenPlanner::plan(
+        &tl,
+        &DependencyGraph::new(),
+        &store.list(),
+        RegenRequest::ToEnd { from: 2 },
+        &default_ctx(),
+    )
+    .into_request(
+        JOB,
+        REV,
+        EPOCH,
+        PolicyVersions::default(),
+        PlanArtifacts::default(),
+    );
+    let restore = RestoreConfig {
+        restored: true,
+        drift: false,
+        base_registry: restored_base(BodyId(Uuid::from_u128(0xA0)), BodyId(Uuid::from_u128(0xB0))),
+        base_elements: ElementIndex::new(),
+    };
+    let code = OpFailureCode::GeometryInvalid;
+    let scripts = BTreeMap::from([(2, StepScript::Fail { code })]);
+    let exec = RegenExecutor::new(FakeEngine::new(scripts).with_restore(restore));
+    let mut session = RegenSession::with_timeline(tl);
+    let publisher = SnapshotPublisher::new();
+    let gate = move || (REV, EPOCH);
+    let out = exec
+        .run(req, &mut session, &gate, &CancelToken::new(), &publisher)
+        .await;
+
+    assert!(
+        matches!(out, Outcome::Published(_)),
+        "accepted, got {out:?}"
+    );
+    for step in 0..=1 {
+        assert_eq!(session.timeline.state(step), Some(&StepState::Valid));
+    }
+    assert!(matches!(
+        session.timeline.state(2),
+        Some(StepState::Error { .. })
+    ));
+    assert_eq!(session.timeline.state(3), Some(&StepState::Dirty));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

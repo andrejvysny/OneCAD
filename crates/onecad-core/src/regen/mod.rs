@@ -56,9 +56,10 @@ pub mod variables;
 
 pub use body_lineage::{body_evidence, BodyEvidence, LineageStep};
 pub use checkpoint::{
-    CheckpointArtifact, CheckpointArtifacts, CheckpointEnvelope, CheckpointId, CheckpointMeta,
-    CheckpointRef, CheckpointStore, DriftDetail, DriftSignature, InMemoryCheckpointStore,
-    RestoreResult, StoredCheckpoint, ARTIFACT_SCHEMA_VERSION,
+    CheckpointArtifact, CheckpointArtifacts, CheckpointBudget, CheckpointContext,
+    CheckpointEnvelope, CheckpointId, CheckpointMeta, CheckpointRef, CheckpointStore, DriftDetail,
+    DriftSignature, InMemoryCheckpointStore, RestoreResult, StoredCheckpoint,
+    ARTIFACT_SCHEMA_VERSION,
 };
 pub use engine::{
     is_resolve_edit_context_refusal, mint_element_ids, resolve_edit_context_unsupported,

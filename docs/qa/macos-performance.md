@@ -90,6 +90,47 @@ physical presentation. `PreviewDisplayed` means renderer acceptance, and
 latency. Use separately recorded presentation or external observation evidence
 for visible outcomes; do not derive it from these events.
 
+## Before/after check of the scheduling and memory changes
+
+Build one release bundle from commit `7097e1eb` ("before") and one from the tree under
+test ("after"). Capture both with the same Mac, display, window size, fixture and
+actions, in alternating order, at least three runs each. Stage codes and skip reasons
+are in the [schema](../ios/PERFORMANCE.md#numeric-schema-1). Every desktop UI frame
+that shows the viewport records `CadSubmit` (23) or `CadSkipped` (21), so their sum
+counts those frames. No Apple result exists yet: the expected values come from
+Linux tests without a real GPU.
+
+1. **Orbit.** Open the largest fixture and orbit steadily for 10 s. Count `CadSubmit`
+   and `CadSkipped` with reason 2, and list runs of consecutive skips. Expected after:
+   no reason 2 during the orbit. Reason 1, a busy renderer, can remain.
+2. **Hover.** With one face selected, move slowly over ten faces and stop on each.
+   Expected after: one `CadSubmit` per change of the hovered face or edge, and the
+   selection never blinks. In a Metal frame capture, a hover draw with a still camera
+   has only the CAD pass.
+3. **Held handle.** Drag an Extrude distance, then a Move / Rotate gizmo, and hold each
+   still for 10 s with the button down. Expected after: once the preview has arrived,
+   no new 21 or 23 records, except about two a second while a text cursor blinks.
+   Repeat during a slow Save: the value dragged meanwhile must arrive when it ends.
+4. **Full-screen scale.** Enter full screen on each available display, then shrink the
+   window. Expected after at 2x: a picture at every size, where larger viewports can be
+   softer. A window of 1512x982 points is drawn at 0.875 of native resolution, 1728x1117
+   and 1920x1080 at 0.75, and 2560x1440 at 0.5. Text stays sharp, and the model is
+   sharp again in a small window. Judge the appearance by eye.
+5. **Commit after 40 features.** In an unsaved document with at least 40 features, add
+   three more and time each from Create to the new body, with
+   `RUST_LOG=info,onecad_app=debug`. Expected after: a `checkpoint: automatic` line with
+   `kept=true` follows a commit that replayed eight or more steps and did not end in a
+   sketch, and the next commit is shorter because it starts there. The result of undo
+   and redo must match the "before" build.
+6. **iPad.** With a Release build, drag a fillet or cut value for 10 s, then hold it, then
+   orbit and stop. Expected after: the display link pauses in both still phases, and the
+   next touch draws at once. Then open three documents and trigger a memory warning.
+   The log reports `released_bytes` and, only if the open document needs it,
+   `lowered_scale`. The document, its undo history and the parked tabs must survive.
+
+Record each step as pass, fail or not run, with the raw trace. Do not fill in a missing
+measurement from the expected values.
+
 ## Admitted CPU ownership regressions
 
 The native-host inventory includes `denied_prepare_preserves_viewport_and_retries_after_release`

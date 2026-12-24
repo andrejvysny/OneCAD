@@ -96,7 +96,9 @@ build_rust() {
     local target_dir
     target_dir="$(cargo_target_dir)"
     local args=(build --locked -p onecad-ios --target "$target")
-    [[ "$profile" == "release" ]] && args+=(--release)
+    # onecad-ios also lists an rlib, and Cargo silently drops the release profile's
+    # LTO for such a library. Release therefore asks for the static library alone.
+    [[ "$profile" == "release" ]] && args=(rustc --locked -p onecad-ios --lib --target "$target" --release --crate-type staticlib)
     [[ "$CONFIGURATION" == "Acceptance" ]] && args+=(--features onecad-ios/test-hooks)
 
     # Xcode runs phases with a minimal PATH; rustup's shims live in CARGO_HOME.

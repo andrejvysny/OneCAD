@@ -27,6 +27,12 @@ zip = { workspace = true }
 # §7.2/§7.7). Small, ubiquitous, no_std-capable.
 sha2 = "0.10"
 
+# sha2 0.10 leaves its ARMv8 SHA-256 backend out unless `asm` is on, so Apple builds
+# would hash in software; x86 finds SHA-NI without it. Every crate that hashes shares
+# this one sha2. The digests are the same.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [dev-dependencies]
 insta = { version = "1", features = ["json"] }
 proptest = "1"

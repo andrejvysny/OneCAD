@@ -219,6 +219,7 @@ async fn a_refusal_at_step_one_never_starts_from_a_checkpoint() {
         element_map_partition: vec![],
         signatures: sigs(0),
         history_prefix_hash: onecad_core::regen::history_prefix_hash(below),
+        context: None,
     };
     rt.checkpoints.save(0, artifacts);
     let request = RegenRequest::RevertToEnd { from: 1 };
@@ -254,6 +255,7 @@ async fn an_evicted_checkpoint_keeps_the_refusal_above_it() {
         history_prefix_hash: onecad_core::regen::history_prefix_hash(
             &rt.regen.timeline.records()[..2],
         ),
+        context: None,
     };
     rt.checkpoints.save(1, artifacts);
     backend.plan_claims.lock().unwrap().clear();

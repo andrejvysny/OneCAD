@@ -12,6 +12,8 @@
 
 #include <TopoDS_Shape.hxx>
 
+#include "kernel/validation/ShapeMemo.h"
+
 namespace onecad::session {
 
 // Counts + bounds + volume of one body shape. Counts use TopExp::MapShapes (each
@@ -23,6 +25,8 @@ struct ShapeMetrics {
     std::array<double, 3> bbox_min{0.0, 0.0, 0.0};
     std::array<double, 3> bbox_max{0.0, 0.0, 0.0};
     double volume = 0.0;  // BRepGProp::VolumeProperties Mass (mm^3); 0 if no solid
+
+    bool operator==(const ShapeMetrics&) const = default;
 };
 
 // Compute the metrics of `shape`. A null shape yields all-zero metrics.
@@ -31,5 +35,9 @@ ShapeMetrics compute_shape_metrics(const TopoDS_Shape& shape);
 // Volume (mm^3) of a shape via BRepGProp::VolumeProperties — the corpus's
 // load-bearing assertion (extrude Blind ⇒ 2000, ThroughAll cut ⇒ 3750, …).
 double shape_volume(const TopoDS_Shape& shape);
+
+// Volume and centre of mass from ONE default `BRepGProp::VolumeProperties` run, whose
+// mass is what `shape_volume` reports. Remembered by the plan's shape memo.
+kernel::validation::VolumeProperties volume_properties(const TopoDS_Shape& shape);
 
 }  // namespace onecad::session

@@ -619,6 +619,11 @@ public:
     std::optional<std::unordered_map<EntityID, EntityConstrainedState>>
     entityConstrainedStates() const;
 
+    /// Announces that `entityConstrainedStates` follows the next `solve`, so its
+    /// analysis may run beside that solve's diagnosis. Timing only: without the
+    /// announcement the read computes the same answer itself.
+    void expectEntityConstrainedStates() { entityStatesExpected_ = true; }
+
     /**
      * @brief True when some entity carries an INTERNAL solver coupling — an arc
      *        whose endpoints are real points bound by arc rules (W0b), or a
@@ -777,6 +782,7 @@ private:
     // Solver (PlaneGCS wrapper)
     std::unique_ptr<ConstraintSolver> solver_;
     bool solverDirty_ = true;  // Needs rebuild if true
+    bool entityStatesExpected_ = false;
     std::vector<ConstraintID> lastConflictingConstraints_;
 
     // Cached DOF calculation

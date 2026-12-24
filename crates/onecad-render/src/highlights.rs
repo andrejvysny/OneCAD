@@ -111,6 +111,16 @@ impl PreparedHighlights {
     pub fn is_empty(&self) -> bool {
         self.draws.is_empty()
     }
+    /// Retained CPU capacities, for a host that admitted a larger bound before preparing.
+    pub fn cpu_bytes(&self) -> Result<u64, RenderError> {
+        add(
+            self.metadata_bytes()?,
+            mul(
+                self.boundaries.capacity() as u64,
+                std::mem::size_of::<[f32; 6]>() as u64,
+            )?,
+        )
+    }
     pub(crate) fn metadata_bytes(&self) -> Result<u64, RenderError> {
         mul(
             (self.draws.capacity() + self.boundary_draws.capacity()) as u64,
@@ -206,6 +216,15 @@ pub(crate) fn highlight_budget(
 }
 
 impl Renderer {
+    /// `preparation_budget` for the successor of the shown highlight, which makes room for it
+    /// when both do not fit.
+    pub fn highlight_preparation_budget(&self) -> PreparationBudget {
+        let mut budget = self.preparation_budget();
+        budget.resident.geometry_bytes -= self.highlight_gpu_bytes();
+        budget.resident.resident_metadata_bytes -= self.highlight_metadata_bytes();
+        budget
+    }
+
     pub fn replace_highlights(&mut self, prepared: PreparedHighlights) -> Result<(), RenderError> {
         self.require_idle()?;
         prepared.validate_scene(self.scene_identity)?;
@@ -219,23 +238,33 @@ impl Renderer {
             2 * std::mem::size_of::<FrameU>() as u64
                 + (prepared.boundaries.len() as u64 * 24).max(64)
         };
-        let mut estimate = highlight_budget(
-            self.preparation_budget(),
-            prepared.metadata_bytes()?,
-            gpu_bytes,
-        )?;
-        estimate = self.limits.check(
-            MemoryEstimate {
-                cpu_prepared_bytes: add(
-                    estimate.cpu_prepared_bytes,
-                    mul(prepared.boundaries.capacity() as u64, 24)?,
-                )?,
-                ..estimate
-            },
-            MemoryEstimate::default(),
-        )?;
-        estimate.geometry_bytes -= self.highlight_gpu_bytes();
-        estimate.resident_metadata_bytes -= self.highlight_metadata_bytes();
+        let admit = |budget: PreparationBudget| {
+            let estimate = highlight_budget(budget, prepared.metadata_bytes()?, gpu_bytes)?;
+            budget.limits.check(
+                MemoryEstimate {
+                    cpu_prepared_bytes: add(
+                        estimate.cpu_prepared_bytes,
+                        mul(prepared.boundaries.capacity() as u64, 24)?,
+                    )?,
+                    ..estimate
+                },
+                MemoryEstimate::default(),
+            )
+        };
+        let estimate = match admit(self.preparation_budget()) {
+            Ok(mut estimate) => {
+                estimate.geometry_bytes -= self.highlight_gpu_bytes();
+                estimate.resident_metadata_bytes -= self.highlight_metadata_bytes();
+                estimate
+            }
+            // Both do not fit: the shown one goes first.
+            Err(RenderError::Budget(_)) if self.highlights.is_some() => {
+                let estimate = admit(self.highlight_preparation_budget())?;
+                self.highlights = None;
+                estimate
+            }
+            Err(error) => return Err(error),
+        };
         let gpu = Gpu {
             device: &self.device,
             queue: &self.queue,
@@ -259,6 +288,9 @@ impl Renderer {
         self.estimate.resident_metadata_bytes -= self.highlight_metadata_bytes();
         self.highlights = None;
         Ok(())
+    }
+    pub fn has_highlights(&self) -> bool {
+        self.highlights.is_some()
     }
     pub(crate) fn highlight_gpu_bytes(&self) -> u64 {
         self.highlights.as_ref().map_or(0, GpuHighlights::gpu_bytes)

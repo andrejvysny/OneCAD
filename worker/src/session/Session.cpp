@@ -6,8 +6,10 @@
 #include <utility>
 
 #include "ops/GearOp.h"
+#include "session/BodyMetrics.h"
 #include "session/ClassifyElement.h"
 #include "session/HistoryHash.h"
+#include "session/PrivateShapes.h"
 #include "util/Log.h"
 
 namespace onecad::session {
@@ -144,6 +146,23 @@ std::optional<ErrorInfo> stage_binding(const BodyStore& bodies,
                             binding.anchor);
     return std::nullopt;
 }
+
+// SCHEMA §7.7: a plan that runs an ImportStep reads the source claims of that import again,
+// and the process-wide claim budget has to hold the head and the plan that will take its
+// place. A checkpoint from the plan's first step on holds a third set. Rust drops the same
+// steps, so it never asks for one of them.
+std::optional<std::uint64_t> first_step_of_import_plan(const nlohmann::json& plan) {
+    if (!plan.is_object() || !plan.contains("ops") || !plan["ops"].is_array()) return std::nullopt;
+    std::optional<std::uint64_t> first;
+    bool imports = false;
+    for (const auto& op : plan["ops"]) {
+        if (!op.contains("stepIndex") || !op["stepIndex"].is_number_unsigned()) continue;
+        const auto step = op["stepIndex"].get<std::uint64_t>();
+        first = std::min(first.value_or(step), step);
+        imports = imports || (op.contains("opType") && op["opType"] == "ImportStep");
+    }
+    return imports ? first : std::nullopt;
+}
 }  // namespace
 
 void Session::open(std::string document_id, std::uint64_t document_revision,
@@ -161,6 +180,7 @@ void Session::open(std::string document_id, std::uint64_t document_revision,
     input_evidence_.clear();
     topology_owners_ = std::make_shared<const TopologyOwnerLedger>();
     gear_bodies_.clear();
+    retained_meshes_.clear();
     sketches_.clear();
     scratch_.reset();
     snapshot_counter_ = 0;
@@ -171,6 +191,8 @@ void Session::open(std::string document_id, std::uint64_t document_revision,
 void Session::close() {
     std::lock_guard<std::mutex> lk(mu_);
     open_ = false;
+    retained_meshes_.clear();  // nobody is left to fetch them
+    if (scratch_.has_value()) scratch_->retained_meshes.clear();
     // Fencing tokens left as last-seen so a late stamp stays consistent; a fresh
     // OpenSession resets everything.
 }
@@ -188,6 +210,7 @@ std::uint64_t Session::reset() {
     input_evidence_.clear();
     topology_owners_ = std::make_shared<const TopologyOwnerLedger>();
     gear_bodies_.clear();
+    retained_meshes_.clear();
     sketches_.clear();
     scratch_.reset();
     snapshot_counter_ = 0;
@@ -324,12 +347,24 @@ FenceOutcome Session::fence_and_clone(std::uint64_t job_id,
                                {"actual", restored_base_->history_prefix_hash}});
             return out;
         }
+        // The plan's operations write into the shapes they are given, and the slot and
+        // the checkpoint behind it serve later plans: it works on a copy of its own.
+        CheckpointState own = with_private_shapes(restored_base_->state);
+        if (!bind_source_faces(own)) {
+            out.status = FenceOutcome::Status::Error;
+            out.error = ErrorInfo{"OP_FAILED",
+                                  "ExecutePlan: the restored base cannot be copied: source "
+                                  "identity admission exhausted",
+                                  /*retriable=*/true, nlohmann::json::object()};
+            return out;
+        }
+        retained_meshes_.clear();
         out.status = FenceOutcome::Status::Ok;
-        out.cloned_bodies = restored_base_->state.bodies;          // value copy of the base
-        out.cloned_partition = restored_base_->state.partition;    // value copy of the base
-        out.cloned_input_evidence = restored_base_->state.input_evidence;
-        out.cloned_topology_owners = restored_base_->state.topology_owners;
-        out.cloned_gear_bodies = restored_base_->state.gear_bodies;
+        out.cloned_bodies = std::move(own.bodies);
+        out.cloned_partition = std::move(own.partition);
+        out.cloned_input_evidence = std::move(own.input_evidence);
+        out.cloned_topology_owners = std::move(own.topology_owners);
+        out.cloned_gear_bodies = std::move(own.gear_bodies);
         out.prepared_snapshot_id = ++snapshot_counter_;
         return out;
     }
@@ -374,6 +409,7 @@ FenceOutcome Session::fence_and_clone(std::uint64_t job_id,
     // no prior-head body survives into the scratch's starting state. An incremental
     // plan clones the live head (BodyStore + partition value-copied — TopoDS_Shape /
     // handle copies).
+    retained_meshes_.clear();  // a new plan: the last one's unsent meshes are done for
     out.status = FenceOutcome::Status::Ok;
     if (from_zero) {
         out.cloned_bodies = BodyStore{};                          // empty base (D5)
@@ -382,6 +418,7 @@ FenceOutcome Session::fence_and_clone(std::uint64_t job_id,
         out.cloned_topology_owners = TopologyOwnerLedger{};
         out.cloned_gear_bodies.clear();                            // empty base (D5)
     } else {
+        unshare_checkpoints();
         out.cloned_bodies = bodies_;        // value copy of the live head
         out.cloned_partition = partition_;  // value copy of the live head
         out.cloned_input_evidence = input_evidence_;
@@ -445,6 +482,7 @@ AcceptOutcome Session::accept_prepared(std::uint64_t job_id,
     for (const auto& [body_id, info] : scratch_->gear_bodies) {
         if (bodies_.get(body_id) != nullptr) gear_bodies_[body_id] = info;
     }
+    retained_meshes_ = std::move(scratch_->retained_meshes);
     history_prefix_hash_ = scratch_->history_prefix_hash;  // opaque; never recomputed
     snapshot_id_ = scratch_->prepared_snapshot_id;
     // D4: ADOPT the accepted plan's documentRevision as the head (Rust-owned edit
@@ -465,12 +503,16 @@ AcceptOutcome Session::accept_prepared(std::uint64_t job_id,
         restored_base_->checkpoint_id == scratch_->base_checkpoint_id) {
         restored_base_.reset();
     }
+    if (const auto step = first_step_of_import_plan(scratch_->plan)) {
+        checkpoints_.erase(checkpoints_.lower_bound(*step), checkpoints_.end());
+    }
     scratch_.reset();
     return out;
 }
 
 BodyStore Session::bodies_copy() const {
     std::lock_guard<std::mutex> lk(mu_);
+    unshare_checkpoints();
     return bodies_;  // value copy (handle copies)
 }
 
@@ -501,7 +543,18 @@ std::optional<PublishedStateSnapshot> Session::published_state_at(
     if (head_snapshot_id) *head_snapshot_id = snapshot_id_;
     if (head_worker_epoch) *head_worker_epoch = worker_epoch_;
     if (expected_snapshot_id && snapshot_id_ != *expected_snapshot_id) return std::nullopt;
+    unshare_checkpoints();
     return PublishedStateSnapshot{snapshot_id_, bodies_, partition_, topology_owners_};
+}
+
+std::optional<tess::BodyMesh> Session::take_retained_mesh(const MeshKey& key) {
+    std::lock_guard<std::mutex> lk(mu_);
+    return retained_meshes_.take(key);
+}
+
+bool Session::has_retained_meshes() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return !retained_meshes_.empty();
 }
 
 BindElementsOutcome Session::bind_element_ids(
@@ -584,13 +637,31 @@ void Session::evict_checkpoints(std::uint64_t saved,
     }
 }
 
+void Session::unshare_checkpoints() const {
+    for (auto& [step, kept] : checkpoints_) {
+        if (kept.own_shapes) continue;
+        kept.state = with_private_shapes(kept.state);
+        kept.own_shapes = true;
+    }
+}
+
 CheckpointState Session::save_checkpoint(std::uint64_t step,
                                          const std::optional<std::set<std::uint64_t>>& retain) {
     std::lock_guard<std::mutex> lk(mu_);
-    CheckpointState st{bodies_, partition_, input_evidence_, *topology_owners_,
-                       history_prefix_hash_, gear_bodies_};
+    CheckpointState st;
+    st.bodies = bodies_;
+    st.partition = partition_;
+    st.input_evidence = input_evidence_;
+    st.topology_owners = *topology_owners_;
+    st.history_prefix_hash = history_prefix_hash_;
+    st.gear_bodies = gear_bodies_;
+    // Operations are previewed and probed on the head, and OCCT writes into the shapes
+    // it is given. A head written into since its plan is no replay of its history, and
+    // a checkpoint would hand that to every plan built on it.
+    st.retained = unchanged_since_measured(bodies_);
     // Supersede any earlier checkpoint at this step.
-    checkpoints_[step] = RetainedCheckpoint{st, ++checkpoint_save_counter_};
+    checkpoints_.erase(step);
+    if (st.retained) checkpoints_[step] = RetainedCheckpoint{st, ++checkpoint_save_counter_};
     evict_checkpoints(step, retain);
     return st;
 }
@@ -605,6 +676,7 @@ RestoreOutcome Session::restore_checkpoint(std::uint64_t step, const std::string
         out.restored = false;  // absent (e.g. post-restart) ⇒ Rust replays from 0
         return out;
     }
+    unshare_checkpoints();
     const CheckpointState& st = it->second.state;
     if (st.solver_policy_version != policy::kSolverPolicyVersion) {
         out.restored = false;
@@ -617,6 +689,9 @@ RestoreOutcome Session::restore_checkpoint(std::uint64_t step, const std::string
         out.drift_detected = true;
         return out;
     }
+    // The plan gets shapes of its own (`fence_and_clone`). When its source ledger could
+    // not be reserved, a replay is the answer, not a plan that fails.
+    if (!st.topology_owners.source_ledger().can_remap()) return out;
     // WP-H (§7.7): install into the RESTORED-BASE SLOT, not the head. `bodies_`,
     // `partition_`, `gear_bodies_`, `history_prefix_hash_` and `snapshot_id_` are
     // all left exactly as they were, so an unfenced Tessellate or export between

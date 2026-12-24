@@ -12,7 +12,6 @@ use onecad_scene::{
 use std::{
     collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    sync::Arc,
 };
 
 pub(super) async fn capture(
@@ -99,17 +98,8 @@ pub(super) async fn capture(
                     crate::budget::MAX_DISPLAY_SCENE_BYTES,
                     "scene checked geometry",
                 )?;
-                let mut geometry = SceneBody::new(
-                    source,
-                    generation,
-                    Arc::from(bytes.as_slice()),
-                    MeshLimits::default(),
-                )
-                .map_err(|e| e.to_string())?;
-                let bytes = geometry.geometry_bytes().map_err(|e| e.to_string())?;
-                geometry
-                    .retain_geometry(source_pool.carve(bytes)?)
-                    .map_err(|e| e.to_string())?;
+                let geometry =
+                    super::checked_body(backend, source, generation, &bytes, source_pool)?;
                 definitions.insert(key.clone(), geometry);
             }
             let geometry = definitions
@@ -215,6 +205,7 @@ pub(super) async fn unchanged(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     #[test]
     fn repeated_body_budget_refuses_before_instance_allocation() {
         assert!(checked_instance_count(0, std::iter::repeat_n(2, 128)).is_ok());

@@ -77,10 +77,10 @@ use onecad_core::io::IoError;
 use onecad_core::math::{Vec2, Vec3};
 use onecad_core::regen::{
     isolation_scope, mint_element_ids, AcquireRequest, BindElementIdsRequest, CancelToken,
-    CheckpointArtifacts, CheckpointStore, ElementBinding, EngineError, GeometryEngine,
-    InMemoryCheckpointStore, Lod, MeshKey, MeshSink, ModelSnapshot, Outcome, Pick, PlanArtifacts,
-    PlanContext, PlanRequest, PolicyVersions, RefResolution, RegenExecutor, RegenPlan,
-    RegenPlanner, RegenRequest, RegenSession, RepairSummary, ResolveOutcome, ResolveRef,
+    CheckpointArtifacts, CheckpointContext, CheckpointStore, ElementBinding, EngineError,
+    GeometryEngine, InMemoryCheckpointStore, Lod, MeshKey, MeshSink, ModelSnapshot, Outcome, Pick,
+    PlanArtifacts, PlanContext, PlanRequest, PolicyVersions, RefResolution, RegenExecutor,
+    RegenPlan, RegenPlanner, RegenRequest, RegenSession, RepairSummary, ResolveOutcome, ResolveRef,
     ResolveRequest, Signature, SnapshotPublisher, StoppedReason, TessellateSpec,
     UnresolvedVariable,
 };
@@ -521,6 +521,13 @@ pub struct CheckpointTicket {
     /// mint is adopted, but a discarded mint leaves all of them on offer.
     retain_steps: Vec<usize>,
     fencing: (DocumentRevision, WorkerEpoch),
+    /// The head's Rust-side state, stored with the artifacts it belongs to.
+    context: CheckpointContext,
+    /// Nobody asked for this one ([`automatic_checkpoint`]): the history its artifacts
+    /// must describe.
+    automatic: Option<onecad_core::regen::HistoryPrefixHash>,
+    /// See [`DocumentRuntime::checkpoint_users`].
+    _user: Arc<()>,
 }
 
 impl CheckpointTicket {
@@ -871,12 +878,13 @@ pub struct DocumentRuntime {
     /// The op inputs known to bind on the history they stand on; every plan claims
     /// from below the first shown one that is not.
     accepted_inputs: accepted_inputs::AcceptedInputs,
-    /// The regen checkpoint cache (SCHEMA §7.7). Populated by
-    /// [`take_checkpoint_at_head`](Self::take_checkpoint_at_head) (policy: on explicit
-    /// `save_document` only — the cheapest sound policy). [`begin_regen`](Self::begin_regen)
-    /// hands its metadata to the planner so a post-checkpoint edit regens incrementally
-    /// (RestoreCheckpoint) instead of from 0. A **disposable cache**: an incompatible
-    /// or unavailable checkpoint degrades to replay, never a wrong result (Invariant 7).
+    /// The regen checkpoint cache (SCHEMA §7.7). Populated by an explicit save
+    /// ([`take_checkpoint_at_head`](Self::take_checkpoint_at_head)), by a published
+    /// rollback, and by long replays ([`automatic_checkpoint`]).
+    /// [`begin_regen`](Self::begin_regen) hands its metadata to the planner so a
+    /// post-checkpoint edit regens incrementally (RestoreCheckpoint) instead of from 0.
+    /// A **disposable cache**: an incompatible or unavailable checkpoint degrades to
+    /// replay, never a wrong result (Invariant 7).
     ///
     /// **In-session only** (V2 policy): never persisted, never loaded from a container.
     /// The worker's restore map lives inside one worker session, so a checkpoint that
@@ -884,6 +892,9 @@ pub struct DocumentRuntime {
     /// the container and bought a guaranteed replay detour. Bounded + truncation-evicted
     /// by [`InMemoryCheckpointStore`].
     checkpoints: InMemoryCheckpointStore,
+    /// Shared with every mint and every regen that is not over: an unasked mint and a
+    /// release wait their turn instead of pulling the steps those rely on.
+    checkpoint_users: Arc<()>,
     /// Whether the most recent [`begin_regen`](Self::begin_regen) compiled a
     /// checkpoint-accelerated plan (observability for tests / diagnostics).
     last_regen_used_checkpoint: bool,
@@ -1236,7 +1247,8 @@ impl DocumentRuntime {
             refused_anchors: refused_anchors::RefusedAnchors::default(),
             refused_notice_shown: false,
             accepted_inputs,
-            checkpoints: InMemoryCheckpointStore::new(),
+            checkpoints: InMemoryCheckpointStore::with_budget(automatic_checkpoint::HOST_BUDGET),
+            checkpoint_users: Arc::new(()),
             last_regen_used_checkpoint: false,
             unaccepted_edit: None,
             regen_requested_at: 0,
@@ -2370,7 +2382,7 @@ impl DocumentRuntime {
         let checkpoint_metas = if claims_from_start || self.regen.elements.has_quarantined() {
             Vec::new()
         } else {
-            self.checkpoints.list()
+            self.offered_checkpoints()
         };
         // SCHEMA §7.3 `TransformBody` edit-safety gate: a seeded NeedsRepair step's
         // refs may only re-resolve through the repair flow, so the plan stops
@@ -2402,7 +2414,7 @@ impl DocumentRuntime {
             }
             Some(s) => Some(s - 1),
         };
-        let plan = RegenPlanner::plan_with_ceiling(
+        let mut plan = RegenPlanner::plan_with_ceiling(
             &self.regen.timeline,
             &graph,
             &checkpoint_metas,
@@ -2410,6 +2422,11 @@ impl DocumentRuntime {
             &ctx,
             ceiling,
         );
+        // An empty plan publishes nothing: with only suppressed steps above it, a checkpoint
+        // would leave what an undo or the rollback bar took away on screen.
+        if plan.is_empty() && plan.restore.is_some() {
+            plan = RegenPlanner::without_checkpoint(&self.regen.timeline, plan.target_step);
+        }
         if plan.is_empty() {
             self.last_regen_used_checkpoint = false;
             // TRUST F2: an empty op list is NOT always "nothing to do". When the request
@@ -2449,7 +2466,10 @@ impl DocumentRuntime {
         // ⇒ replay-from-0 (Invariant 7).
         self.last_regen_used_checkpoint = plan_req.base_checkpoint.is_some();
         if let Some(cp) = &plan_req.base_checkpoint {
-            if let Some(stored) = self.checkpoints.load(cp.step_index) {
+            if let Some(mut stored) = self.checkpoints.load(cp.step_index) {
+                if let Some(context) = &mut stored.artifacts.context {
+                    context.rebase_elements(&self.regen.elements);
+                }
                 plan_req.base_checkpoint_artifacts = Some(stored.artifacts);
             }
         }
@@ -2498,6 +2518,7 @@ impl DocumentRuntime {
             scratch: self.clone_regen_session(),
             fencing: self.fencing.clone(),
             publisher: self.publisher.clone(),
+            checkpoints_in_use: self.checkpoint_users.clone(),
             instance: self.instance,
             expected: (plan_rev, epoch),
             lod: DISPLAY_LOD,
@@ -2555,6 +2576,7 @@ impl DocumentRuntime {
             scratch: self.clone_regen_session(),
             fencing: self.fencing.clone(),
             publisher: self.publisher.clone(),
+            checkpoints_in_use: self.checkpoint_users.clone(),
             instance: self.instance,
             expected: (plan_rev, epoch),
             lod: DISPLAY_LOD,
@@ -2754,6 +2776,7 @@ impl DocumentRuntime {
             scratch: self.clone_regen_session(),
             fencing: self.fencing.clone(),
             publisher: self.publisher.clone(),
+            checkpoints_in_use: self.checkpoint_users.clone(),
             instance: self.instance,
             expected: (plan_rev, epoch),
             lod: DISPLAY_LOD,
@@ -2843,6 +2866,10 @@ impl DocumentRuntime {
         // into EVERY outcome — including Superseded/Failed — for commit correlation.
         let source_revision = expected.0 .0;
         let same_instance = instance == self.instance;
+        // The worker accepted whatever published, also when this document moved on since.
+        if let (true, Outcome::Published(snap)) = (same_instance, &outcome) {
+            self.drop_checkpoints_of_earlier_imports(snap, scratch.timeline.records());
+        }
         if !same_instance {
             tracing::warn!(
                 job = %job,
@@ -4523,9 +4550,9 @@ impl DocumentRuntime {
 
     // ── Checkpoints (SCHEMA §7.7) ────────────────────────────────────────────
 
-    /// Takes a checkpoint of the current head into the cache (the SaveCheckpoint
-    /// policy: on explicit `save_document` only — the cheapest sound policy, so a save
-    /// is the natural moment a durable acceleration base is minted). No-op unless
+    /// Takes a checkpoint of the current head into the cache, on request: an explicit
+    /// `save_document`. The regen driver mints its own ([`automatic_checkpoint`], and a
+    /// published rollback's). No-op unless
     /// [`prepare_checkpoint`](Self::prepare_checkpoint) admits the mint. Best-effort:
     /// a worker failure skips the checkpoint (the cache is disposable — Invariant 7).
     pub async fn take_checkpoint_at_head(&mut self) {
@@ -4574,11 +4601,12 @@ impl DocumentRuntime {
         // The worker head must be the fully-regenerated document head (its last valid
         // step == head_step), else a checkpoint keyed at head_step would mis-describe
         // the worker's actual geometry.
-        if self.latest_snapshot.as_ref().and_then(|s| s.step_index) != Some(head_step) {
+        let head = self.latest_snapshot.as_ref()?;
+        if head.step_index != Some(head_step) {
             tracing::info!(
                 "checkpoint: SKIPPED at save — head step {head_step} not fully regenerated \
                  (snapshot step {:?}); the save proceeds without an acceleration base",
-                self.latest_snapshot.as_ref().and_then(|s| s.step_index)
+                head.step_index
             );
             return None;
         }
@@ -4601,6 +4629,9 @@ impl DocumentRuntime {
             step: head_step,
             retain_steps: self.checkpoint_steps(),
             fencing,
+            context: self.checkpoint_context(head, head_step),
+            automatic: None,
+            _user: self.checkpoint_users.clone(),
         })
     }
 
@@ -4608,7 +4639,11 @@ impl DocumentRuntime {
     /// A fencing move since [`prepare_checkpoint`](Self::prepare_checkpoint) means the
     /// artifacts no longer describe the head — a logged skip, never an error (the
     /// cache is disposable, Invariant 7).
-    pub fn adopt_checkpoint(&mut self, ticket: CheckpointTicket, artifacts: CheckpointArtifacts) {
+    pub fn adopt_checkpoint(
+        &mut self,
+        ticket: CheckpointTicket,
+        mut artifacts: CheckpointArtifacts,
+    ) {
         if self.fencing.get() != ticket.fencing {
             tracing::info!(
                 "checkpoint: DISCARDED at step {} — fencing moved during SaveCheckpoint \
@@ -4628,7 +4663,19 @@ impl DocumentRuntime {
         if let Some(env) = artifacts.representative_envelope() {
             self.occt_fingerprint = env.occt_fingerprint.clone();
         }
-        self.checkpoints.save(ticket.step, artifacts);
+        // A context for other bodies than the worker saved would restore phantoms.
+        let same_bodies = ticket.context.bodies.bodies().len() == artifacts.artifacts.len()
+            && artifacts
+                .artifacts
+                .iter()
+                .all(|saved| ticket.context.bodies.contains(saved.envelope.body));
+        artifacts.context = same_bodies.then_some(ticket.context);
+        match ticket.automatic {
+            Some(history) => self.adopt_automatic_checkpoint(ticket.step, &history, artifacts),
+            None => {
+                self.checkpoints.save(ticket.step, artifacts);
+            }
+        }
     }
 
     /// Whether the most recent [`begin_regen`](Self::begin_regen) compiled a
@@ -6989,6 +7036,8 @@ pub struct PreparedRegen {
     scratch: RegenSession,
     fencing: Arc<FencingCell>,
     publisher: Arc<SnapshotPublisher>,
+    /// See [`DocumentRuntime::checkpoint_users`].
+    checkpoints_in_use: Arc<()>,
     /// The [`DocumentRuntime::instance`] this regen was compiled against — phase 3
     /// commits only back into that same runtime.
     instance: Uuid,
@@ -7299,6 +7348,7 @@ impl PreparedRegen {
             mut scratch,
             fencing,
             publisher,
+            checkpoints_in_use: _in_use,
             instance,
             mut expected,
             lod,
@@ -7333,6 +7383,11 @@ impl PreparedRegen {
         let outcome = match work {
             PreparedWork::Plan { plan_req, engine } => {
                 let gate = move || fencing.get();
+                let base = plan_req
+                    .base_checkpoint_artifacts
+                    .as_ref()
+                    .and_then(|artifacts| artifacts.context.as_ref())
+                    .map(|context| context.diagnostics_by_step.clone());
                 // The executor deposits the terminal prepare's inline meshes here on a
                 // PUBLISH; phase 3 decides whether that publish actually commits.
                 let executor = RegenExecutor::new(*engine).with_mesh_sink(mesh_sink.clone());
@@ -7341,10 +7396,11 @@ impl PreparedRegen {
                 } else {
                     executor
                 };
-                executor
+                let outcome = executor
                     .run(*plan_req, &mut scratch, &gate, &cancel, &publisher)
                     .instrument(span.clone())
-                    .await
+                    .await;
+                checkpoint_base::with_base_diagnostics(outcome, base)
             }
             PreparedWork::Clear {
                 target,
@@ -8306,6 +8362,8 @@ fn element_ref_input(op: &Operation, index: usize) -> Option<&ElementRef> {
 mod accepted_inputs;
 mod anchor_staleness;
 mod assembly_budget;
+mod automatic_checkpoint;
+mod checkpoint_base;
 pub mod component_execution;
 pub mod deletion;
 mod edit_operands;

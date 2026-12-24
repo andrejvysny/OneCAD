@@ -9,6 +9,7 @@ use super::{
     review::{Review, STALE},
 };
 use crate::library_catalog::draft::ParamDraft;
+use std::sync::Arc;
 
 /// What the listing was last requested for; any change asks again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +66,7 @@ pub(crate) struct State {
     plan: Option<Inflight>,
     mutation: Option<Pending>,
     stamp: Option<Stamp>,
-    items: Vec<InstanceView>,
+    items: Arc<Vec<InstanceView>>,
     listed: u64,
     list_error: Option<String>,
     pub edit: Option<Edit>,
@@ -76,6 +77,14 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn items(&self) -> &[InstanceView] {
         &self.items
+    }
+    /// The shown listing; every reply brings a new one.
+    pub(crate) fn listing(&self) -> &Arc<Vec<InstanceView>> {
+        &self.items
+    }
+    #[cfg(test)]
+    pub(crate) fn show_listing(&mut self, items: Vec<InstanceView>) {
+        self.items = Arc::new(items);
     }
     pub(crate) fn find(&self, record_id: &str) -> Option<&InstanceView> {
         self.items.iter().find(|v| v.dto.record_id == record_id)
@@ -212,7 +221,7 @@ impl State {
     fn listed_reply(&mut self, result: Result<Reply, String>) -> Outcome {
         match result {
             Ok(Reply::Listed(items)) => {
-                self.items = items;
+                self.items = Arc::new(items);
                 self.listed += 1;
                 self.list_error = None;
                 self.reseed_edit();

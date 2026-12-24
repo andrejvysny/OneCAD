@@ -5,6 +5,12 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Local package registry and capability-restricted portable extension sandbox"
 
+[features]
+default = ["sandbox"]
+# The Wasmtime guest runtime. A host without it (iPadOS, where no package can be
+# installed) keeps the registry and refuses to validate or run a guest.
+sandbox = ["dep:wasmtime"]
+
 [dependencies]
 onecad-extension-api = { workspace = true }
 serde = { workspace = true }
@@ -14,7 +20,7 @@ sha2 = { workspace = true }
 cap-std = "4"
 cap-fs-ext = "4"
 # Keep the sandbox engine on a maintained release with current security patches.
-wasmtime = { version = "50", default-features = false, features = ["std", "runtime", "cranelift", "component-model"] }
+wasmtime = { version = "50", default-features = false, features = ["std", "runtime", "cranelift", "component-model"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"
@@ -27,3 +33,12 @@ zip = { workspace = true }
 # Only desktop integration tests require the process-backed worker.
 [target.'cfg(not(target_os = "ios"))'.dev-dependencies]
 onecad-app = { workspace = true, features = ["sidecar"] }
+
+# These suites execute guests.
+[[test]]
+name = "sandbox_registry"
+required-features = ["sandbox"]
+
+[[test]]
+name = "bambu_pipeline"
+required-features = ["sandbox"]

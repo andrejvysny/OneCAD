@@ -65,12 +65,9 @@ fn edge_uses(
         let c = mesh
             .position(indices[2] as usize)
             .ok_or(RenderError::Mesh("silhouette position"))?;
-        let points = [a, b, c];
+        let keys = [key(a)?, key(b)?, key(c)?];
         for index in 0..3 {
-            let a = points[index];
-            let b = points[(index + 1) % 3];
-            let ka = key(a)?;
-            let kb = key(b)?;
+            let (ka, kb) = (keys[index], keys[(index + 1) % 3]);
             if ka == kb {
                 continue;
             }
@@ -86,9 +83,9 @@ fn edge_uses(
     Ok(())
 }
 
-fn geometry(mesh: &MeshView<'_>, edge: EdgeUse) -> Result<[[f32; 3]; 3], RenderError> {
+fn geometry(mesh: &MeshView<'_>, triangle: u32, edge: u32) -> Result<[[f32; 3]; 3], RenderError> {
     let indices = mesh
-        .triangle(edge.triangle as usize)
+        .triangle(triangle as usize)
         .ok_or(RenderError::Mesh("silhouette triangle"))?;
     let mut points = [[0.0; 3]; 3];
     for (point, index) in points.iter_mut().zip(indices) {
@@ -101,52 +98,121 @@ fn geometry(mesh: &MeshView<'_>, edge: EdgeUse) -> Result<[[f32; 3]; 3], RenderE
         .normalize_or_zero()
         .to_array();
     Ok([
-        points[edge.edge as usize],
-        points[(edge.edge as usize + 1) % 3],
+        points[edge as usize],
+        points[(edge as usize + 1) % 3],
         normal,
     ])
 }
 
-fn visit(mesh: &MeshView<'_>, mut emit: impl FnMut(SilEdge)) -> Result<usize, RenderError> {
-    let mut uses = Vec::new();
-    let capacity = scratch_bytes(mesh)? / std::mem::size_of::<EdgeUse>() as u64;
-    uses.try_reserve_exact(capacity as usize)
-        .map_err(|_| RenderError::Budget("silhouette scratch"))?;
-    let mut count = 0;
-    for face in 0..mesh.header().face_count {
-        let span = mesh
-            .face_range(face as usize)
-            .ok_or(RenderError::Mesh("silhouette face"))?;
-        edge_uses(mesh, span.first, span.count, &mut uses)?;
-        let mut first = 0;
-        while first < uses.len() {
-            let mut end = first + 1;
-            while end < uses.len() && uses[end].key == uses[first].key {
-                end += 1;
+/// An edge its face folds along: a candidate before packing, at a quarter of the packed size.
+#[derive(Clone, Copy)]
+struct Crease {
+    triangle: u32,
+    edge: u32,
+    neighbor: u32,
+}
+
+impl Crease {
+    fn pack(self, mesh: &MeshView<'_>) -> Result<SilEdge, RenderError> {
+        let [a, b, n0] = geometry(mesh, self.triangle, self.edge)?;
+        let [_, _, n1] = geometry(mesh, self.neighbor, 0)?;
+        Ok(SilEdge { a, b, n0, n1 })
+    }
+}
+
+/// The candidates of one mesh, found by a single pass so that admission can count them
+/// before their packed array exists.
+pub(crate) struct Candidates(Vec<Crease>);
+
+impl Candidates {
+    /// Refuses as soon as the packed candidates would not fit `maximum_bytes`.
+    pub fn find(mesh: &MeshView<'_>, maximum_bytes: u64) -> Result<Self, RenderError> {
+        #[cfg(test)]
+        passes::record();
+        let mut uses = Vec::new();
+        let capacity = scratch_bytes(mesh)? / std::mem::size_of::<EdgeUse>() as u64;
+        uses.try_reserve_exact(capacity as usize)
+            .map_err(|_| RenderError::Budget("silhouette scratch"))?;
+        // Every candidate takes two of the three edge uses of each triangle, so this never
+        // grows. With a vertex for every four triangles or more, it stays below the
+        // positions, normals and indices that the minimum estimate already admitted.
+        let mut creases = Vec::new();
+        creases
+            .try_reserve_exact(mesh.header().triangle_count as usize * 3 / 2)
+            .map_err(|_| RenderError::Budget("silhouette candidates"))?;
+        for face in 0..mesh.header().face_count {
+            let span = mesh
+                .face_range(face as usize)
+                .ok_or(RenderError::Mesh("silhouette face"))?;
+            edge_uses(mesh, span.first, span.count, &mut uses)?;
+            face_creases(mesh, &uses, &mut creases)?;
+            if packed_bytes(creases.len()) > maximum_bytes {
+                return Err(RenderError::Budget("CPU preparation"));
             }
-            if end - first == 2 {
-                let [a, b, n0] = geometry(mesh, uses[first])?;
-                let [_, _, n1] = geometry(mesh, uses[first + 1])?;
-                if glam::Vec3::from(n0).dot(glam::Vec3::from(n1)) <= 0.99999 {
-                    emit(SilEdge { a, b, n0, n1 });
-                    count += 1;
-                }
-            }
-            first = end;
+        }
+        creases.shrink_to_fit();
+        Ok(Self(creases))
+    }
+
+    pub fn packed_bytes(&self) -> u64 {
+        packed_bytes(self.0.len())
+    }
+
+    pub fn pack(self, mesh: &MeshView<'_>) -> Result<Vec<SilEdge>, RenderError> {
+        let mut packed = Vec::new();
+        packed
+            .try_reserve_exact(self.0.len())
+            .map_err(|_| RenderError::Budget("silhouette candidates"))?;
+        for crease in self.0 {
+            packed.push(crease.pack(mesh)?);
+        }
+        Ok(packed)
+    }
+}
+
+fn packed_bytes(count: usize) -> u64 {
+    count as u64 * std::mem::size_of::<SilEdge>() as u64
+}
+
+/// Appends the edges of one face that exactly two of its triangles share at an angle.
+fn face_creases(
+    mesh: &MeshView<'_>,
+    uses: &[EdgeUse],
+    creases: &mut Vec<Crease>,
+) -> Result<(), RenderError> {
+    for shared in uses.chunk_by(|a, b| a.key == b.key) {
+        let [first, second] = shared else { continue };
+        let crease = Crease {
+            triangle: first.triangle,
+            edge: first.edge,
+            neighbor: second.triangle,
+        };
+        let edge = crease.pack(mesh)?;
+        if glam::Vec3::from(edge.n0).dot(glam::Vec3::from(edge.n1)) <= 0.99999 {
+            creases.push(crease);
         }
     }
-    Ok(count)
+    Ok(())
 }
 
-pub(crate) fn candidate_count(mesh: &MeshView<'_>) -> Result<usize, RenderError> {
-    visit(mesh, |_| {})
-}
-
+#[cfg(test)]
 pub(crate) fn candidates(mesh: &MeshView<'_>) -> Result<Vec<SilEdge>, RenderError> {
-    let count = candidate_count(mesh)?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(count)
-        .map_err(|_| RenderError::Budget("silhouette candidates"))?;
-    visit(mesh, |edge| out.push(edge))?;
-    Ok(out)
+    Candidates::find(mesh, u64::MAX)?.pack(mesh)
 }
+
+/// Passes over a mesh on this thread; a preparation makes one for each geometry it packs.
+#[cfg(test)]
+pub(crate) mod passes {
+    use std::cell::Cell;
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+    pub fn record() {
+        COUNT.set(COUNT.get() + 1);
+    }
+    pub fn count() -> usize {
+        COUNT.get()
+    }
+}
+
+#[cfg(test)]
+#[path = "silhouette_tests.rs"]
+mod tests;

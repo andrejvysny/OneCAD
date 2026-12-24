@@ -1,9 +1,12 @@
 //! Transient topology highlights never become persistent authoring references.
 use crate::{app::App, bridge::Display};
 use onecad_interaction::selection_set::SelectionItem;
-use onecad_render::{HighlightKind, HighlightTarget, PreparedHighlights};
+use onecad_render::{HighlightKind, HighlightTarget, PreparedHighlights, RenderError};
 use onecad_scene::{BodyId, DVec2, PickHit, SceneIdentity, SceneSnapshot, ViewSnapshot};
-use std::sync::{Arc, mpsc};
+use std::{
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Target {
@@ -72,6 +75,8 @@ pub struct Selection {
     dirty: bool,
     sequence: u64,
     pending: Option<mpsc::Receiver<Delivery>>,
+    /// Preparations of the current targets that could not be started, one after another.
+    refusals: u32,
     /// Draw count of the last uploaded highlights (selection plus hover).
     #[cfg(test)]
     pub(crate) uploaded: usize,
@@ -95,6 +100,7 @@ impl Selection {
     pub(crate) fn changed(&mut self) {
         self.sequence = self.sequence.wrapping_add(1);
         self.dirty = true;
+        self.refusals = 0;
     }
     pub fn invalidate_pending(&mut self) {
         self.hover = None;
@@ -150,8 +156,9 @@ pub(crate) fn clear_occurrence(app: &mut App) {
     }
 }
 
+/// The next `upload` replaces the highlight and draws; called before it in the same frame.
 pub(crate) fn clear_hover(app: &mut App) {
-    app.draw_dirty |= app.doc.topology.clear_hover();
+    app.doc.topology.clear_hover();
 }
 
 pub fn hover(
@@ -201,7 +208,9 @@ pub fn hover(
     if target != app.doc.topology.hover {
         app.doc.topology.hover = target;
         app.doc.topology.changed();
-        app.draw_dirty = true;
+        // The scene is drawn once, with the new highlight, when `upload` has it. One frame:
+        // an immediate request would schedule two.
+        ui.ctx().request_repaint_after(Duration::from_nanos(1));
     }
 }
 
@@ -211,56 +220,117 @@ pub fn sectioned(app: &App) -> bool {
     section[..3].iter().any(|value| *value != 0.0)
 }
 
+/// Brings the renderer's highlight up to the wanted targets: takes a finished preparation,
+/// then starts the next one. What is shown stays until its successor is accepted. A highlight
+/// is optional, so only a lost GPU device is an error; every other failure drops it.
 pub fn upload(
     app: &mut App,
     scene: &Arc<SceneSnapshot>,
     ctx: &egui::Context,
 ) -> Result<(), String> {
-    if app.doc.topology.dirty {
-        app.renderer
-            .clear_highlights()
-            .map_err(|error| error.to_string())?;
+    receive(app, scene.identity())?;
+    if !app.doc.topology.dirty {
+        return Ok(());
     }
-    if let Some(receiver) = &app.doc.topology.pending {
-        match receiver.try_recv() {
-            Ok(delivery) => {
-                app.doc.topology.pending = None;
-                if app
-                    .doc
-                    .topology
-                    .accepts(delivery.sequence, delivery.scene, scene.identity())
-                {
-                    let prepared = delivery.result?;
-                    #[cfg(test)]
-                    {
-                        app.doc.topology.uploaded = prepared.len();
-                    }
-                    app.renderer
-                        .replace_highlights(prepared)
-                        .map_err(|error| error.to_string())?;
-                    app.draw_dirty = true;
-                    ctx.request_repaint();
-                }
-            }
-            Err(mpsc::TryRecvError::Empty) => return Ok(()),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                app.doc.topology.pending = None;
-                return Err("highlight preparation worker stopped".into());
-            }
+    let targets = wanted(app, scene);
+    if targets.is_empty() {
+        app.doc.topology.dirty = false;
+        return drop_highlights(app);
+    }
+    if app.doc.topology.pending.is_some() {
+        return Ok(());
+    }
+    if let Err(error) = start_preparation(app, scene.clone(), targets, ctx.clone()) {
+        // Nothing was started, so the set stays dirty and is asked for again.
+        let refusals = app.doc.topology.refusals;
+        if refusals == 0 {
+            tracing::warn!(%error, "Highlight delayed");
         }
+        app.doc.topology.refusals = refusals.saturating_add(1);
+        ctx.request_repaint_after(crate::budget::retry_delay(refusals));
+        return drop_highlights(app);
     }
-    if app.doc.topology.dirty {
-        start_preparation(app, scene.clone(), ctx.clone())?;
-    }
+    app.doc.topology.refusals = 0;
     Ok(())
 }
 
-fn start_preparation(
-    app: &mut App,
-    scene: Arc<SceneSnapshot>,
-    ctx: egui::Context,
-) -> Result<(), String> {
-    let mut selected = highlighted(app, &scene);
+/// Accepts a finished preparation if it still answers the current targets and scene.
+fn receive(app: &mut App, scene: SceneIdentity) -> Result<(), String> {
+    let Some(receiver) = &app.doc.topology.pending else {
+        return Ok(());
+    };
+    let delivery = match receiver.try_recv() {
+        Ok(delivery) => delivery,
+        Err(mpsc::TryRecvError::Empty) => return Ok(()),
+        Err(mpsc::TryRecvError::Disconnected) => {
+            app.doc.topology.pending = None;
+            return fail(app, "preparation worker stopped");
+        }
+    };
+    app.doc.topology.pending = None;
+    if !app
+        .doc
+        .topology
+        .accepts(delivery.sequence, delivery.scene, scene)
+    {
+        return Ok(());
+    }
+    let prepared = match delivery.result {
+        Ok(prepared) => prepared,
+        Err(error) => return fail(app, &error),
+    };
+    #[cfg(test)]
+    let count = prepared.len();
+    match app.renderer.replace_highlights(prepared) {
+        Ok(()) => {
+            #[cfg(test)]
+            {
+                app.doc.topology.uploaded = count;
+            }
+            app.draw_dirty = true;
+            Ok(())
+        }
+        Err(error @ RenderError::Device(_)) => Err(error.to_string()),
+        Err(error) => fail(app, &error.to_string()),
+    }
+}
+
+/// The same targets would fail again, so they are not retried until they change.
+fn fail(app: &mut App, error: &str) -> Result<(), String> {
+    app.doc.status = format!("Highlight unavailable: {error}");
+    drop_highlights(app)
+}
+
+/// Removes what is highlighted, drawing again only if there was anything.
+fn drop_highlights(app: &mut App) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        app.doc.topology.uploaded = 0;
+    }
+    if !app.renderer.has_highlights() {
+        return Ok(());
+    }
+    app.renderer
+        .clear_highlights()
+        .map_err(|error| error.to_string())?;
+    app.draw_dirty = true;
+    Ok(())
+}
+
+/// Topology to highlight in one scene.
+struct Targets {
+    selected: Vec<Target>,
+    hover: Option<Target>,
+}
+impl Targets {
+    fn is_empty(&self) -> bool {
+        self.selected.is_empty() && self.hover.is_none()
+    }
+}
+
+/// The selection, the picked occurrence and the hovered topology.
+fn wanted(app: &App, scene: &SceneSnapshot) -> Targets {
+    let mut selected = highlighted(app, scene);
     if let Some(occurrence) = &app.doc.topology.occurrence
         && occurrence.scene == scene.identity()
         && let Some(body) = scene.bodies().iter().find(|body| {
@@ -277,15 +347,19 @@ fn start_preparation(
             topology_id: occurrence.topology_id.clone(),
         });
     }
-    let hover = app.doc.topology.hover.clone();
-    if selected.is_empty() && hover.is_none() {
-        app.doc.topology.dirty = false;
-        #[cfg(test)]
-        {
-            app.doc.topology.uploaded = 0;
-        }
-        return Ok(());
+    Targets {
+        selected,
+        hover: app.doc.topology.hover.clone(),
     }
+}
+
+/// Resolves `targets` on a worker; an error means that nothing was started.
+fn start_preparation(
+    app: &mut App,
+    scene: Arc<SceneSnapshot>,
+    targets: Targets,
+    ctx: egui::Context,
+) -> Result<(), String> {
     let lease = app.doc.bridge.shared.host_budget.reserve_kind(
         crate::budget::MAX_PREPARED_BYTES as usize,
         crate::budget::Kind::Highlight,
@@ -300,22 +374,14 @@ fn start_preparation(
     let sequence = app.doc.topology.sequence;
     let budget = app
         .renderer
-        .preparation_budget()
+        .highlight_preparation_budget()
         .limit_cpu_prepared_bytes(crate::budget::MAX_PREPARED_BYTES);
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("viewport-highlights".into())
         .spawn(move || {
             let source = (scene, source_lease);
-            let targets: Vec<_> = selected.iter().map(Target::borrowed).collect();
-            let result = PreparedHighlights::new_retained(
-                &source.0,
-                &targets,
-                hover.as_ref().map(Target::borrowed),
-                budget,
-                Some(Arc::new(lease)),
-            )
-            .map_err(|error| error.to_string());
+            let result = prepare(&source.0, &targets, budget, Arc::new(lease));
             let _ = sender.send(Delivery {
                 sequence,
                 scene: source.0.identity(),
@@ -327,6 +393,28 @@ fn start_preparation(
     app.doc.topology.pending = Some(receiver);
     app.doc.topology.dirty = false;
     Ok(())
+}
+
+/// Admitted at the preparation bound, retained at the real size: a shown highlight is a few
+/// kilobytes and must not keep previews and other documents out of the ledger.
+fn prepare(
+    scene: &SceneSnapshot,
+    targets: &Targets,
+    budget: onecad_render::PreparationBudget,
+    lease: Arc<crate::budget::Lease>,
+) -> Result<PreparedHighlights, String> {
+    let selected: Vec<_> = targets.selected.iter().map(Target::borrowed).collect();
+    let prepared = PreparedHighlights::new_retained(
+        scene,
+        &selected,
+        targets.hover.as_ref().map(Target::borrowed),
+        budget,
+        Some(lease.clone()),
+    )
+    .map_err(|error| error.to_string())?;
+    let bytes = prepared.cpu_bytes().map_err(|error| error.to_string())?;
+    lease.shrink_to(usize::try_from(bytes).map_err(|error| error.to_string())?)?;
+    Ok(prepared)
 }
 
 /// Staged operands while a tool feeds them, else the shared selection.
@@ -529,3 +617,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(all(test, feature = "desktop"))]
+#[path = "viewport_highlight_tests.rs"]
+mod highlight_tests;

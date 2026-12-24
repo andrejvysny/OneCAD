@@ -134,4 +134,6 @@ return bounded effect plans; native document actors route approved export and
 application-handoff effects through `onecad-app`. No addon receives mutable
 document state, OCCT transport, UI toolkit or GPU handles. The initial external
 contributions are commands; custom features, panels, workspaces and viewport
-layers require further typed contracts.
+layers require further typed contracts. The runtime is the `sandbox` feature of
+`onecad-extension-host`, which only the desktop host turns on; the iPad app keeps
+the registry without it.

@@ -161,11 +161,13 @@ ConstraintSolver::ConstraintSolver(const SolverConfig& config)
 ConstraintSolver::~ConstraintSolver() = default;
 
 void ConstraintSolver::setConfig(const SolverConfig& config) {
+    settleDiagnosis();
     config_ = config;
     configureSystem();
 }
 
 void ConstraintSolver::clear() {
+    undiagnosedPose_.reset();
     entityToGcsId_.clear();
     constraintToGcsTag_.clear();
     gcsTagToConstraint_.clear();
@@ -198,6 +200,7 @@ void ConstraintSolver::addPoint(SketchPoint* point) {
         return;
     }
 
+    settleDiagnosis();
     pointsById_[point->id()] = point;
     entityToGcsId_[point->id()] = nextEntityTag_++;
     parameters_.push_back(coordPtr(point, 1));
@@ -224,6 +227,7 @@ void ConstraintSolver::addArc(SketchArc* arc) {
     if (arcsById_.find(arc->id()) != arcsById_.end()) {
         return;
     }
+    settleDiagnosis();
     arcsById_[arc->id()] = arc;
     entityToGcsId_[arc->id()] = nextEntityTag_++;
     parameters_.push_back(&arc->radius());
@@ -281,6 +285,7 @@ void ConstraintSolver::addCircle(SketchCircle* circle) {
     if (circlesById_.find(circle->id()) != circlesById_.end()) {
         return;
     }
+    settleDiagnosis();
     circlesById_[circle->id()] = circle;
     entityToGcsId_[circle->id()] = nextEntityTag_++;
     parameters_.push_back(&circle->radius());
@@ -293,7 +298,7 @@ bool ConstraintSolver::addConstraint(SketchConstraint* constraint) {
         return false;
     }
 
-
+    settleDiagnosis();
     int tagId = nextConstraintTag_;
     if (!translateConstraint(constraint, tagId)) {
         WLOG_WARN("%s", "addConstraint: translation failed");
@@ -320,6 +325,7 @@ void ConstraintSolver::pinPointPosition(EntityID pointId) {
     if (it == pointsById_.end() || !it->second || !gcsSystem_) {
         return;
     }
+    settleDiagnosis();
     double* x = &pinValues_.emplace_back(it->second->position().X());
     double* y = &pinValues_.emplace_back(it->second->position().Y());
     GCS::Point gcsPoint = makePoint(it->second);
@@ -342,6 +348,7 @@ void ConstraintSolver::pinRadius(EntityID arcOrCircleId) {
     if (!radius) {
         return;
     }
+    settleDiagnosis();
     gcsSystem_->addConstraintEqual(radius, &pinValues_.emplace_back(*radius), kPinTag, true);
     gcsSystem_->invalidatedDiagnosis();
 }
@@ -351,6 +358,7 @@ void ConstraintSolver::pinArcAngles(EntityID arcId) {
     if (it == arcsById_.end() || !it->second || !gcsSystem_) {
         return;
     }
+    settleDiagnosis();
     for (double* angle : {&it->second->startAngle(), &it->second->endAngle()}) {
         gcsSystem_->addConstraintEqual(angle, &pinValues_.emplace_back(*angle), kPinTag, true);
     }
@@ -358,6 +366,7 @@ void ConstraintSolver::pinArcAngles(EntityID arcId) {
 }
 
 void ConstraintSolver::removeEntity(EntityID id) {
+    settleDiagnosis();
     entityToGcsId_.erase(id);
     pointsById_.erase(id);
     linesById_.erase(id);
@@ -387,6 +396,7 @@ void ConstraintSolver::removeEntity(EntityID id) {
 }
 
 void ConstraintSolver::removeConstraint(ConstraintID id) {
+    settleDiagnosis();
     auto tagIt = constraintToGcsTag_.find(id);
     if (tagIt != constraintToGcsTag_.end()) {
         if (gcsSystem_) {
@@ -405,6 +415,10 @@ void ConstraintSolver::removeConstraint(ConstraintID id) {
 }
 
 SolverResult ConstraintSolver::solve(const Sketch* residualContext) {
+    // Outside the timed part: initSolution() reuses a live diagnosis, so one a
+    // point drag left pending is not this solve's work.
+    settleDiagnosis();
+
     SolverResult result;
     auto start = std::chrono::steady_clock::now();
 
@@ -442,7 +456,7 @@ SolverResult ConstraintSolver::solve(const Sketch* residualContext) {
     }
 
     std::vector<int> conflictingTags;
-    gcsSystem_->getConflicting(conflictingTags);
+    diagnosedSystem()->getConflicting(conflictingTags);
     for (int tag : conflictingTags) {
         auto it = gcsTagToConstraint_.find(tag);
         if (it != gcsTagToConstraint_.end()) {
@@ -452,7 +466,7 @@ SolverResult ConstraintSolver::solve(const Sketch* residualContext) {
 
     if (config_.detectRedundant) {
         std::vector<int> redundantTags;
-        gcsSystem_->getRedundant(redundantTags);
+        diagnosedSystem()->getRedundant(redundantTags);
         for (int tag : redundantTags) {
             auto it = gcsTagToConstraint_.find(tag);
             if (it != gcsTagToConstraint_.end()) {
@@ -743,6 +757,8 @@ SolverResult ConstraintSolver::solveWithGroupDragSingleStep(
         return result;
     }
 
+    // Before the drives exist: they would join the redundancy check otherwise.
+    settleDiagnosis();
     constexpr int dragTag = -1;
     gcsSystem_->clearByTag(dragTag);
 
@@ -793,6 +809,8 @@ SolverResult ConstraintSolver::solveWithTargetsSingleStep(
     // is cleared before the next step and again after the solve. Tag −1 is
     // absent from `gcsTagToConstraint_`, so a drive can never be reported as a
     // user constraint, and it can never outrank a committed one.
+    // A pending diagnosis comes first: the drives would join its redundancy check.
+    settleDiagnosis();
     constexpr int dragTag = -1;
     gcsSystem_->clearByTag(dragTag);
 
@@ -880,25 +898,26 @@ SolverResult ConstraintSolver::solveWithTargetsSingleStep(
 }
 
 void ConstraintSolver::applySolution() {
-    if (gcsSystem_) {
-        gcsSystem_->applySolution();
+    if (auto* system = diagnosedSystem()) {
+        system->applySolution();
     }
 }
 
 void ConstraintSolver::revertSolution() {
-    if (gcsSystem_) {
-        gcsSystem_->undoSolution();
+    if (auto* system = diagnosedSystem()) {
+        system->undoSolution();
     }
     restoreParameters();
 }
 std::vector<ConstraintID> ConstraintSolver::findRedundantConstraints() const {
     std::vector<ConstraintID> result;
-    if (!gcsSystem_) {
+    const auto* system = diagnosedSystem();
+    if (!system) {
         return result;
     }
 
     std::vector<int> redundantTags;
-    gcsSystem_->getRedundant(redundantTags);
+    system->getRedundant(redundantTags);
     for (int tag : redundantTags) {
         auto it = gcsTagToConstraint_.find(tag);
         if (it != gcsTagToConstraint_.end()) {
@@ -910,9 +929,10 @@ std::vector<ConstraintID> ConstraintSolver::findRedundantConstraints() const {
 
 std::vector<ConstraintID> ConstraintSolver::findConflictingConstraints() const {
     std::vector<ConstraintID> result;
-    if (!gcsSystem_) return result;
+    const auto* system = diagnosedSystem();
+    if (!system) return result;
     std::vector<int> tags;
-    gcsSystem_->getConflicting(tags);
+    system->getConflicting(tags);
     for (const int tag : tags) {
         if (tag <= 0) continue;
         const auto it = gcsTagToConstraint_.find(tag);
@@ -922,43 +942,79 @@ std::vector<ConstraintID> ConstraintSolver::findConflictingConstraints() const {
 }
 
 bool ConstraintSolver::isSolvable() const {
-    if (!gcsSystem_) {
-        return false;
-    }
-    return !gcsSystem_->hasConflicting();
+    const auto* system = diagnosedSystem();
+    return system && !system->hasConflicting();
+}
+
+std::vector<double> ConstraintSolver::boundValues() const {
+    std::vector<double> values;
+    values.reserve(parameters_.size() + drivenParameters_.size());
+    for (const double* p : parameters_) values.push_back(*p);
+    for (const double* p : drivenParameters_) values.push_back(*p);
+    return values;
+}
+
+void ConstraintSolver::writeBoundValues(const std::vector<double>& values) {
+    auto value = values.begin();
+    for (double* p : parameters_) *p = *value++;
+    for (double* p : drivenParameters_) *p = *value++;
+}
+
+void ConstraintSolver::settleDiagnosis() {
+    if (!undiagnosedPose_) return;
+    const std::vector<double> dragged = std::move(*undiagnosedPose_);
+    undiagnosedPose_.reset();
+    const std::vector<double> current = boundValues();
+    writeBoundValues(dragged);
+    diagnoseRetainedPose();
+    writeBoundValues(current);
+}
+
+GCS::System* ConstraintSolver::diagnosedSystem() const {
+    const_cast<ConstraintSolver*>(this)->settleDiagnosis();
+    return gcsSystem_.get();
 }
 
 int ConstraintSolver::diagnose() {
-    if (!gcsSystem_) {
+    auto* system = diagnosedSystem();
+    if (!system) {
         return -1;
     }
-    gcsSystem_->declareUnknowns(parameters_);
-    gcsSystem_->declareDrivenParams(drivenParameters_);
-    return gcsSystem_->diagnose(toGcsAlgorithm(config_.algorithm));
+    system->declareUnknowns(parameters_);
+    system->declareDrivenParams(drivenParameters_);
+    return system->diagnose(toGcsAlgorithm(config_.algorithm));
 }
 
 bool ConstraintSolver::hasConflicting() const {
-    return gcsSystem_ && gcsSystem_->hasConflicting();
+    const auto* system = diagnosedSystem();
+    return system && system->hasConflicting();
 }
 
-int ConstraintSolver::diagnoseRetainedPose() {
+int ConstraintSolver::diagnoseRetainedPose(bool freeParamsWanted) {
     if (!gcsSystem_) return -1;
-    std::vector<std::pair<double*, double>> retained;
-    for (double* p : parameters_) retained.emplace_back(p, *p);
-    for (double* p : drivenParameters_) retained.emplace_back(p, *p);
+    undiagnosedPose_.reset();  // replaced below, unread
+    ++retainedPoseDiagnoses_;
+    const std::vector<double> retained = boundValues();
     gcsSystem_->declareUnknowns(parameters_);
     gcsSystem_->declareDrivenParams(drivenParameters_);
     // diagnose() resets to the initSolution reference. Refresh that reference
     // from the retained pose, not the pre-solve candidate it used previously.
     gcsSystem_->invalidatedDiagnosis();
+    gcsSystem_->setDependentParamsAhead(freeParamsWanted);
     gcsSystem_->initSolution(toGcsAlgorithm(config_.algorithm));
+    gcsSystem_->setDependentParamsAhead(false);
     const int dof = gcsSystem_->dofsNumber();
-    for (const auto& [p, value] : retained) *p = value;
+    writeBoundValues(retained);
     return dof;
 }
 
+ConstraintSolver::DiagnosisWork ConstraintSolver::diagnosisWork() const {
+    return {retainedPoseDiagnoses_, gcsSystem_ ? gcsSystem_->dependentParamsPasses() : 0};
+}
+
 bool ConstraintSolver::hasRedundant() const {
-    return gcsSystem_ && gcsSystem_->hasRedundant();
+    const auto* system = diagnosedSystem();
+    return system && system->hasRedundant();
 }
 
 bool ConstraintSolver::isRegistered(EntityID id) const {
@@ -970,13 +1026,14 @@ std::optional<std::unordered_set<EntityID>> ConstraintSolver::entitiesWithFreePa
     // also when `pDependentParameters` is empty for a reason that has nothing to
     // do with the sketch being constrained. Reporting nothing beats reporting
     // "everything is pinned down".
-    if (!gcsSystem_ || gcsSystem_->dofsNumber() < 0) {
+    const auto* system = diagnosedSystem();
+    if (!system || system->dofsNumber() < 0) {
         return std::nullopt;
     }
 
     std::unordered_set<EntityID> owners;
 
-    if (gcsSystem_->isEmptyDiagnoseMatrix()) {
+    if (system->isEmptyDiagnoseMatrix()) {
         // Not one driving constraint reached the Jacobian, so diagnose() returns
         // BEFORE identifying dependent parameters and the list stays empty.
         // Every declared parameter is free — reading the empty list literally
@@ -988,13 +1045,14 @@ std::optional<std::unordered_set<EntityID>> ConstraintSolver::entitiesWithFreePa
     }
 
     std::vector<double*> dependent;
-    gcsSystem_->getDependentParams(dependent);
+    system->getDependentParams(dependent);
     // DEDUPE AT THE READ SITE. `pDependentParameters` ACCUMULATES: a single
     // diagnose() pushes the same pointer once per null-space group it appears
     // in, and only `invalidatedDiagnosis()` ever clears it — so the several
     // diagnose() calls one SketchUpsert makes (dof, redundancy, each solve's
-    // initSolution) pile duplicates on top of each other. Vendored PlaneGCS is
-    // READ-ONLY, so the fix belongs here, not in GCS.cpp.
+    // initSolution) pile duplicates on top of each other. That is upstream
+    // behaviour, which the local PlaneGCS patches (VENDOR.txt) keep on purpose,
+    // so the fix belongs here, not in GCS.cpp.
     const std::unordered_set<const double*> unique(dependent.begin(), dependent.end());
     for (const double* param : unique) {
         auto it = paramOwner_.find(param);

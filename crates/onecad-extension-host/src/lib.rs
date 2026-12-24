@@ -1,13 +1,18 @@
 //! An import-free Component Model sandbox. Extensions return requests; only the
 //! application service layer may execute them against a captured document target.
+mod limits;
 mod package;
 mod policy;
 mod registry;
+#[cfg(feature = "sandbox")]
+mod sandbox;
+#[cfg(not(feature = "sandbox"))]
+#[path = "sandbox_absent.rs"]
 mod sandbox;
 
+pub use limits::SandboxLimits;
 pub use onecad_extension_api as api;
 pub use registry::{Approval, ExtensionRegistry, PackageState, PackageSummary, RegisteredCommand};
-pub use sandbox::SandboxLimits;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {

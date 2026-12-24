@@ -167,6 +167,12 @@ public:
 
     void rename_body(const std::string& old_body_id, const std::string& new_body_id);
 
+    // Rebind every entry to `map(shape)`, an exact copy of its shape.
+    template <class Mapper>
+    void remap_shapes(Mapper&& map) {
+        for (auto& [id, entry] : entries_) entry.shape = map(entry.shape);
+    }
+
     // --- evidence helpers (stateless; SCHEMA §7.5/§10) ---
     // The TopoKey of `element_id` **as tracked on `body_id`**; "" when the entry is
     // absent OR belongs to a DIFFERENT body.

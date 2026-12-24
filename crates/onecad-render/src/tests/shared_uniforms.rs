@@ -117,6 +117,8 @@ fn reference_pixels(
     style: RenderStyle,
 ) -> Vec<u8> {
     idle(device, renderer);
+    // The per-body frames must feed the prepass too, not only the CAD pass.
+    renderer.ao_key = None;
     let previous = legacy_body_bindings(renderer, view, style);
     let pixels =
         quality_acceptance::render(renderer, device, queue, view, style, "per-body-reference");

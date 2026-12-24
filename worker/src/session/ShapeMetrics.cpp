@@ -11,13 +11,21 @@
 
 namespace onecad::session {
 
+namespace validation = kernel::validation;
+
+validation::VolumeProperties volume_properties(const TopoDS_Shape& shape) {
+    return validation::measure_once(shape, validation::kVolume, [&] {
+        GProp_GProps props;
+        // VolumeProperties integrates over the solids in the shape; a shape with no
+        // solid (bare face/wire) integrates to 0.
+        BRepGProp::VolumeProperties(shape, props);
+        return validation::VolumeProperties{props.Mass(), props.CentreOfMass()};
+    });
+}
+
 double shape_volume(const TopoDS_Shape& shape) {
     if (shape.IsNull()) return 0.0;
-    GProp_GProps props;
-    // VolumeProperties integrates over the solids in the shape; a shape with no
-    // solid (bare face/wire) integrates to 0.
-    BRepGProp::VolumeProperties(shape, props);
-    return props.Mass();
+    return volume_properties(shape).volume;
 }
 
 ShapeMetrics compute_shape_metrics(const TopoDS_Shape& shape) {

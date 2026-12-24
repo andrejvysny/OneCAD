@@ -103,7 +103,27 @@ impl Curve {
             }
         }
     }
+    /// Whether the projected bounds alone put the whole curve beyond snapping reach.
+    pub(super) fn out_of_reach(self, request: &SnapRequest<'_>) -> bool {
+        match self.shape {
+            Shape::Line { origin, dir, .. } => beyond_reach(request, &[origin, origin + dir]),
+            Shape::Circle { center, radius, .. } => {
+                let corner = |x: f64, y: f64| center + DVec2::new(x, y) * radius;
+                beyond_reach(
+                    request,
+                    &[
+                        corner(-1.0, -1.0),
+                        corner(1.0, -1.0),
+                        corner(1.0, 1.0),
+                        corner(-1.0, 1.0),
+                    ],
+                )
+            }
+        }
+    }
     pub(super) fn nearest(self, request: &SnapRequest<'_>) -> Option<Vec2> {
+        #[cfg(test)]
+        probe::SEARCHES.set(probe::SEARCHES.get() + 1);
         let samples: usize = match self.shape {
             Shape::Line { .. } => 1,
             Shape::Circle { .. } => 64,
@@ -129,6 +149,14 @@ impl Curve {
         }
         point(self.at((low + high) / 2.0))
     }
+}
+
+fn beyond_reach(request: &SnapRequest<'_>, corners: &[DVec2]) -> bool {
+    let screen = corners
+        .iter()
+        .map(|corner| point(*corner).and_then(|corner| project(request, corner)));
+    let reach = (request.settings.tolerance + request.settings.hysteresis) as f32;
+    crate::sketch_view::hull_beyond_reach(screen, request.pointer, reach)
 }
 
 impl Shape {
@@ -260,4 +288,15 @@ fn circle_circle(a: DVec2, r: f64, b: DVec2, s: f64) -> Vec<DVec2> {
     let foot = a + unit * x;
     let offset = DVec2::new(-unit.y, unit.x) * height.max(0.0).sqrt();
     vec![foot + offset, foot - offset]
+}
+
+/// Counts the searches and switches the bounds check off, so tests can compare against the
+/// full scan.
+#[cfg(test)]
+pub(super) mod probe {
+    use std::cell::Cell;
+    thread_local! {
+        pub(in crate::sketch_snapping) static SEARCHES: Cell<usize> = const { Cell::new(0) };
+        pub(in crate::sketch_snapping) static FULL_SCAN: Cell<bool> = const { Cell::new(false) };
+    }
 }

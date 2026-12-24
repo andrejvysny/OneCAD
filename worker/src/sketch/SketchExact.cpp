@@ -5,6 +5,7 @@
 #include "solver/ConstraintSolver.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace onecad::core::sketch {
 
@@ -52,7 +53,8 @@ void Sketch::finalizeExact(SolveResult& result, const SketchPose& before) {
     bool redundant = false;
     std::vector<ConstraintID> rank_conflicts;
     if (solver_) {
-        const int diagnosed = solver_->diagnoseRetainedPose();
+        const int diagnosed =
+            solver_->diagnoseRetainedPose(std::exchange(entityStatesExpected_, false));
         if (!hasSolverUnsupportedEntities()) dof = diagnosed;
         redundant = !hasSolverUnsupportedEntities() && solver_->hasRedundant();
         rank_conflicts = solver_->findConflictingConstraints();

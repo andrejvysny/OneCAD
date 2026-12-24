@@ -121,8 +121,13 @@ void session_lifecycle() {
           "checkpoint enters restored-base slot");
     const s::BaseCheckpointRef base{1, "checkpoint-a"};
     const s::FenceOutcome clone = session.fence_and_clone(3, 0, 7, "head-a", &base);
+    // The plan has shapes of its own (session/PrivateShapes.h): ownership names its edge.
+    const auto* cloned_body = clone.cloned_bodies.get("body");
+    check(cloned_body != nullptr && !cloned_body->geom.IsPartner(box), "the fence copies the body");
+    const TopoDS_Shape cloned_edge = TopExp_Explorer(cloned_body->geom, TopAbs_EDGE).Current();
     check(clone.status == s::FenceOutcome::Status::Ok &&
-              clone.cloned_topology_owners.lookup("body", edge).producer_record_id == "producer",
+              clone.cloned_topology_owners.lookup("body", cloned_edge).producer_record_id ==
+                  "producer",
           "restored-base fence clones checkpoint ownership");
 
     session.reset();

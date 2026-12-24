@@ -2273,6 +2273,7 @@ pub fn parse_save_checkpoint(
         element_map_partition,
         signatures,
         history_prefix_hash,
+        context: None,
     })
 }
 

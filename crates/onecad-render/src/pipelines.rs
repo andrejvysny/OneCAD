@@ -4,7 +4,19 @@ mod preview;
 mod section;
 mod transparency;
 
+/// The depth/normal prepass and the passes that turn it into ambient occlusion.
+pub(crate) struct AoPipelines {
+    pub prepass: wgpu::RenderPipeline,
+    pub cap: wgpu::RenderPipeline,
+    pub cap_mask: wgpu::RenderPipeline,
+    pub gtao: wgpu::RenderPipeline,
+    pub blur_h: wgpu::RenderPipeline,
+    pub blur_v: wgpu::RenderPipeline,
+}
+
+/// `None` marks pipelines the render profile can never use; they are not compiled at launch.
 pub(crate) struct Pipelines {
+    pub ao: Option<AoPipelines>,
     pub preview_cap_clear: wgpu::RenderPipeline,
     pub preview_cap: wgpu::RenderPipeline,
     pub oit_cap: wgpu::RenderPipeline,
@@ -14,12 +26,10 @@ pub(crate) struct Pipelines {
     pub oit_compose: wgpu::RenderPipeline,
     pub oit_layout: wgpu::BindGroupLayout,
     pub compose_layout: wgpu::BindGroupLayout,
-    pub compose: wgpu::RenderPipeline,
+    pub compose: Option<wgpu::RenderPipeline>,
     pub cap: wgpu::RenderPipeline,
-    pub pre_cap: wgpu::RenderPipeline,
     pub height_cap: wgpu::RenderPipeline,
     pub cap_mask: wgpu::RenderPipeline,
-    pub pre_cap_mask: wgpu::RenderPipeline,
     pub height_cap_mask: wgpu::RenderPipeline,
     pub body_depth: wgpu::RenderPipeline,
     pub hidden_silhouette: wgpu::RenderPipeline,
@@ -29,7 +39,6 @@ pub(crate) struct Pipelines {
     pub body_layout: wgpu::BindGroupLayout,
     pub ground_layout: wgpu::BindGroupLayout,
     pub post_layout: wgpu::BindGroupLayout,
-    pub prepass: wgpu::RenderPipeline,
     pub body: wgpu::RenderPipeline,
     pub preview: wgpu::RenderPipeline,
     pub highlight_face: wgpu::RenderPipeline,
@@ -43,9 +52,6 @@ pub(crate) struct Pipelines {
     pub contact_occ: wgpu::RenderPipeline,
     pub contact_h: wgpu::RenderPipeline,
     pub contact_v: wgpu::RenderPipeline,
-    pub gtao: wgpu::RenderPipeline,
-    pub ao_h: wgpu::RenderPipeline,
-    pub ao_v: wgpu::RenderPipeline,
 }
 
 const POS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0=>Float32x3];
@@ -66,7 +72,7 @@ fn vertex(
 }
 
 impl Pipelines {
-    pub fn new(gpu: &Gpu) -> Self {
+    pub fn new(gpu: &Gpu, profile: crate::RenderProfile) -> Self {
         let common = include_str!("shaders/common.wgsl");
         let body = gpu.shader("body", &[common, include_str!("shaders/body.wgsl")]);
         let lines = gpu.shader("lines", &[common, include_str!("shaders/lines.wgsl")]);
@@ -158,7 +164,6 @@ impl Pipelines {
                 false,
             )
         };
-        let compose_module = gpu.shader("composition", &[include_str!("shaders/compose.wgsl")]);
         let compose_layout = gpu.layout(
             "composition",
             &[
@@ -166,7 +171,9 @@ impl Pipelines {
                 gpu::sampler_entry(1),
             ],
         );
-        let compose_pl = gpu.pipeline_layout("composition", &[&compose_layout]);
+        let compose = profile
+            .supersampling()
+            .then(|| downsample(gpu, &compose_layout));
         let cap_pipe = |name, fs, format, samples| {
             Pipe {
                 label: name,
@@ -207,7 +214,35 @@ impl Pipelines {
         let (oit, oit_compose, oit_layout, oit_mask, oit_cap) =
             transparency::pipelines(gpu, &body_pl, &body, &body_v, &frame_layout, format);
         let (preview_cap_clear, preview_cap) = preview::pipelines(gpu, &body_pl, &body, format);
+        let ao = profile.ambient_occlusion().then(|| AoPipelines {
+            prepass: pipe(
+                "prepass",
+                &body_pl,
+                &body,
+                "vs_body",
+                Some("fs_prepass"),
+                &body_v,
+                Some(HDR_FORMAT),
+                None,
+                depth(true, none),
+                1,
+                false,
+            ),
+            cap: cap_pipe("prepass section cap", "fs_pre_cap", HDR_FORMAT, 1),
+            cap_mask: mask_pipe(
+                "prepass section winding",
+                "vs_mask",
+                "fs_depth",
+                &body_v,
+                Some(HDR_FORMAT),
+                1,
+            ),
+            gtao: full("gtao", "fs_gtao", AO_FORMAT),
+            blur_h: full("AO h", "fs_ao_blur_h", AO_FORMAT),
+            blur_v: full("AO v", "fs_ao_blur_v", AO_FORMAT),
+        });
         Self {
+            ao,
             preview_cap_clear,
             preview_cap,
             oit_cap,
@@ -216,22 +251,9 @@ impl Pipelines {
             oit,
             oit_compose,
             oit_layout,
-            compose: pipe(
-                "composition",
-                &compose_pl,
-                &compose_module,
-                "vs_full",
-                Some("fs_compose"),
-                &[],
-                Some(OUTPUT_FORMAT),
-                None,
-                None,
-                1,
-                false,
-            ),
+            compose,
             compose_layout,
             cap: cap_pipe("section cap", "fs_cap", OUTPUT_FORMAT, SAMPLES),
-            pre_cap: cap_pipe("prepass section cap", "fs_pre_cap", HDR_FORMAT, 1),
             cap_mask: mask_pipe(
                 "section winding",
                 "vs_mask",
@@ -239,14 +261,6 @@ impl Pipelines {
                 &body_v,
                 Some(OUTPUT_FORMAT),
                 SAMPLES,
-            ),
-            pre_cap_mask: mask_pipe(
-                "prepass section winding",
-                "vs_mask",
-                "fs_depth",
-                &body_v,
-                Some(HDR_FORMAT),
-                1,
             ),
             height_cap_mask: mask_pipe(
                 "contact section winding",
@@ -319,19 +333,6 @@ impl Pipelines {
                 },
                 SAMPLES,
                 true,
-            ),
-            prepass: pipe(
-                "prepass",
-                &body_pl,
-                &body,
-                "vs_body",
-                Some("fs_prepass"),
-                &body_v,
-                Some(HDR_FORMAT),
-                None,
-                depth(true, none),
-                1,
-                false,
             ),
             body: pipe(
                 "body",
@@ -484,9 +485,6 @@ impl Pipelines {
             contact_occ: full("contact occlusion", "fs_contact_occ", OCC_FORMAT),
             contact_h: full("contact h", "fs_contact_blur_h", OCC_FORMAT),
             contact_v: full("contact v", "fs_contact_blur_v", OCC_FORMAT),
-            gtao: full("gtao", "fs_gtao", AO_FORMAT),
-            ao_h: full("AO h", "fs_ao_blur_h", AO_FORMAT),
-            ao_v: full("AO v", "fs_ao_blur_v", AO_FORMAT),
             frame_layout,
             model_layout,
             body_layout,
@@ -494,6 +492,26 @@ impl Pipelines {
             post_layout,
         }
     }
+}
+
+/// Averages the supersampled image into the output.
+fn downsample(gpu: &Gpu, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+    Pipe {
+        label: "composition",
+        layout: &gpu.pipeline_layout("composition", &[layout]),
+        module: &gpu.shader("composition", &[include_str!("shaders/compose.wgsl")]),
+        vs: "vs_full",
+        fs: Some("fs_compose"),
+        buffers: &[],
+        format: Some(OUTPUT_FORMAT),
+        blend: None,
+        depth: None,
+        samples: 1,
+        cull: None,
+        strip: false,
+        a2c: false,
+    }
+    .build(gpu.device)
 }
 
 /// Adapted from SolidCraft view.rs::highlight_depth at 6bde126a5cabd1f5af0c68e6955bd0176fab805a.

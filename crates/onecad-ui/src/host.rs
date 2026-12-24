@@ -48,7 +48,8 @@ impl Editor {
     }
 
     /// Call once after the host submits this frame's UI pass (including CAD image sampling).
-    /// Completion then wakes the next display refresh; the desktop input-hook fallback remains.
+    /// Completion is noticed by the next frame's device poll, which asks for frames until the
+    /// GPU is idle; the desktop input-hook fallback remains.
     pub fn after_host_submit(&mut self, ctx: &egui::Context) {
         crate::input::fence_previous_frame(&mut self.app, ctx);
     }

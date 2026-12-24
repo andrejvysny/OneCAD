@@ -424,6 +424,7 @@ Envelope SolverLane::on_upsert(const Envelope& req) {
 
     const auto requested_positions = collect_positions(*tr.sketch);
     const auto curve_baseline = requested_curves(args, *tr.sketch, tr.index);
+    tr.sketch->expectEntityConstrainedStates();  // read by entity_states below
     const sk::SolveResult solve = tr.sketch->solve();
     if (!solve.truth.publishable()) {
         return err(req, "OP_FAILED", "SketchUpsert: exact truth is unresolved",
@@ -591,6 +592,7 @@ Envelope SolverLane::on_begin(const Envelope& req) {
     // temporary pins. Preview rank must never replace released sketch truth.
     const auto input_positions = collect_positions(*tr.sketch);
     const auto input_curves = requested_curves(stored->wire_args, *tr.sketch, tr.index);
+    tr.sketch->expectEntityConstrainedStates();  // read by entity_states below
     const auto solve = tr.sketch->solve();
     if (!solve.truth.admissible()) {
         return err(req, "OP_FAILED", "BeginGesture: exact sketch is not admissible",

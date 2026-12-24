@@ -4,6 +4,8 @@ use crate::theme::Theme;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use onecad_scene::{CameraBasis, DVec3, ViewSnapshot};
 
+#[path = "cube_cache.rs"]
+mod cache;
 #[path = "cube_controls.rs"]
 mod controls;
 #[path = "cube_painter.rs"]
@@ -34,7 +36,7 @@ pub struct CubeResponse {
     pub owns_pointer: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct CubePalette {
     accent: Color32,
     accent_soft: Color32,
@@ -397,7 +399,8 @@ pub fn show(
     }
     let scale = outer.width() / 164.0;
     let center = outer.center();
-    let faces = facets(view.basis(), center, HALF * f64::from(scale));
+    let mut cache = cache::CubeCache::take(ui);
+    let faces = cache.facets(view.basis(), center, HALF * f64::from(scale));
     let over = ui
         .input(|input| input.pointer.hover_pos())
         .is_some_and(|position| crate::viewport_widgets::allows_pointer(ui, outer, position));
@@ -426,7 +429,10 @@ pub fn show(
     let palette = CubePalette::new(theme, over || dragging);
     let painter = ui.painter_at(outer);
     world_triad(&painter, view.basis(), center, scale, palette, false);
-    painter::paint_cube(&painter, &faces, hovered, palette, true, scale);
+    let cube = cache.shapes(&faces, hovered, palette, scale);
+    painter.extend(cube.iter().cloned());
+    painter::face_labels(&painter, &faces, palette, scale);
+    cache.keep(ui);
     world_triad(&painter, view.basis(), center, scale, palette, true);
     ui.add_enabled_ui(enabled, |ui| face_widgets(ui, &faces, hovered, &mut output));
     ui.add_enabled_ui(enabled, |ui| {

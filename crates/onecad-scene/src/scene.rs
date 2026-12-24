@@ -58,6 +58,18 @@ struct BodyGeometry {
     retention: Option<RetainedAllocation>,
 }
 
+impl BodyGeometry {
+    fn build_indices(&self) {
+        self.indices.get_or_init(|| {
+            let mesh = self.checked.view();
+            BodyIndices {
+                faces: PickIndex::build(&mesh, false, self.triangles),
+                edges: PickIndex::build(&mesh, true, self.segments),
+            }
+        });
+    }
+}
+
 /// Shared checked geometry and its host admission, retained as one unit.
 #[derive(Debug, Clone)]
 pub struct SceneGeometry(Arc<BodyGeometry>);
@@ -218,8 +230,8 @@ impl SceneBody {
     }
 
     /// Compare immutable content on the preparation thread, never during picks.
-    pub fn same_content(&self, bytes: &Arc<[u8]>) -> bool {
-        Arc::ptr_eq(self.geometry.checked.bytes(), bytes) || self.bytes() == bytes.as_ref()
+    pub fn same_content(&self, bytes: &[u8]) -> bool {
+        std::ptr::eq(self.bytes(), bytes) || self.bytes() == bytes
     }
 
     pub fn shares_geometry(&self, other: &Self) -> bool {
@@ -272,20 +284,51 @@ impl SceneBody {
         }
     }
 
-    pub fn new_reusing(
+    /// As [`Self::new`], sharing the checked geometry, indices and admission of a
+    /// `previous` body, placed or not, with the same source identity and content.
+    /// `bytes` are copied only when no previous body holds them.
+    pub fn new_reusing<'a>(
         body_id: BodyId,
         mesh_revision: u64,
-        bytes: Arc<[u8]>,
+        bytes: &[u8],
         mesh_limits: MeshLimits,
-        previous: Option<&Self>,
+        previous: impl IntoIterator<Item = &'a Self>,
     ) -> Result<Self, SceneError> {
-        if let Some(previous) =
-            previous.filter(|body| body.body_id == body_id && body.same_content(&bytes))
-        {
-            previous.geometry.checked.ensure_limits(mesh_limits)?;
-            return Ok(previous.with_revision(mesh_revision));
+        let mut changed: Option<&Self> = None;
+        let unchanged = previous
+            .into_iter()
+            .filter(|body| body.source_body_id == body_id)
+            .find(|body| {
+                // Occurrences of one definition share its geometry: compare that once.
+                if changed.is_some_and(|other| other.shares_geometry(body)) {
+                    return false;
+                }
+                changed = Some(body);
+                body.same_content(bytes)
+            });
+        let Some(previous) = unchanged else {
+            return Self::new(body_id, mesh_revision, Arc::from(bytes), mesh_limits);
+        };
+        previous.geometry.checked.ensure_limits(mesh_limits)?;
+        Ok(previous.definition(mesh_revision))
+    }
+
+    /// The unplaced body this one shows, over the same checked geometry.
+    fn definition(&self, mesh_revision: u64) -> Self {
+        Self {
+            body_id: self.source_body_id,
+            mesh_revision,
+            source_body_id: self.source_body_id,
+            model: crate::DMat4::IDENTITY,
+            occurrence_path: None,
+            visible: true,
+            geometry: Arc::clone(&self.geometry),
         }
-        Self::new(body_id, mesh_revision, bytes, mesh_limits)
+    }
+
+    /// Whether picks search an index of this geometry instead of every primitive.
+    pub fn has_pick_index(&self) -> bool {
+        self.geometry.indices.get().is_some()
     }
 
     pub(crate) fn face_index(&self) -> Option<&PickIndex> {
@@ -349,7 +392,22 @@ pub struct SceneSnapshot {
 }
 
 impl SceneSnapshot {
+    /// A checked scene whose pick indices are built, or shared with an earlier scene.
     pub fn new(
+        identity: SceneIdentity,
+        bodies: Vec<SceneBody>,
+        limits: SceneLimits,
+    ) -> Result<Self, SceneError> {
+        let scene = Self::new_unindexed(identity, bodies, limits)?;
+        for body in &scene.bodies {
+            body.geometry.build_indices();
+        }
+        Ok(scene)
+    }
+
+    /// As [`Self::new`], with the same checks and admission, for a scene that is drawn and
+    /// sectioned but not picked: a pick on it stays exact but scans every primitive.
+    pub fn new_unindexed(
         identity: SceneIdentity,
         bodies: Vec<SceneBody>,
         limits: SceneLimits,
@@ -367,16 +425,6 @@ impl SceneSnapshot {
         }
         unique_bodies(&bodies)?;
         let (bytes, bounds) = bounded_usage(&bodies, limits)?;
-        for body in &bodies {
-            let geometry = &body.geometry;
-            geometry.indices.get_or_init(|| {
-                let mesh = geometry.checked.view();
-                BodyIndices {
-                    faces: PickIndex::build(&mesh, false, geometry.triangles),
-                    edges: PickIndex::build(&mesh, true, geometry.segments),
-                }
-            });
-        }
         Ok(Self {
             identity,
             bodies: bodies.into_boxed_slice(),
@@ -399,7 +447,7 @@ impl SceneSnapshot {
     }
 }
 
-// Admission precedes index allocation; count all retained index capacities.
+// Admission precedes index allocation; count all index capacities and their build scratch.
 fn bounded_usage(
     bodies: &[SceneBody],
     limits: SceneLimits,

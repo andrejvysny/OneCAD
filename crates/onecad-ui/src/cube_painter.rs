@@ -147,10 +147,14 @@ fn round_corners(hull: &[Pos2], radius: f32) -> Vec<Pos2> {
 
 /// Sutherland–Hodgman against a convex polygon oriented like `convex_hull`.
 fn clip_convex(subject: &[Pos2], clip: &[Pos2]) -> Vec<Pos2> {
-    let mut out = subject.to_vec();
+    // Each edge reads one buffer and fills the other; an edge adds at most one point.
+    let mut out = Vec::with_capacity(subject.len() + clip.len());
+    out.extend_from_slice(subject);
+    let mut input = Vec::with_capacity(out.capacity());
     for (i, &a) in clip.iter().enumerate() {
         let b = clip[(i + 1) % clip.len()];
-        let input = std::mem::take(&mut out);
+        std::mem::swap(&mut input, &mut out);
+        out.clear();
         let Some(&last) = input.last() else {
             break;
         };
@@ -229,18 +233,16 @@ fn append_face(
     }
 }
 
-pub(super) fn paint_cube(
-    painter: &egui::Painter,
+/// The cube without its labels; `highlighted` is the direction under the pointer.
+pub(super) fn cube_shapes(
     faces: &[Facet],
-    hovered: Option<usize>,
+    highlighted: Option<Vec3>,
     t: CubePalette,
-    labels: bool,
     scale: f32,
-) {
+) -> Vec<Shape> {
     // One opaque mesh avoids antialiasing fringes between coplanar picking regions.
     let mut fill_mesh = egui::Mesh::default();
     let mut edges = Vec::new();
-    let direction = hovered.and_then(|i| faces.get(i)).map(|f| f.direction);
     let all: Vec<Pos2> = faces
         .iter()
         .flat_map(|f| f.points.iter().copied())
@@ -251,14 +253,14 @@ pub(super) fn paint_cube(
             &mut fill_mesh,
             &mut edges,
             face,
-            direction == Some(face.direction),
+            highlighted == Some(face.direction),
             t,
             &silhouette,
         );
     }
-    painter.add(Shape::mesh(fill_mesh));
+    let mut shapes = vec![Shape::mesh(fill_mesh)];
     if silhouette.len() >= 3 {
-        painter.add(Shape::closed_line(
+        shapes.push(Shape::closed_line(
             silhouette.clone(),
             Stroke::new(1.0, t.cube_border),
         ));
@@ -270,13 +272,32 @@ pub(super) fn paint_cube(
             continue;
         }
         if let Some((a, b)) = clip_segment(a, b, &silhouette) {
-            painter.line_segment([a, b], Stroke::new(1.0, t.accent));
+            shapes.push(Shape::line_segment([a, b], Stroke::new(1.0, t.accent)));
         }
     }
+    shapes
+}
+
+pub(super) fn face_labels(painter: &egui::Painter, faces: &[Facet], t: CubePalette, scale: f32) {
+    for face in faces {
+        face_text(painter, face, t.cube_text, 14.0 * scale);
+    }
+}
+
+/// The whole cube without a cache.
+#[cfg(test)]
+pub(super) fn paint_cube(
+    painter: &egui::Painter,
+    faces: &[Facet],
+    hovered: Option<usize>,
+    t: CubePalette,
+    labels: bool,
+    scale: f32,
+) {
+    let highlighted = hovered.map(|i| faces[i].direction);
+    painter.extend(cube_shapes(faces, highlighted, t, scale));
     if labels {
-        for face in faces {
-            face_text(painter, face, t.cube_text, 14.0 * scale);
-        }
+        face_labels(painter, faces, t, scale);
     }
 }
 pub(super) fn arrow(
@@ -342,6 +363,49 @@ pub(super) fn curved_arrow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `clip_convex` with a new buffer for every edge, as first written.
+    fn clip_with_new_buffers(subject: &[Pos2], clip: &[Pos2]) -> Vec<Pos2> {
+        let mut out = subject.to_vec();
+        for (i, &a) in clip.iter().enumerate() {
+            let b = clip[(i + 1) % clip.len()];
+            let input = std::mem::take(&mut out);
+            let Some(&last) = input.last() else {
+                break;
+            };
+            let mut s = last;
+            for &e in &input {
+                let (ds, de) = (cross(a, b, s), cross(a, b, e));
+                if (ds >= 0.0) != (de >= 0.0) {
+                    out.push(s + (e - s) * (ds / (ds - de)));
+                }
+                if de >= 0.0 {
+                    out.push(e);
+                }
+                s = e;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn reused_buffers_clip_exactly_as_new_ones() {
+        let at = |i: usize, n: usize, radius: f32, centre: Pos2| {
+            let angle = i as f32 / n as f32 * std::f32::consts::TAU;
+            centre + vec2(angle.cos(), angle.sin()) * radius
+        };
+        let clip: Vec<_> = (0..30).map(|i| at(i, 30, 40.0, Pos2::ZERO)).collect();
+        for step in 0..60_u8 {
+            // From inside, across the border and to the outside, where nothing remains.
+            let centre = pos2(f32::from(step) * 1.7 - 20.0, f32::from(step) * 0.9 - 30.0);
+            let subject: Vec<_> = (0..4).map(|i| at(i, 4, 17.0, centre)).collect();
+            assert_eq!(
+                clip_convex(&subject, &clip),
+                clip_with_new_buffers(&subject, &clip)
+            );
+        }
+        assert!(clip_convex(&[], &clip).is_empty());
+    }
 
     fn area(points: &[Pos2]) -> f32 {
         let n = points.len();

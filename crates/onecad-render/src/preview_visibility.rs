@@ -1,4 +1,6 @@
 //! Preview visibility never changes the retained committed scene or topology.
+//! Each preview revision resets and restores it, so cached passes compare the bodies a frame
+//! really shows (see `pass_cache`) instead of reacting to every toggle here.
 use crate::{mesh::GpuBody, BodyId, PreviewIdentity, RenderError, Renderer};
 
 impl Renderer {
@@ -13,9 +15,7 @@ impl Renderer {
             return Err(RenderError::CaptureMismatch);
         }
         for body in &mut self.committed {
-            let suppressed = bodies.contains(&body.id);
-            self.contact_dirty |= body.preview_suppressed != suppressed;
-            body.preview_suppressed = suppressed;
+            body.preview_suppressed = bodies.contains(&body.id);
         }
         // Draw passes filter head highlights; retaining buffers restores them on Cancel.
         Ok(())
@@ -23,7 +23,6 @@ impl Renderer {
 
     pub(crate) fn reset_preview_suppression(&mut self) {
         for body in &mut self.committed {
-            self.contact_dirty |= body.preview_suppressed;
             body.preview_suppressed = false;
         }
     }

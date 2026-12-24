@@ -17,9 +17,10 @@
 
 using namespace onecad;
 
-static std::shared_ptr<io::SourceClaimBatch> make_batch(const TopoDS_Shape& face) {
+static std::shared_ptr<io::SourceClaimBatch> make_batch(const TopoDS_Shape& face,
+                                                        std::size_t admitted = 1) {
     auto batch = std::make_shared<io::SourceClaimBatch>();
-    if (!batch->admit(1)) return {};
+    if (!batch->admit(admitted)) return {};
     io::SourceFaceClaim claim;
     claim.face = face;
     claim.body_id = "body_00000000-0000-0000-0000-000000000001";
@@ -62,8 +63,52 @@ static bool invalidation_releases_live_geometry() {
     return budget.used() == 0;
 }
 
+// The head and the replay that takes its place fill the budget between them, so what an
+// earlier replay left in a checkpoint has to be gone before the next one starts.
+static bool a_replayed_import_erases_the_checkpoints_above_it() {
+    constexpr std::size_t kFaces = 1000;
+    const std::string hash(64, 'a');
+    const TopoDS_Shape box = BRepPrimAPI_MakeBox(2, 3, 4).Shape();
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(box, TopAbs_FACE, faces);
+    session::Session host;
+    host.open("doc", 0, 3, "determinism");
+    std::uint64_t job_id = 0;
+    const auto accept = [&](const char* op, std::uint64_t step, const session::BaseCheckpointRef* base) {
+        const auto fence = host.fence_and_clone(++job_id, 0, 3, base ? hash : session::kEmptyPrefixHash, base);
+        if (fence.status != session::FenceOutcome::Status::Ok) return false;
+        session::ScratchJob job;
+        job.job_id = job_id;
+        job.prepared_snapshot_id = fence.prepared_snapshot_id;
+        job.history_prefix_hash = hash;
+        job.topology_owners = fence.cloned_topology_owners;
+        job.plan = {{"ops", {{{"opType", op}, {"stepIndex", step}}}}};
+        if (std::string(op) == "ImportStep") {
+            const auto batch = make_batch(faces(1), kFaces);
+            if (!batch || !job.topology_owners.source_ledger().append(batch)) return false;
+        }
+        host.store_prepared(std::move(job));
+        return host.accept_prepared(job_id, 0, 3).ok;
+    };
+    const auto kept = [&](std::uint64_t step) { return host.restore_checkpoint(step, hash, "cp").restored; };
+
+    if (!accept("ImportStep", 0, nullptr)) return false;
+    for (const std::uint64_t step : {1, 2, 5}) (void)host.save_checkpoint(step);
+    const session::BaseCheckpointRef base{1, "cp"};
+    if (!kept(1) || !accept("Extrude", 2, &base) || !kept(2) || !kept(5)) return false;
+    for (int edits = 0; edits < 3; ++edits) {
+        if (!accept("ImportStep", 0, nullptr)) return false;
+    }
+    if (kept(1) || kept(2) || kept(5)) return false;
+
+    // What lies below the plan is the base it runs on, or shares its claims.
+    for (const std::uint64_t step : {1, 2, 5}) (void)host.save_checkpoint(step);
+    return kept(1) && accept("ImportStep", 2, &base) && kept(1) && !kept(2) && !kept(5);
+}
+
 int main() {
     if (!invalidation_releases_live_geometry()) return 43;
+    if (!a_replayed_import_erases_the_checkpoints_above_it()) return 47;
     const TopoDS_Shape box = BRepPrimAPI_MakeBox(2, 3, 4).Shape();
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(box, TopAbs_FACE, faces);

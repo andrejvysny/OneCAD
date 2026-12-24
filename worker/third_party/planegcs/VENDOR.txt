@@ -32,3 +32,15 @@ Local adjustments:
   aliases and dual-priority solves; the Rust solver_repeatability harness captures exact
   production-worker requests and same/fresh-process results. This is a local solver patch;
   the separately installed, pinned OCCT source and its fingerprint remain unchanged.
+- Dependent parameters are identified on demand (GCS.h/GCS.cpp):
+  - `diagnose()` keeps the inputs of its parameter pass (reduced Jacobian, row map, parameter
+    list) instead of starting it on a std::async thread. `getDependentParams()` and
+    `getDependentParamsGroups()` run that pass before they answer, and so does a further
+    `diagnose()`, because both lists accumulate until `invalidatedDiagnosis()`. That call and
+    `clear()` drop an unread pass.
+  - `setDependentParamsAhead(true)` restores the upstream order: the pass runs beside the
+    constraint decomposition. Use it when the lists will be read.
+  - `dependentParamsPasses()` counts the passes a System has run, for tests.
+  Rationale: a point drag diagnoses at every step and invalidates the result unread, yet the
+  pass took up to 70% of a step on long chains. Inputs, arithmetic and order are unchanged, so
+  the lists are identical. test_solver_lazy_diagnosis pins the counts and the equality.

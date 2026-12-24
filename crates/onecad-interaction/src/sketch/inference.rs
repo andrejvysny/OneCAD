@@ -6,6 +6,7 @@ use onecad_core::{
     sketch::{Constraint, CurvePosition, Sketch, SketchEntity},
 };
 use onecad_scene::CaptureIdentity;
+use std::sync::Arc;
 
 mod destination;
 #[cfg(test)]
@@ -314,7 +315,62 @@ fn build_constraints(
 }
 
 pub fn source_for(sketch: &Sketch, capture: CaptureIdentity, generation: u64) -> SnapSource {
+    SnapSource {
+        sketch: sketch.id,
+        capture,
+        generation,
+        geometry_fingerprint: fingerprint(sketch),
+    }
+}
+
+/// The last sketch a caller asked about, for callers that ask on every frame. The whole
+/// sketch is compared, so the answer is always the one `source_for` gives.
+#[derive(Clone, Default)]
+pub struct SourceMemo(Option<Arc<(Sketch, u64)>>);
+
+impl SourceMemo {
+    pub fn source_for(
+        &mut self,
+        sketch: &Sketch,
+        capture: CaptureIdentity,
+        generation: u64,
+    ) -> SnapSource {
+        let known = match &self.0 {
+            Some(known) if known.0 == *sketch => known.1,
+            _ => {
+                let fingerprint = fingerprint(sketch);
+                self.0 = Some(Arc::new((sketch.clone(), fingerprint)));
+                fingerprint
+            }
+        };
+        SnapSource {
+            sketch: sketch.id,
+            capture,
+            generation,
+            geometry_fingerprint: known,
+        }
+    }
+}
+
+/// Writes -0.0 as 0.0: the two compare equal, so equal sketches must hash the same. Without
+/// it a remembered fingerprint could differ from the one a click computes afresh.
+struct UnsignedZero;
+
+impl serde_json::ser::Formatter for UnsignedZero {
+    fn write_f64<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        value: f64,
+    ) -> std::io::Result<()> {
+        serde_json::ser::CompactFormatter.write_f64(writer, value + 0.0)
+    }
+}
+
+fn fingerprint(sketch: &Sketch) -> u64 {
+    use serde::Serialize;
     use std::hash::{Hash, Hasher};
+    #[cfg(test)]
+    tests::FINGERPRINTS.with(|count| count.set(count.get() + 1));
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     struct HashWriter<'a>(&'a mut std::collections::hash_map::DefaultHasher);
     impl std::io::Write for HashWriter<'_> {
@@ -326,13 +382,10 @@ pub fn source_for(sketch: &Sketch, capture: CaptureIdentity, generation: u64) ->
             Ok(())
         }
     }
-    if serde_json::to_writer(HashWriter(&mut hasher), sketch).is_err() {
+    let writer = HashWriter(&mut hasher);
+    let mut json = serde_json::Serializer::with_formatter(writer, UnsignedZero);
+    if sketch.serialize(&mut json).is_err() {
         0_u8.hash(&mut hasher);
     }
-    SnapSource {
-        sketch: sketch.id,
-        capture,
-        generation,
-        geometry_fingerprint: hasher.finish(),
-    }
+    hasher.finish()
 }

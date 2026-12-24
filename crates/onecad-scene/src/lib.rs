@@ -1,7 +1,7 @@
 //! Immutable CPU scene and synchronous picking authority, independent of UI/GPU.
 //!
 //! Math uses f64; this does not restore precision already lost in MESH1 f32 data.
-//! Deterministic BVHs are built with immutable scenes; topology IDs remain
+//! Deterministic BVHs are built with immutable pickable scenes; topology IDs remain
 //! snapshot-scoped and the brute-force picker remains a validation oracle.
 
 #![cfg_attr(

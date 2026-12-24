@@ -38,6 +38,8 @@ pub struct Tree {
     snapshot_generation: Option<u64>,
     #[cfg(test)]
     snapshot_rebuilds: usize,
+    #[cfg(test)]
+    flattens: usize,
 }
 
 fn role(role: Role) -> u32 {
@@ -111,6 +113,9 @@ fn flags(node: &Node, focused: bool) -> u32 {
 impl Tree {
     /// Applies one update; returns whether the flattened list changed.
     pub fn update(&mut self, update: TreeUpdate) -> bool {
+        if self.holds(&update) {
+            return false;
+        }
         if let Some(tree) = &update.tree {
             self.root = Some(tree.root);
         }
@@ -125,7 +130,26 @@ impl Tree {
         true
     }
 
+    /// Whether applying `update` would change nothing the list is built from. egui sends the
+    /// whole tree every frame, mostly unchanged. Counting nodes would not do: the ones stored
+    /// may include some that the update detaches.
+    fn holds(&self, update: &TreeUpdate) -> bool {
+        self.focus == Some(update.focus)
+            && update
+                .tree
+                .as_ref()
+                .is_none_or(|tree| self.root == Some(tree.root))
+            && update
+                .nodes
+                .iter()
+                .all(|(id, node)| self.nodes.get(id) == Some(node))
+    }
+
     fn flatten(&mut self) -> Vec<Flat> {
+        #[cfg(test)]
+        {
+            self.flattens += 1;
+        }
         let mut out = Vec::new();
         let mut reachable = HashSet::new();
         if let Some(root) = self.root {

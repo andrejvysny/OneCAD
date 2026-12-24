@@ -1,7 +1,7 @@
 // Signatures.cpp — the geometry signature (OCCT-backed). See Signatures.h.
 #include "session/Signatures.h"
 
-#include "session/ShapeMetrics.h"
+#include "session/BodyMetrics.h"
 
 namespace onecad::session {
 
@@ -10,7 +10,7 @@ std::string geometry_signature(const BodyStore& bodies) {
     // bodies.all() iterates in ascending BodyId order (std::map), so the fold is
     // deterministic regardless of insertion order.
     for (const auto& [id, rec] : bodies.all()) {
-        const ShapeMetrics m = compute_shape_metrics(rec.geom);
+        const ShapeMetrics m = body_metrics(rec);
         h = fold_str(h, id);
         h = fold_u64(h, m.face_count);
         h = fold_u64(h, m.edge_count);

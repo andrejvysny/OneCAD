@@ -102,6 +102,13 @@ struct CheckpointState {
     // face become bindable until the next publish.
     std::map<std::string, ops::GearBodyInfo> gear_bodies;
     unsigned solver_policy_version = policy::kSolverPolicyVersion;
+    // Filled once the checkpoint has shapes of its own (session/PrivateShapes.h). The
+    // source ledger's rows are budgeted and stay shared, so their faces are kept here,
+    // row by row, until a plan takes the state (`bind_source_faces`).
+    std::vector<TopoDS_Shape> source_faces;
+    // False on the answer of a save that kept nothing: something wrote into the head's
+    // shapes after they were published.
+    bool retained = true;
 };
 
 // Hard bound on the retained checkpoints, for a caller that names none (SCHEMA §7.7).
@@ -243,6 +250,11 @@ public:
         std::uint64_t* head_snapshot_id = nullptr,
         std::uint64_t* head_worker_epoch = nullptr) const;
 
+    // The mesh the accepted plan built for exactly this request but could not send,
+    // handed out once (session/RetainedMeshes.h).
+    std::optional<tess::BodyMesh> take_retained_mesh(const MeshKey& key);
+    bool has_retained_meshes() const;
+
     // Validate the complete Rust-owned binding batch against one unchanged head,
     // then publish its partition update atomically under the same lock.
     BindElementsOutcome bind_element_ids(std::uint64_t expected_snapshot_id,
@@ -257,12 +269,14 @@ public:
     // --- Checkpoints (SCHEMA §7.7) ---
     // Save the current head as an in-session checkpoint at `step`. Returns a copy of
     // the saved state (bodies + partition + hash) so the caller can serialize it for
-    // Rust-side persistence. A later save at the same step supersedes.
+    // Rust-side persistence. A later save at the same step supersedes. Check `retained`
+    // on the answer: a head whose shapes were written into is not kept.
     //
     // Evicts (ONECAD-374): with `retain`, every other step it does not name; then, on
     // every call, the least recently saved steps above kMaxRetainedCheckpoints. An
     // evicted step answers `restored=false`. The head and the restored base are
-    // copies of their own and stay.
+    // copies of their own and stay. An accepted plan that runs an ImportStep evicts too:
+    // every checkpoint from its first step on.
     CheckpointState save_checkpoint(std::uint64_t step,
                                     const std::optional<std::set<std::uint64_t>>& retain = std::nullopt);
     // Install the in-session checkpoint at `step` into the RESTORED-BASE SLOT
@@ -299,14 +313,20 @@ private:
     // `BindElementIds` consults it to refuse a tooth face by name.
     std::map<std::string, ops::GearBodyInfo> gear_bodies_;
     SketchStore sketches_;                      // self-locked, shared with solver lane
+    RetainedMeshes retained_meshes_;            // the accepted plan's unsent meshes
     std::optional<ScratchJob> scratch_;         // the single prepared job
     std::uint64_t snapshot_counter_ = 0;        // monotonic prepared-snapshot ids
     struct RetainedCheckpoint {
         CheckpointState state;
         std::uint64_t save_order = 0;
+        bool own_shapes = false;
     };
     void evict_checkpoints(std::uint64_t saved, const std::optional<std::set<std::uint64_t>>& retain);
-    std::map<std::uint64_t, RetainedCheckpoint> checkpoints_;  // step → retained head (§7.7)
+    // A saved checkpoint costs nothing while only the session holds the head's shapes.
+    // Before they are handed to code that may write into them, or to a plan, every
+    // checkpoint gets shapes of its own.
+    void unshare_checkpoints() const;
+    mutable std::map<std::uint64_t, RetainedCheckpoint> checkpoints_;  // step → head (§7.7)
     std::uint64_t checkpoint_save_counter_ = 0;
     // WP-H restored-base slot (§7.2/§7.7). Guarded by `mu_` like the head; read by
     // the status thread through `head()`/`has_restored_base()` (a bool, no shape).

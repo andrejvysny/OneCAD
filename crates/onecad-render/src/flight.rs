@@ -65,6 +65,7 @@ impl Renderer {
             return Err(RenderError::SubmissionState);
         }
         self.contact_dirty = true;
+        self.ao_key = None;
         self.queue.submit([]);
         self.flight = Flight::submitted(&self.queue, wake);
         Ok(())

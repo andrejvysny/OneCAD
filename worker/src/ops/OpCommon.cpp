@@ -12,7 +12,6 @@
 #include <BOPAlgo_Operation.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
-#include <BRepCheck_Analyzer.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -35,7 +34,9 @@
 #include "elementmap/Ladder.h"
 #include "kernel/validation/GeometryPrecision.h"
 #include "kernel/validation/ShapeAudit.h"
+#include "kernel/validation/ShapeMemo.h"
 #include "ops/CancelProgress.h"
+#include "session/ShapeMetrics.h"
 #include "sketch/WireSketch.h"
 
 namespace onecad::ops {
@@ -774,8 +775,7 @@ BooleanResult checked_boolean(const TopoDS_Shape& target, const std::vector<Topo
             out.error_message = "boolean produced null shape";
             return out;
         }
-        BRepCheck_Analyzer analyzer(result);
-        if (!analyzer.IsValid()) {
+        if (!kernel::validation::brep_valid(result)) {
             out.error_code = "GEOMETRY_INVALID";
             out.error_message = "boolean produced invalid shape";
             return out;
@@ -815,13 +815,12 @@ std::vector<RankedSolid> ranked_solids(const TopoDS_Shape& shape) {
     auto q = [](double v) { return static_cast<std::int64_t>(std::llround(v * 1e6)); };
     for (TopExp_Explorer exp(shape, TopAbs_SOLID); exp.More(); exp.Next()) {
         const TopoDS_Shape& s = exp.Current();
-        GProp_GProps props;
-        BRepGProp::VolumeProperties(s, props);
-        const gp_Pnt c = props.CentreOfMass();
+        const kernel::validation::VolumeProperties props = session::volume_properties(s);
+        const gp_Pnt& c = props.centre;
         TopTools_IndexedMapOfShape faces;
         TopExp::MapShapes(s, TopAbs_FACE, faces);
         ranked.push_back(RankedSolid{
-            s, session::RankKey{q(props.Mass()), q(c.X()), q(c.Y()), q(c.Z()),
+            s, session::RankKey{q(props.volume), q(c.X()), q(c.Y()), q(c.Z()),
                                 static_cast<std::int64_t>(faces.Extent())}});
     }
     std::stable_sort(ranked.begin(), ranked.end(),
@@ -881,9 +880,9 @@ std::optional<OpOutcome> boolean_result_policy(app::BooleanMode mode, const Topo
     return std::nullopt;
 }
 
-VolumeMeasurement measure_volume(const TopoDS_Shape& shape, double eps) {
+namespace {
+VolumeMeasurement integrate_volume(const TopoDS_Shape& shape, double eps) {
     VolumeMeasurement out;
-    if (shape.IsNull()) return out;
     try {
         GProp_GProps props;
         // The RETURN value is the relative error the integration achieved — the only
@@ -899,6 +898,18 @@ VolumeMeasurement measure_volume(const TopoDS_Shape& shape, double eps) {
         return out;  // unmeasurable — the caller refuses rather than guessing zero
     }
     return out;
+}
+}  // namespace
+
+VolumeMeasurement measure_volume(const TopoDS_Shape& shape, double eps) {
+    if (shape.IsNull()) return {};
+    // Another eps is another integration with another answer, so only the default one
+    // has a slot in the memo.
+    if (eps != kVolumeEps) return integrate_volume(shape, eps);
+    return kernel::validation::measure_once(
+        shape, kernel::validation::kBoundedVolume,
+        [&] { return integrate_volume(shape, eps); },
+        [](const VolumeMeasurement& volume) { return volume.measured; });
 }
 
 std::optional<OpOutcome> cut_effect_policy(app::BooleanMode mode, const TopoDS_Shape& target,

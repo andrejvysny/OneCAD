@@ -233,6 +233,9 @@ public:
 
     /**
      * @brief Remove an entity from the solver
+     *
+     * Call it while the entity still exists: a diagnosis a point drag left
+     * pending reads the bound parameters first.
      */
     void removeEntity(EntityID id);
 
@@ -355,7 +358,21 @@ public:
      *         DOF, unlike a naive constraint count), or -1 when unavailable.
      */
     int diagnose();
-    int diagnoseRetainedPose();
+
+    /**
+     * @brief Diagnose the pose now in the entities and leave that pose as is.
+     * @param freeParamsWanted `entitiesWithFreeParams` will be read next, so
+     *        its analysis may run beside the rank diagnosis instead of on that
+     *        read. Moves when the work happens, never the answer.
+     */
+    int diagnoseRetainedPose(bool freeParamsWanted = false);
+
+    /// Diagnosis work done so far. Tests pin that a drag step adds none.
+    struct DiagnosisWork {
+        std::size_t retainedPoses = 0;
+        std::size_t freeParamPasses = 0;
+    };
+    DiagnosisWork diagnosisWork() const;
 
     /// True when the last solve/diagnose found genuinely conflicting constraints.
     bool hasConflicting() const;
@@ -432,6 +449,24 @@ private:
     Sketch* pointContext_ = nullptr;
     const SketchPose* pointPose_ = nullptr;
     std::vector<double*> drivenParameters_;
+
+    /// Bound values a finished point drag left behind, while nobody has asked
+    /// for their diagnosis yet. The next drag discards it unread, so only the
+    /// last step of a gesture ever pays for one. The VALUES are kept because
+    /// callers write entity fields directly, out of this class's sight.
+    std::optional<std::vector<double>> undiagnosedPose_;
+    std::size_t retainedPoseDiagnoses_ = 0;
+
+    std::vector<double> boundValues() const;
+    void writeBoundValues(const std::vector<double>& values);
+
+    /// Run the pending diagnosis on its own pose, then put the current one back.
+    /// Must precede every change of the bound parameters or constraints.
+    void settleDiagnosis();
+
+    /// The ONLY way to read diagnosis state (rank, conflicts, redundancy, free
+    /// parameters, the reference pose): settles it first. Null without a system.
+    GCS::System* diagnosedSystem() const;
 
     /// Which entity each declared parameter BELONGS to — the inverse of
     /// `parameters_`, maintained at exactly the same three registration sites

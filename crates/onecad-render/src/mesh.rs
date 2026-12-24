@@ -1,6 +1,7 @@
 use crate::{
     gpu::Gpu,
     limits::{add, mul},
+    silhouette::Candidates,
     RenderError,
 };
 use bytemuck::{Pod, Zeroable};
@@ -26,6 +27,7 @@ pub(crate) struct Segment {
     b: [f32; 3],
 }
 
+#[derive(Clone)]
 pub(crate) struct PreparedBody {
     pub(crate) mesh_revision: u64,
     pub(crate) geometry: Arc<PreparedGeometry>,
@@ -84,13 +86,19 @@ pub(crate) fn estimate(
     scene: &onecad_scene::SceneSnapshot,
     max_buffer: u64,
 ) -> Result<u64, RenderError> {
-    estimate_inner(scene, max_buffer, true)
+    scene.bodies().iter().try_fold(0, |total, body| {
+        let silhouettes = Candidates::find(&body.mesh()?, u64::MAX)?;
+        add(
+            total,
+            body_estimate(body, max_buffer, silhouettes.packed_bytes())?,
+        )
+    })
 }
 
 pub(crate) fn body_estimate(
     body: &SceneBody,
     max_buffer: u64,
-    silhouettes: bool,
+    silhouette_bytes: u64,
 ) -> Result<u64, RenderError> {
     let mesh = body.mesh()?;
     let h = mesh.header();
@@ -117,35 +125,20 @@ pub(crate) fn body_estimate(
         mul(u64::from(h.triangle_count), 12)?,
         mul(segments, 24)?,
         mul(features, 24)?,
-        mul(
-            if silhouettes {
-                crate::silhouette::candidate_count(&mesh)? as u64
-            } else {
-                0
-            },
-            48,
-        )?,
+        silhouette_bytes,
     ];
     buffer_estimate(lengths, max_buffer)
 }
 
+/// Charged for an array with less content, even with none.
+pub(crate) const MIN_BUFFER_BYTES: u64 = 64;
+
 fn buffer_estimate(lengths: [u64; 6], max_buffer: u64) -> Result<u64, RenderError> {
     lengths.into_iter().try_fold(0, |total, length| {
-        if length.max(64) > max_buffer {
+        if length.max(MIN_BUFFER_BYTES) > max_buffer {
             return Err(RenderError::Budget("device buffer size"));
         }
-        add(total, length.max(64))
-    })
-}
-
-#[cfg(test)]
-fn estimate_inner(
-    scene: &onecad_scene::SceneSnapshot,
-    max_buffer: u64,
-    silhouettes: bool,
-) -> Result<u64, RenderError> {
-    scene.bodies().iter().try_fold(0, |total, body| {
-        add(total, body_estimate(body, max_buffer, silhouettes)?)
+        add(total, length.max(MIN_BUFFER_BYTES))
     })
 }
 
@@ -261,20 +254,18 @@ impl PreparedBody {
     }
     #[cfg(test)]
     pub(crate) fn new(body: &SceneBody) -> Result<Self, RenderError> {
-        Self::new_retained(body, crate::PreparationRetention::default())
-    }
-    pub(crate) fn new_retained(
-        body: &SceneBody,
-        retention: crate::PreparationRetention,
-    ) -> Result<Self, RenderError> {
-        Self::new_allocated(body, retention, None)
+        let silhouettes = Candidates::find(&body.mesh()?, u64::MAX)?;
+        Self::new_allocated(body, Default::default(), None, silhouettes)
     }
     pub(crate) fn new_allocated(
         body: &SceneBody,
         retention: crate::PreparationRetention,
         allocator: Option<&mut crate::prepared::GeometryAdmission<'_>>,
+        silhouettes: Candidates,
     ) -> Result<Self, RenderError> {
         let mesh = body.mesh()?;
+        // First, so that the candidates are gone before the other arrays exist.
+        let silhouettes = silhouettes.pack(&mesh)?;
         let h = mesh.header();
         let mut positions = reserve(h.vertex_count as usize)?;
         let mut normals = reserve(h.vertex_count as usize)?;
@@ -328,7 +319,6 @@ impl PreparedBody {
                 }
             }
         }
-        let silhouettes = crate::silhouette::candidates(&mesh)?;
         let mut geometry = PreparedGeometry {
             source: body.retained_geometry(),
             source_retention: body.geometry_retention().or(retention.source),

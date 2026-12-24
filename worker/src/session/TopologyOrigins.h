@@ -162,6 +162,13 @@ public:
     }
     const std::vector<OwnedShape>& entries() const { return entries_; }
 
+    // Replaces every owned shape by `map(shape)`, an exact copy of it. The source ledger
+    // has rows of its own and is not touched.
+    template <class Mapper>
+    void remap_shapes(Mapper&& map) {
+        for (OwnedShape& entry : entries_) entry.shape = map(entry.shape);
+    }
+
 private:
     SourceLedger source_ledger_;
     std::vector<OwnedShape> entries_;

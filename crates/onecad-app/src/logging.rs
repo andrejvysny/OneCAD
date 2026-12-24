@@ -105,8 +105,8 @@ fn open_sink(
     Ok(tracing_appender::non_blocking(file))
 }
 
-/// Installs the process subscriber. Returns the JSONL flush guard, which the caller
-/// must hold for the process lifetime (dropping it flushes the buffer).
+/// Installs the process subscriber and the panic hook. Returns the JSONL flush guard,
+/// which the caller must hold for the process lifetime (dropping it flushes the buffer).
 ///
 /// Idempotent-ish: uses `try_init`, so a second call (or a test that already
 /// installed one) is a no-op rather than a panic.
@@ -141,6 +141,8 @@ fn init_directory(directory: Option<PathBuf>) -> Option<WorkerGuard> {
         .with(layer)
         .try_init()
         .is_ok();
+    // Here rather than in each host: a host that logs cannot forget its crash lane.
+    install_panic_hook();
     if !installed {
         return guard;
     }
@@ -160,29 +162,40 @@ fn init_directory(directory: Option<PathBuf>) -> Option<WorkerGuard> {
 }
 
 /// Routes panics through `tracing` (target `panic`) BEFORE the previous hook runs,
-/// so a crash lands in both lanes with its payload + backtrace.
-pub fn install_panic_hook() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let payload = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "<non-string panic payload>".to_string());
-        let location = info
-            .location()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "<unknown>".to_string());
-        tracing::error!(
-            target: "panic",
-            payload = %payload,
-            location = %location,
-            backtrace = %std::backtrace::Backtrace::force_capture(),
-            "panic"
-        );
-        previous(info);
-    }));
+/// so a crash lands in both lanes with its payload + backtrace. A hook only observes:
+/// unwinding still reaches the `catch_unwind` guards of the iPad C ABI.
+///
+/// Once per process, because the iPad host can create its app again and a second
+/// hook chained to the first would log every panic twice.
+fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            log_panic(info);
+            previous(info);
+        }));
+    });
+}
+
+fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let payload = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "<non-string panic payload>".to_string());
+    let location = info
+        .location()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "<unknown>".to_string());
+    tracing::error!(
+        target: "panic",
+        payload = %payload,
+        location = %location,
+        backtrace = %std::backtrace::Backtrace::force_capture(),
+        "panic"
+    );
 }
 
 /// Opt-in stderr tracing for a **unit** test (`logging::init_test_tracing()` at the

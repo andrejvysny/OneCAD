@@ -8,6 +8,22 @@
 namespace onecad::session {
 using protocol::Envelope;
 
+namespace {
+
+// The body's mesh: the one its plan already built and could not send, or a new one.
+tess::BodyMesh mesh_body(Session& session, const BodyRecord& body, const std::string& lod,
+                         bool include_edges, const elementmap::ElementMapPartition& partition) {
+    if (session.has_retained_meshes()) {
+        auto retained =
+            session.take_retained_mesh(mesh_key(body, lod, include_edges, partition));
+        if (retained) return std::move(*retained);
+    }
+    return tess::tessellate_body(body.geom, body.id, lod, include_edges, &partition,
+                                 &body.face_colors);
+}
+
+}  // namespace
+
 // Tessellate (SCHEMA §7.6): mesh the requested live bodies into MESH1 blobs. Small
 // blobs are inlined in the resp binary tail (§5.2 permits inline ≤ chunkSize); the
 // result references each by bin section name + carries totalBytes + sha256.
@@ -39,9 +55,7 @@ Envelope handle_tessellate(Session& session, const Envelope& req) {
     for (const std::string& bid : which) {
         const onecad::session::BodyRecord* rec = bodies.get(bid);
         if (!rec) continue;
-        onecad::tess::BodyMesh bm =
-            onecad::tess::tessellate_body(rec->geom, bid, lod, include_edges, &part,
-                                          &rec->face_colors);
+        const onecad::tess::BodyMesh bm = mesh_body(session, *rec, lod, include_edges, part);
         if (!bm.ok) {
             return Envelope::error_response(req.id, onecad::protocol::ErrorInfo{
                 "OP_FAILED", "Tessellate: incomplete triangulation for body " + bid, false,

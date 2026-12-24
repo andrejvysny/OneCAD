@@ -161,6 +161,9 @@ impl App {
     /// the active document could no longer replace its targets within its allowance.
     pub fn relieve_memory_pressure(&mut self) -> MemoryRelief {
         let released = self.release_parked_caches();
+        for parked in &self.tabs.parked {
+            parked.bridge.release_checkpoints();
+        }
         let ledger = self.display_ledger();
         let replacement = self
             .renderer

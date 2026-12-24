@@ -33,9 +33,11 @@
 #include <map>
 
 #include "elementmap/ElementMapPartition.h"
+#include "kernel/validation/ShapeMemo.h"
 #include "nlohmann/json.hpp"
 #include "ops/GearOp.h"
 #include "session/BodyStore.h"
+#include "session/RetainedMeshes.h"
 #include "session/TopologyOrigins.h"
 
 namespace onecad::session {
@@ -142,6 +144,15 @@ struct ScratchJob {
     // here). Intra-plan only; the solver lane owns authoritative sketch state, so
     // these are NOT republished on accept.
     std::vector<std::pair<std::string, nlohmann::json>> sketches;
+
+    // What this plan or preview measured about its shapes. Entries are keyed by the
+    // shape itself, so a rollback needs no reset; they are dropped when the ops are
+    // done, before the job can be stored.
+    kernel::validation::ShapeMemo shape_memo;
+
+    // Prepared meshes too large for the plan's reply, for the `Tessellate` that
+    // follows the accept. A dropped job drops them.
+    RetainedMeshes retained_meshes;
 
     // Terminal bookkeeping.
     std::uint64_t prepared_snapshot_id = 0;

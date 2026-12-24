@@ -140,14 +140,14 @@ pub(crate) fn fence_previous_frame(app: &mut App, ctx: &egui::Context) {
         app.sampled = false;
     }
     if app.cad_needs_fence && app.viewport_ready() {
-        let context = ctx.clone();
+        // No wake on completion: it is only noticed by polling the device, and everything that
+        // waits for it (`render`, a retired preview, memory pressure) polls until it is over.
         if let Err(error) = app.renderer.after_submit(move || {
             crate::performance::record(
                 crate::performance::Stage::GpuCadComplete,
                 correlation,
                 [0; 3],
             );
-            context.request_repaint();
         }) {
             app.fail_viewport(error.to_string());
         } else {

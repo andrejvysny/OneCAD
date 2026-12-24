@@ -2,8 +2,8 @@ use crate::{
     api,
     package::read_package,
     policy::{validate_approval, validate_execution},
-    sandbox::{Sandbox, SandboxLimits},
-    HostError, Result,
+    sandbox::Sandbox,
+    HostError, Result, SandboxLimits,
 };
 use serde::{Deserialize, Serialize};
 use std::{

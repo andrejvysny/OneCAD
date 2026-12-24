@@ -1,4 +1,6 @@
-use crate::{mesh::GpuBody, targets::Targets, Renderer};
+use crate::{
+    mesh::GpuBody, pass_cache::FramePasses, pipelines::AoPipelines, targets::Targets, Renderer,
+};
 fn color(
     view: &wgpu::TextureView,
     clear: wgpu::Color,
@@ -13,20 +15,22 @@ fn color(
         },
     })
 }
+/// Discard only what no later pass reads. One `store` for both aspects: wgpu inserts an extra
+/// clearing pass when only one of them is discarded.
 fn depth(
     view: &wgpu::TextureView,
     clear: f32,
-    stencil: bool,
+    store: wgpu::StoreOp,
 ) -> Option<wgpu::RenderPassDepthStencilAttachment<'_>> {
     Some(wgpu::RenderPassDepthStencilAttachment {
         view,
         depth_ops: Some(wgpu::Operations {
             load: wgpu::LoadOp::Clear(clear),
-            store: wgpu::StoreOp::Store,
+            store,
         }),
-        stencil_ops: stencil.then_some(wgpu::Operations {
+        stencil_ops: Some(wgpu::Operations {
             load: wgpu::LoadOp::Clear(0),
-            store: wgpu::StoreOp::Store,
+            store,
         }),
     })
 }
@@ -36,6 +40,8 @@ fn begin<'a>(
     colors: &[Option<wgpu::RenderPassColorAttachment<'_>>],
     depth_stencil_attachment: Option<wgpu::RenderPassDepthStencilAttachment<'_>>,
 ) -> wgpu::RenderPass<'a> {
+    #[cfg(test)]
+    crate::tests::frame_passes::record_pass(label, &depth_stencil_attachment);
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: colors,
@@ -59,9 +65,9 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         target: &Targets,
         clear: [f32; 4],
+        passes: &FramePasses<'_>,
     ) {
-        let studio = self.options.display_mode.studio();
-        if studio && self.contact_dirty {
+        if passes.contact {
             self.height_pass(encoder, target);
             for (view, pipeline, bind) in [
                 (&target.occ, &self.pipelines.contact_occ, 0),
@@ -71,51 +77,59 @@ impl Renderer {
                 self.fullscreen(encoder, view, pipeline, &target.post_binds[bind]);
             }
         }
-        // The prepass feeds only ambient occlusion; profiles without it skip both.
-        let ao = studio && self.profile.ambient_occlusion();
-        if ao {
-            let mut pass = begin(
-                encoder,
-                "depth/normal",
-                &[color(&target.pre_normal, wgpu::Color::TRANSPARENT)],
-                depth(&target.pre_depth, 0.0, true),
-            );
-            pass.set_stencil_reference(0);
-            pass.set_pipeline(&self.pipelines.prepass);
-            pass.set_bind_group(1, &target.body_bind, &[]);
-            for body in self.visible_committed() {
-                geometry(&mut pass, body);
-            }
-            if self.options.section[..3].iter().any(|v| *v != 0.0) {
-                self.section_mask(&mut pass, &self.pipelines.pre_cap_mask, false);
-                pass.set_pipeline(&self.pipelines.pre_cap);
-                pass.set_bind_group(2, &self.identity_model.bind, &[]);
-                pass.set_bind_group(0, &self.frame_bindings.normal.bind, &[]);
-                pass.draw(0..3, 0..1);
-            }
-        }
-        if ao {
-            for (view, pipeline, bind) in [
-                (&target.ao_raw, &self.pipelines.gtao, 3),
-                (&target.ao_tmp, &self.pipelines.ao_h, 4),
-                (&target.ao_final, &self.pipelines.ao_v, 5),
-            ] {
-                self.fullscreen(encoder, view, pipeline, &target.post_binds[bind]);
-            }
+        if let Some(ao) = passes.ao {
+            self.ambient_occlusion(encoder, target, ao);
         }
         if self.options.display_mode == crate::DisplayMode::Xray {
             self.xray_pass(encoder, target);
         }
         self.main_pass(encoder, target, clear);
-        if self.options.ssaa != 1.0 {
+        if let Some(downsample) = passes.downsample {
             let mut pass = begin(
                 encoder,
                 "CAD downsample",
                 &[color(&target.output_attachment, wgpu::Color::BLACK)],
                 None,
             );
-            pass.set_pipeline(&self.pipelines.compose);
+            pass.set_pipeline(downsample);
             pass.set_bind_group(0, &target.compose, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+    /// The prepass feeds only ambient occlusion, so both are drawn or skipped together.
+    fn ambient_occlusion(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Targets,
+        ao: &AoPipelines,
+    ) {
+        self.prepass(encoder, target, ao);
+        for (view, pipeline, bind) in [
+            (&target.ao_raw, &ao.gtao, 3),
+            (&target.ao_tmp, &ao.blur_h, 4),
+            (&target.ao_final, &ao.blur_v, 5),
+        ] {
+            self.fullscreen(encoder, view, pipeline, &target.post_binds[bind]);
+        }
+    }
+    fn prepass(&self, encoder: &mut wgpu::CommandEncoder, target: &Targets, ao: &AoPipelines) {
+        let mut pass = begin(
+            encoder,
+            "depth/normal",
+            &[color(&target.pre_normal, wgpu::Color::TRANSPARENT)],
+            depth(&target.pre_depth, 0.0, wgpu::StoreOp::Store),
+        );
+        pass.set_stencil_reference(0);
+        pass.set_pipeline(&ao.prepass);
+        pass.set_bind_group(1, &target.body_bind, &[]);
+        for body in self.visible_committed() {
+            geometry(&mut pass, body);
+        }
+        if self.options.section[..3].iter().any(|v| *v != 0.0) {
+            self.section_mask(&mut pass, &ao.cap_mask, false);
+            pass.set_pipeline(&ao.cap);
+            pass.set_bind_group(2, &self.identity_model.bind, &[]);
+            pass.set_bind_group(0, &self.frame_bindings.normal.bind, &[]);
             pass.draw(0..3, 0..1);
         }
     }
@@ -124,7 +138,7 @@ impl Renderer {
             encoder,
             "contact height",
             &[],
-            depth(&target.height, 1.0, true),
+            depth(&target.height, 1.0, wgpu::StoreOp::Store),
         );
         pass.set_stencil_reference(0);
         pass.set_pipeline(&self.pipelines.height);
@@ -181,7 +195,7 @@ impl Renderer {
             encoder,
             "CAD quality",
             &colors,
-            depth(&target.depth, 0.0, true),
+            depth(&target.depth, 0.0, wgpu::StoreOp::Discard),
         );
         pass.set_stencil_reference(0);
         let wireframe = self.options.display_mode == crate::DisplayMode::Wireframe;
@@ -396,7 +410,7 @@ impl Renderer {
                 color(&target.oit_accum, wgpu::Color::TRANSPARENT),
                 color(&target.oit_reveal, wgpu::Color::WHITE),
             ],
-            depth(&target.pre_depth, 0.0, true),
+            depth(&target.pre_depth, 0.0, wgpu::StoreOp::Discard),
         );
         pass.set_pipeline(&self.pipelines.oit);
         pass.set_bind_group(1, &target.body_bind, &[]);

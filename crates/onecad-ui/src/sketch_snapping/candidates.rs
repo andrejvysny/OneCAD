@@ -238,6 +238,9 @@ fn curve_candidates(
     let Some(curve) = Curve::from_entity(request.sketch, entity) else {
         return Some(());
     };
+    if out_of_reach(curve, request) {
+        return Some(());
+    }
     let Some(value) = curve.nearest(request) else {
         return Some(());
     };
@@ -256,6 +259,15 @@ fn curve_candidates(
         collector.push(value, SnapKind::OnCurve, SnapIntent::OnCurve(curve.id))?;
     }
     Some(())
+}
+
+/// The search below costs dozens of projections, so a curve that cannot matter skips it.
+fn out_of_reach(curve: Curve, request: &SnapRequest<'_>) -> bool {
+    #[cfg(test)]
+    if super::curves::probe::FULL_SCAN.get() {
+        return false;
+    }
+    curve.out_of_reach(request)
 }
 
 fn target(entity: EntityId, role: CurvePosition) -> SketchTarget {

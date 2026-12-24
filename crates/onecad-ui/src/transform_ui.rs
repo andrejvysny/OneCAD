@@ -11,14 +11,34 @@ use onecad_core::{
 use onecad_interaction::{Action, SessionPhase, operand_binding};
 use onecad_scene::{DVec3, ViewSnapshot};
 
+/// Translation, rotation axis and angle in degrees.
+type Placement = ([f64; 3], [f64; 3], f64);
+
 #[derive(Default)]
 pub struct TransformGizmo {
     pub gizmo: Gizmo,
     baseline: Option<TransformBodyParams>,
     record: Option<RecordId>,
     lifecycle: Lifecycle,
-    /// The last authored placement differs from the frozen baseline.
+    /// The dragged placement differs from the frozen baseline.
     moved: bool,
+    /// Where the pointer has dragged the placement, once there is anything to author.
+    wanted: Option<Placement>,
+    /// Last placement authored by this drag.
+    sent: Option<Placement>,
+}
+
+impl TransformGizmo {
+    /// Forgets the drag; returns its reducer side and whether the placement had changed.
+    fn end_drag(&mut self) -> (Lifecycle, bool) {
+        self.baseline = None;
+        self.wanted = None;
+        self.sent = None;
+        (
+            std::mem::take(&mut self.lifecycle),
+            std::mem::take(&mut self.moved),
+        )
+    }
 }
 
 impl App {
@@ -143,12 +163,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, view: &ViewSnapshot, rect: egui::R
     // An earlier release in this batch ends its capture before the next one starts.
     for drag in response.finished.into_iter().chain(response.drag) {
         apply(app, drag, &params);
-        ui.ctx().request_repaint();
     }
     // A capture that ended without a release that reached `apply` never keeps
     // its placement; once released, the lifecycle has already ended.
     if response.cancelled || !app.doc.transform_gizmo.gizmo.active() {
         abandon(app, Outcome::Lost);
+    } else {
+        // In every frame: only pointer events carry a drag, but a refused value waits.
+        flush(app);
     }
     response.owns_pointer
 }
@@ -158,36 +180,51 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, view: &ViewSnapshot, rect: egui::R
 fn apply(app: &mut App, drag: Drag, params: &TransformBodyParams) {
     let gizmo = &mut app.doc.transform_gizmo;
     if drag.started {
+        gizmo.end_drag();
         gizmo.baseline = Some(params.clone());
-        gizmo.lifecycle = Lifecycle::default();
-        gizmo.moved = false;
     }
     let moved = match drag.change {
         Change::Translate(delta) => delta != DVec3::ZERO,
         Change::Rotate { angle, .. } => angle != 0.0,
     };
     if let Some(base) = &gizmo.baseline
-        && let Some((translate, axis, angle_degrees)) = changed(base, drag.change)
-        && (moved || gizmo.lifecycle.begun())
+        && let Some(placement) = changed(base, drag.change)
     {
         gizmo.moved = moved;
-        let mut lifecycle = std::mem::take(&mut gizmo.lifecycle);
-        lifecycle.author(
-            app,
-            Action::TransformDraftChanged {
-                translate,
-                axis,
-                angle_degrees,
-            },
-        );
-        app.doc.transform_gizmo.lifecycle = lifecycle;
+        gizmo.wanted = (moved || gizmo.lifecycle.begun()).then_some(placement);
     }
     if drag.done {
-        let gizmo = &mut app.doc.transform_gizmo;
-        gizmo.baseline = None;
-        let changed = std::mem::take(&mut gizmo.moved);
-        std::mem::take(&mut gizmo.lifecycle).end(app, Outcome::Finish { changed });
+        flush(app);
+        finish(app);
     }
+}
+
+/// Authors the dragged placement unless it already is; a refused one stays wanted.
+fn flush(app: &mut App) {
+    let gizmo = &app.doc.transform_gizmo;
+    let Some(placement) = gizmo.wanted.filter(|_| gizmo.wanted != gizmo.sent) else {
+        return;
+    };
+    let (translate, axis, angle_degrees) = placement;
+    let action = Action::TransformDraftChanged {
+        translate,
+        axis,
+        angle_degrees,
+    };
+    let Some(action) = crate::model_handle::admitted(app, action) else {
+        return;
+    };
+    let gizmo = &mut app.doc.transform_gizmo;
+    gizmo.sent = Some(placement);
+    let mut lifecycle = std::mem::take(&mut gizmo.lifecycle);
+    lifecycle.author(app, action);
+    app.doc.transform_gizmo.lifecycle = lifecycle;
+}
+
+/// Release: a placement that differs from the baseline stays, any other restores it.
+fn finish(app: &mut App) {
+    let (lifecycle, changed) = app.doc.transform_gizmo.end_drag();
+    lifecycle.end(app, Outcome::Finish { changed });
 }
 
 /// Ends a gizmo capture whose release or loss never reached `show`.
@@ -199,21 +236,17 @@ pub(crate) fn settle(app: &mut App, ctx: &egui::Context) {
     if !focused || app.doc.interaction.tool.is_none() {
         abandon(app, Outcome::Lost);
     } else if !down {
-        let gizmo = &mut app.doc.transform_gizmo;
-        gizmo.gizmo.cancel();
-        gizmo.baseline = None;
-        let changed = std::mem::take(&mut gizmo.moved);
-        std::mem::take(&mut gizmo.lifecycle).end(app, Outcome::Finish { changed });
+        app.doc.transform_gizmo.gizmo.cancel();
+        flush(app);
+        finish(app);
     }
 }
 
 /// Ends any gizmo capture and restores the placement authored before it.
 pub(crate) fn abandon(app: &mut App, outcome: Outcome) {
-    let gizmo = &mut app.doc.transform_gizmo;
-    gizmo.gizmo.cancel();
-    gizmo.baseline = None;
-    gizmo.moved = false;
-    std::mem::take(&mut gizmo.lifecycle).end(app, outcome);
+    app.doc.transform_gizmo.gizmo.cancel();
+    let (lifecycle, _) = app.doc.transform_gizmo.end_drag();
+    lifecycle.end(app, outcome);
 }
 
 pub(crate) fn snap_step(world_per_pixel: f64) -> f64 {
@@ -224,7 +257,7 @@ pub(crate) fn snap_step(world_per_pixel: f64) -> f64 {
     10_f64.powf(desired.log10().floor())
 }
 
-fn changed(base: &TransformBodyParams, change: Change) -> Option<([f64; 3], [f64; 3], f64)> {
+fn changed(base: &TransformBodyParams, change: Change) -> Option<Placement> {
     let mut translation = base.translate.each_ref().map(|value| value.value);
     let mut axis = [base.rotate.axis.x, base.rotate.axis.y, base.rotate.axis.z];
     let mut angle = base.rotate.angle_deg.value;

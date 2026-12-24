@@ -141,14 +141,55 @@ pub fn record_content_hash(record: &OperationRecord) -> HistoryPrefixHash {
 /// SHA-256 over `\n`-joined canonical lines, lowercase hex. An empty iterator
 /// yields the SHA-256-of-nothing anchor (`e3b0c442…`).
 fn hash_wire_lines(lines: impl Iterator<Item = String>) -> HistoryPrefixHash {
-    let mut hasher = Sha256::new();
-    for (i, line) in lines.enumerate() {
-        if i > 0 {
-            hasher.update(b"\n");
-        }
-        hasher.update(line.as_bytes());
+    let mut running = RunningHash::default();
+    for line in lines {
+        running.push(&line);
     }
-    HistoryPrefixHash(hex_lower(&hasher.finalize()))
+    running.current()
+}
+
+/// SHA-256 over `\n`-joined lines that can be read after any line. Every prefix of a
+/// timeline is a prefix of one byte stream, so one pass yields all of their hashes.
+#[derive(Default)]
+struct RunningHash {
+    hasher: Sha256,
+    started: bool,
+}
+
+impl RunningHash {
+    fn push(&mut self, line: &str) {
+        if std::mem::replace(&mut self.started, true) {
+            self.hasher.update(b"\n");
+        }
+        #[cfg(test)]
+        tests::prefix_hash::count_hashed_line();
+        self.hasher.update(line.as_bytes());
+    }
+
+    fn current(&self) -> HistoryPrefixHash {
+        HistoryPrefixHash(hex_lower(&self.hasher.clone().finalize()))
+    }
+}
+
+/// The running hash after every step of `records` (a prefix from timeline step 0).
+/// With `executes` = "not suppressed", entry `i` is
+/// [`history_prefix_hash`]`(&records[..=i])`; a step that does not execute repeats the
+/// hash before it.
+fn hashes_after_each_step(
+    records: &[OperationRecord],
+    executes: impl Fn(&OperationRecord) -> bool,
+) -> Vec<HistoryPrefixHash> {
+    let mut running = RunningHash::default();
+    records
+        .iter()
+        .enumerate()
+        .map(|(step, record)| {
+            if executes(record) {
+                running.push(&wire_op_line(step, record));
+            }
+            running.current()
+        })
+        .collect()
 }
 
 /// The geometry-relevant canonical wire-op form of a full [`OperationRecord`] at
@@ -162,21 +203,6 @@ fn wire_op_line(step_index: usize, rec: &OperationRecord) -> String {
         &rec.inputs,
         params,
         &rec.determinism,
-    )
-}
-
-/// The canonical wire-op form of a [`PlannedOp`] (identical output to
-/// [`wire_op_line`] for the same underlying op — a `PlannedOp` carries every
-/// geometry-relevant field, so `prefix_hashes` need not re-touch the records).
-fn planned_op_line(op: &PlannedOp) -> String {
-    let (op_type, params) = op_type_and_params(&op.operation);
-    wire_line(
-        &op.record_id.to_string(),
-        op_type,
-        op.step_index,
-        &op.inputs,
-        params,
-        &op.determinism,
     )
 }
 
@@ -249,28 +275,22 @@ fn op_type_and_params(op: &Operation) -> (Value, Value) {
 }
 
 /// The `(expected_base_hash, prefix_hashes)` pair for a plan whose base is
-/// `records[0..start_step]` and whose executed slice is `planned_ops` (already
-/// suppressed-filtered). `prefix_hashes[i]` is the running hash after
-/// `planned_ops[i]`.
+/// `records[0..start_step]` and whose executed slice is `planned_ops`, read out of
+/// `after_step` ([`hashes_after_each_step`] under the plan's own op filter).
+/// `prefix_hashes[i]` is the running hash after `planned_ops[i]`.
 fn compute_hashes(
-    records: &[OperationRecord],
+    after_step: &[HistoryPrefixHash],
     start_step: usize,
     planned_ops: &[PlannedOp],
 ) -> (HistoryPrefixHash, Vec<HistoryPrefixHash>) {
-    // Same suppressed-free rule as `history_prefix_hash` (enumerate FIRST so a
-    // surviving record keeps its true timeline index).
-    let mut lines: Vec<String> = records[0..start_step]
+    let expected_base_hash = match start_step.checked_sub(1) {
+        Some(last_restored) => after_step[last_restored].clone(),
+        None => HistoryPrefixHash::empty(),
+    };
+    let prefix_hashes = planned_ops
         .iter()
-        .enumerate()
-        .filter(|(_, rec)| !rec.suppressed)
-        .map(|(i, rec)| wire_op_line(i, rec))
+        .map(|op| after_step[op.step_index].clone())
         .collect();
-    let expected_base_hash = hash_wire_lines(lines.iter().cloned());
-    let mut prefix_hashes = Vec::with_capacity(planned_ops.len());
-    for op in planned_ops {
-        lines.push(planned_op_line(op));
-        prefix_hashes.push(hash_wire_lines(lines.iter().cloned()));
-    }
     (expected_base_hash, prefix_hashes)
 }
 
@@ -542,10 +562,18 @@ impl RegenPlanner {
         // above a seeded gate MUST NOT execute.
         let target = ceiling.map_or(target, |c| target.min(c));
 
+        // One pass serves the checkpoint comparisons and the plan's own hashes. It
+        // reaches the dirty floor even when the gate stops the target below it: a
+        // checkpoint in between may still be the base.
+        let after_step = hashes_after_each_step(&records[..=target.max(requested_start)], |rec| {
+            !rec.suppressed
+        });
+
         // ── (2)/(3) checkpoint selection ───────────────────────────────────────
         let ceiling = requested_start.checked_sub(1); // stale at/after the floor.
-        let restore_meta =
-            ceiling.and_then(|ceil| choose_checkpoint(checkpoints, records, ceil, target, ctx));
+        let restore_meta = ceiling.and_then(|ceil| {
+            choose_checkpoint(checkpoints, records, &after_step, ceil, target, ctx)
+        });
         let start_step = restore_meta.map_or(0, |m| m.step + 1);
         let restore = restore_meta.map(|m| CheckpointRef {
             step_index: m.step,
@@ -560,7 +588,8 @@ impl RegenPlanner {
             .collect();
 
         // ── (5) base hash + cumulative executed-op prefix hashes ───────────────
-        let (expected_base_hash, prefix_hashes) = compute_hashes(records, start_step, &planned_ops);
+        let (expected_base_hash, prefix_hashes) =
+            compute_hashes(&after_step, start_step, &planned_ops);
 
         RegenPlan {
             start_step,
@@ -621,12 +650,15 @@ impl RegenPlanner {
             };
         }
         let target = target_step.min(applied - 1);
+        let executes =
+            |rec: &OperationRecord| !rec.suppressed && !excluded.contains(&rec.record_id);
         let planned_ops: Vec<PlannedOp> = (0..=target)
             .filter_map(|i| records.get(i).map(|rec| (i, rec)))
-            .filter(|(_, rec)| !rec.suppressed && !excluded.contains(&rec.record_id))
+            .filter(|(_, rec)| executes(rec))
             .map(|(i, rec)| planned_op(i, rec))
             .collect();
-        let (expected_base_hash, prefix_hashes) = compute_hashes(records, 0, &planned_ops);
+        let after_step = hashes_after_each_step(&records[..=target], executes);
+        let (expected_base_hash, prefix_hashes) = compute_hashes(&after_step, 0, &planned_ops);
         RegenPlan {
             start_step: 0,
             target_step: target,
@@ -651,14 +683,15 @@ fn planned_op(step: usize, rec: &OperationRecord) -> PlannedOp {
 }
 
 /// Selects the highest-step checkpoint usable as a base: `step ≤ ceiling`,
-/// envelope-compatible with `ctx`, prefix-hash-matching the current records, and
-/// leaving every sketch its executed suffix consumes resolvable
-/// ([`suffix_sketches_stay_planned`]). Returns `None` (⇒ replay-from-0) when no
-/// checkpoint qualifies — the correctness-never-depends-on-cache fallback
-/// (Invariant 7).
+/// envelope-compatible with `ctx`, prefix-hash-matching the current records
+/// (`after_step`, which covers `ceiling`), and leaving every sketch its executed suffix
+/// consumes resolvable ([`suffix_sketches_stay_planned`]). Returns `None`
+/// (⇒ replay-from-0) when no checkpoint qualifies — the
+/// correctness-never-depends-on-cache fallback (Invariant 7).
 fn choose_checkpoint<'a>(
     checkpoints: &'a [CheckpointMeta],
     records: &[OperationRecord],
+    after_step: &[HistoryPrefixHash],
     ceiling: usize,
     target: usize,
     ctx: &PlanContext,
@@ -667,7 +700,7 @@ fn choose_checkpoint<'a>(
         .iter()
         .filter(|m| m.step <= ceiling && m.step < records.len())
         .filter(|m| m.envelope.is_compatible(ctx))
-        .filter(|m| m.history_prefix_hash == history_prefix_hash(&records[0..=m.step]))
+        .filter(|m| m.history_prefix_hash == after_step[m.step])
         .filter(|m| suffix_sketches_stay_planned(records, m.step, target))
         .max_by_key(|m| m.step)
 }
@@ -720,6 +753,8 @@ fn suffix_sketches_stay_planned(
 
 #[cfg(test)]
 mod tests {
+    pub(super) mod prefix_hash;
+
     use super::*;
     use crate::document::record::{
         BooleanMode, ExtrudeMode, ExtrudeParams, KnownOperation, Operation, OperationRecord,

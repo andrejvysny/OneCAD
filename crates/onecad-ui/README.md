@@ -366,8 +366,10 @@ Select a body and choose Move / Rotate to use the SolidCraft-derived transform
 gizmo. Axis stems, plane squares and the center move the draft; rotation rings
 rotate it with 5-degree snapping unless Alt, Control or Command is held. A drag
 updates the preview; Create commits one typed TransformBody operation. Cancel
-discards the provisional operation. The navigation cube exposes face/corner
-views, orbit, quarter turns, roll, home, fit and projection switching.
+discards the provisional operation. Like the other handles, a gizmo held still asks
+for no frames, and a value refused while a file action runs is authored afterwards.
+The navigation cube exposes face/corner views, orbit, quarter turns, roll, home, fit
+and projection switching.
 
 Display exposes supersampling and section
 planes. Section clipping is view-only: topology selection is disabled while a
@@ -390,6 +392,16 @@ The host supplies eframe's shared wgpu device/queue to the CAD renderer and
 samples its output texture through egui, without CPU image readback. CPU mesh
 checking and preparation run on the service runtime. Resource replacement waits
 for both CAD completion and the previous frame's final egui sampling submission.
+A redraw that keeps every resource, such as a camera or highlight change, waits
+only for CAD completion: the shared queue runs it after the UI pass that sampled
+the same target. Neither completion callback wakes the UI. A submitted CAD draw
+asks for the one frame that fences it, and waiting code polls every 16 ms.
+Targets, scenes, previews and options that do not fit the GPU budget are not refused
+at once: the host first drops supersampling, then lowers the scene scale in steps of
+0.125, down to 0.5. The interface stays at native resolution. The scale found is kept
+until the native viewport size changes or another document becomes active, and is
+separate from the limit that a memory warning sets. A committed scene that fits at no scale is reported in the viewport and
+tried again after a new size, new display options, a new scene or a tab switch.
 CPU picking remains synchronous against the last drawable camera and scene;
 pending navigation does not change hover, click, profile or gizmo captures.
 An unchanged redraw retains the capture identity so marquee and snap hysteresis
@@ -397,6 +409,10 @@ survive repaint. Scene, camera, viewport, display options (including Wireframe),
 theme or preview changes create a new capture and invalidate pending picks.
 Topology highlight preparation runs off the UI thread, with one active job and
 one bounded delivery. Selection sequence and scene identity reject stale results.
+The shown highlight stays until its successor is ready, so a hover change draws the
+scene once. A highlight is optional: a refused memory reservation is retried after
+100 ms, then ever more rarely, up to 3.2 s; other failures drop the highlight until
+its targets change. Only a lost GPU device makes the viewport unavailable.
 The host and headless renderer tests negotiate the same optional float-stencil
 capability, with a 24-bit stencil fallback.
 Section contours are prepared off-thread by one latest-only bounded worker. Scene,

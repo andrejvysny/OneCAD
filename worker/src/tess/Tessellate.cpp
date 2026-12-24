@@ -17,6 +17,8 @@
 #include <GeomAbs_CurveType.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <Geom_OffsetCurve.hxx>
+#include <IMeshData_Status.hxx>
+#include <IMeshTools_Parameters.hxx>
 #include <Poly_Triangle.hxx>
 #include <Poly_Triangulation.hxx>
 #include <TColStd_Array1OfReal.hxx>
@@ -275,17 +277,6 @@ std::vector<gp_Pnt> sample_edge(const BRepAdaptor_Curve& curve, double lin,
     return points;
 }
 
-// TopoKey → minted ElementId lookup for one body (empty map when no partition).
-std::map<std::string, std::string> minted_ids(const elementmap::ElementMapPartition* partition,
-                                              const std::string& body_id) {
-    std::map<std::string, std::string> out;
-    if (!partition) return out;
-    for (const elementmap::PartitionEntry* e : partition->entries_for_body(body_id)) {
-        if (!e->topo_key.empty()) out[e->topo_key] = e->element_id;
-    }
-    return out;
-}
-
 bool topology_only_face(const TopoDS_Face& face) {
     TopTools_IndexedMapOfShape edges;
     TopExp::MapShapes(face, TopAbs_EDGE, edges);
@@ -341,7 +332,39 @@ TopoDS_Shape private_mesh_shape(const TopoDS_Shape& source) {
     }
 }
 
+// Triangulate `shape` in place; false when the mesher did not finish. Single-threaded
+// for determinism (Invariant 5).
+//
+// The constructor that takes a shape and a deflection already runs the mesher, so a
+// `Perform()` after it meshed every body twice. Only this form runs it once.
+//
+// A repeat changes nothing after a clean pass. After one that reports a status it can:
+// a face left bare is tried again over the edges its neighbours now have.
+bool triangulate(const TopoDS_Shape& shape, double lin, double ang) {
+    BRepMesh_IncrementalMesh mesher;
+    mesher.SetShape(shape);
+    IMeshTools_Parameters& parameters = mesher.ChangeParameters();
+    parameters.Deflection = lin;
+    parameters.Angle = ang;
+    parameters.Relative = Standard_False;
+    parameters.InParallel = Standard_False;
+    mesher.Perform();
+    if (mesher.GetStatusFlags() != IMeshData_NoError) mesher.Perform();
+    return mesher.IsDone();
+}
+
 }  // namespace
+
+// Empty without a partition.
+std::map<std::string, std::string> minted_ids(const elementmap::ElementMapPartition* partition,
+                                              const std::string& body_id) {
+    std::map<std::string, std::string> out;
+    if (!partition) return out;
+    for (const elementmap::PartitionEntry* e : partition->entries_for_body(body_id)) {
+        if (!e->topo_key.empty()) out[e->topo_key] = e->element_id;
+    }
+    return out;
+}
 
 BodyMesh tessellate_body(const TopoDS_Shape& source, const std::string& body_id,
                          const std::string& lod, bool include_edges,
@@ -364,11 +387,8 @@ BodyMesh tessellate_body(const TopoDS_Shape& source, const std::string& body_id,
     double lin = 0.1, ang = 0.5;
     deflections(lod, diag, lin, ang);
 
-    // Mesh (single-threaded for determinism; the ids/ordinal are threading-
-    // independent regardless — Invariant 5).
-    BRepMesh_IncrementalMesh mesher(shape, lin, Standard_False, ang, Standard_False);
-    mesher.Perform();
-    if (!mesher.IsDone()) return out;
+    // The ids/ordinal are threading-independent regardless (Invariant 5).
+    if (!triangulate(shape, lin, ang)) return out;
 
     const std::map<std::string, std::string> ids = minted_ids(partition, body_id);
     auto label = [&](char prefix, int index) {
@@ -539,11 +559,8 @@ RawMesh tessellate_raw(const TopoDS_Shape& source, const std::string& lod) {
     double lin = 0.1, ang = 0.5;
     deflections(lod, diag, lin, ang);
 
-    // Single-threaded meshing for determinism (Invariant 5). Same params as
-    // tessellate_body, so the produced triangle set is identical.
-    BRepMesh_IncrementalMesh mesher(shape, lin, Standard_False, ang, Standard_False);
-    mesher.Perform();
-    if (!mesher.IsDone()) return out;
+    // Same params as tessellate_body, so the produced triangle set is identical.
+    if (!triangulate(shape, lin, ang)) return out;
 
     TopTools_IndexedMapOfShape faces;
     TopExp::MapShapes(shape, TopAbs_FACE, faces);

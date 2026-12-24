@@ -52,7 +52,7 @@ fn fresh_publication_reuses_checked_content_and_indices_with_new_revision() {
     let reused = SceneBody::new_reusing(
         previous.body_id(),
         99,
-        incoming,
+        &incoming,
         MeshLimits::default(),
         Some(previous),
     )
@@ -92,7 +92,7 @@ fn reuse_obeys_current_mesh_and_scene_limits() {
     let result = SceneBody::new_reusing(
         previous.body_id(),
         4,
-        Arc::from(previous.bytes()),
+        previous.bytes(),
         MeshLimits {
             max_triangles: 0,
             ..MeshLimits::default()
@@ -119,12 +119,12 @@ fn reuse_obeys_current_mesh_and_scene_limits() {
 #[test]
 fn different_content_and_invalid_bytes_never_reuse_previous_geometry() {
     let previous = fixture_body();
-    let changed = Arc::from(blob(&[], &[], &[]));
+    let changed = blob(&[], &[], &[]);
     assert!(!previous.same_content(&changed));
     let next = SceneBody::new_reusing(
         previous.body_id(),
         4,
-        changed,
+        &changed,
         MeshLimits::default(),
         Some(&previous),
     )
@@ -133,9 +133,60 @@ fn different_content_and_invalid_bytes_never_reuse_previous_geometry() {
     assert!(SceneBody::new_reusing(
         previous.body_id(),
         5,
-        Arc::from([0u8; 64]),
+        &[0u8; 64],
         MeshLimits::default(),
         Some(&previous)
     )
     .is_err());
+}
+
+fn placed(definition: &SceneBody, occurrence: u128) -> SceneBody {
+    use onecad_scene::instances::{OccurrenceKey, OccurrencePath};
+    let path = OccurrencePath(vec![OccurrenceKey(occurrence)]);
+    let model = DMat4::from_translation(DVec3::new(occurrence as f64 * 5.0, 0.0, 0.0));
+    definition
+        .instance(BodyId::new(), path, model, true)
+        .unwrap()
+}
+
+#[test]
+fn definition_reuses_indexed_geometry_from_its_previous_occurrences() {
+    // Two definitions copied from one document keep its body identity; content tells them apart.
+    let first = fixture_body();
+    let mut second = SceneBody::new(
+        first.body_id(),
+        3,
+        Arc::from(blob(&[], &[], &[])),
+        MeshLimits::default(),
+    )
+    .unwrap();
+    second.retain_geometry(Arc::new(())).unwrap();
+    let bodies = vec![
+        placed(&first, 1),
+        placed(&first, 2),
+        placed(&second, 3),
+        placed(&second, 4),
+    ];
+    let scene = SceneSnapshot::new(identity(), bodies, SceneLimits::default()).unwrap();
+    let reuse = |id, bytes: &[u8]| {
+        let limits = MeshLimits::default();
+        SceneBody::new_reusing(id, 9, bytes, limits, scene.bodies()).unwrap()
+    };
+    for definition in [&first, &second] {
+        let captured_again = definition.bytes().to_vec();
+        let reused = reuse(definition.body_id(), &captured_again);
+        assert!(reused.shares_geometry(definition));
+        assert!(reused.has_pick_index());
+        assert_eq!(reused.body_id(), definition.body_id());
+        assert_eq!(reused.source_body_id(), definition.body_id());
+        assert_eq!(reused.occurrence_path(), None);
+        assert_eq!(reused.model(), DMat4::IDENTITY);
+        assert_eq!(reused.mesh_revision(), 9);
+        assert_eq!(
+            reused.geometry_retention().is_some(),
+            definition.geometry_retention().is_some()
+        );
+    }
+    let other = reuse(BodyId::new(), first.bytes());
+    assert!(!other.shares_geometry(&first) && !other.has_pick_index());
 }

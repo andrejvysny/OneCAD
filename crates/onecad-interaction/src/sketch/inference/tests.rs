@@ -4,6 +4,74 @@ use onecad_scene::{Camera, SceneIdentity, ViewSnapshot, Viewport};
 
 mod typed_destination;
 
+thread_local! {
+    /// Sketches hashed in full by the current test.
+    pub(super) static FINGERPRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn an_unchanged_sketch_is_hashed_once_and_any_edit_is_noticed() {
+    let (sketch, source, circle) = fixture();
+    let mut memo = SourceMemo::default();
+    let hashed = || FINGERPRINTS.replace(0);
+    hashed();
+    for generation in 0..100 {
+        // The capture and generation fences stay those of the call, not of the memo.
+        let mut capture = source.capture;
+        capture.scene.scene += generation;
+        let remembered = memo.source_for(&sketch, capture, generation);
+        assert_eq!(
+            (remembered.capture, remembered.generation),
+            (capture, generation)
+        );
+        assert_eq!(remembered.geometry_fingerprint, source.geometry_fingerprint);
+    }
+    assert_eq!(hashed(), 1);
+
+    let moved = |x: f64| {
+        let mut data = serde_json::to_value(&sketch).unwrap();
+        data["entities"][0]["at"] = serde_json::to_value(Vec2::new(x, 10.0).unwrap()).unwrap();
+        serde_json::from_value::<Sketch>(data).unwrap()
+    };
+    let mut constrained = sketch.clone();
+    let value = onecad_core::document::variables::Scalar::new(5.0);
+    let radius = Constraint::Radius {
+        id: ConstraintId::new(),
+        entity: circle,
+        value,
+    };
+    constrained.add_constraint(radius).unwrap();
+    let mut plane = sketch.clone();
+    plane.plane.origin.z += 1.0;
+    for edited in [
+        moved(10.0 + 1e-12),
+        moved(0.0),
+        constrained,
+        plane,
+        sketch.clone(),
+    ] {
+        let expected = source_for(&edited, source.capture, 1);
+        hashed();
+        assert_eq!(memo.source_for(&edited, source.capture, 1), expected);
+        assert_eq!(memo.source_for(&edited, source.capture, 1), expected);
+        assert_eq!(hashed(), 1);
+        assert_eq!(expected == source, edited == sketch);
+    }
+}
+
+#[test]
+fn sketches_that_compare_equal_have_one_fingerprint() {
+    let (mut sketch, source, _) = fixture();
+    let mut memo = SourceMemo::default();
+    let sources = [0.0, -0.0].map(|z| {
+        sketch.plane.origin.z = z;
+        let remembered = memo.source_for(&sketch, source.capture, 1);
+        assert_eq!(remembered, source_for(&sketch, source.capture, 1));
+        remembered
+    });
+    assert_eq!(sources[0], sources[1]);
+}
+
 fn fixture() -> (Sketch, SnapSource, EntityId) {
     let mut sketch = Sketch::on_world_plane(SketchId::new(), "Snap", WorldPlane::XY);
     let center = EntityId::new();

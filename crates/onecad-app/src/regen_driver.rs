@@ -1,5 +1,5 @@
 use crate::{
-    document_runtime::{adopt_isolated, DocumentRuntime, RegenReport},
+    document_runtime::{adopt_isolated, CheckpointTicket, DocumentRuntime, RegenReport},
     dto::DocumentProjection,
 };
 use onecad_core::regen::{CancelToken, Outcome, RegenDirective, RegenRequest};
@@ -33,7 +33,7 @@ pub type RegenStartEmitter = Arc<dyn Fn(&str) + Send + Sync>;
 /// It takes the job's [`CancelToken`] and is SKIPPED outright when that has
 /// already fired: a superseding regen is queued, its own publish will re-probe,
 /// and paying for this one's worker round-trips would only delay it. Same
-/// best-effort gate as [`mint_rollback_checkpoint`].
+/// best-effort gate as [`mint_checkpoint`].
 ///
 /// Every test harness passes the no-op ([`regen_driver_with_emitter`]).
 pub type RegenPostPublish =
@@ -214,6 +214,20 @@ pub fn regen_driver_with_started(
             // (the debounce coalesces the edit-tick + this publish-tick).
             if report.published() {
                 autosave_tick.send_modify(|v| *v = v.wrapping_add(1));
+                // BEFORE the re-bind: it installs ids in the partition the checkpoint
+                // would copy, and a head restored from it would then bind them where a
+                // replay leaves them to the ladder.
+                if !cancel.is_cancelled() {
+                    let rollback = matches!(directive.request, RegenRequest::ToStep(_));
+                    mint_checkpoint(&runtime, |rt| {
+                        if rollback {
+                            rt.prepare_checkpoint()
+                        } else {
+                            rt.prepare_automatic_checkpoint(&report)
+                        }
+                    })
+                    .await;
+                }
                 // DI-4: a freshly opened document's persisted ElementIds are not in
                 // the worker's partition — it is minted on demand and died with the
                 // last process — so an authored face colour has nothing to paint.
@@ -253,19 +267,11 @@ pub fn regen_driver_with_started(
                 // projection staleness pass. It is the last thing a publish owes
                 // and the first that must not hold anything up — so a job that
                 // has already been superseded skips it entirely and lets the
-                // queued regen's own publish re-probe (the `mint_rollback_
-                // checkpoint` gate, for the same reason).
+                // queued regen's own publish re-probe (the `mint_checkpoint`
+                // gate, for the same reason).
                 if !cancel.is_cancelled() {
                     post_publish(cancel.clone()).await;
                 }
-            }
-            // HISTORY-HARDEN H8: a published ROLLBACK is the one completion worth a
-            // free checkpoint (see `mint_rollback_checkpoint`).
-            if matches!(directive.request, RegenRequest::ToStep(_))
-                && report.published()
-                && !cancel.is_cancelled()
-            {
-                mint_rollback_checkpoint(&runtime).await;
             }
             report.outcome
         })
@@ -307,10 +313,14 @@ fn owes_stranded_retry(report: &RegenReport, cancel: &CancelToken, attempts: usi
     true
 }
 
-/// Best-effort checkpoint mint at the head a just-published **rollback** settled on
-/// (HISTORY-HARDEN H8).
+/// Best-effort checkpoint mint at the head a just-published regen settled on. `admit`
+/// decides under the lock whether this head gets one:
 ///
-/// ## Why here, and what it actually accelerates
+/// * after a commit, an undo or a replay, only when that replayed many steps
+///   (`document_runtime::automatic_checkpoint`, ONECAD-374);
+/// * after a **rollback**, whatever it cost to replay (HISTORY-HARDEN H8).
+///
+/// ## What the rollback mint actually accelerates
 ///
 /// It does NOT speed up repeat rollbacks — a `ToStep(k)` preview picks a checkpoint
 /// at `≤ k − 1`, so a checkpoint AT `k` is invisible to it. What it accelerates is the
@@ -318,30 +328,31 @@ fn owes_stranded_retry(report: &RegenReport, cancel: &CancelToken, attempts: usi
 /// inserting a feature at the cursor dirties `[c, len)`, which schedules
 /// `ToEnd { from: c }`, whose checkpoint ceiling is exactly `c − 1 == k` — the
 /// checkpoint minted here. The roll-back → insert → roll-forward loop is the whole
-/// point of the rollback bar, and it used to replay from 0 on every iteration because
-/// the only checkpoint mint in the product was on explicit save.
+/// point of the rollback bar, and it used to replay from 0 on every iteration.
 ///
 /// **Strictly best-effort (Invariant 7).** Skipped when another request is already
 /// queued (the cancel token fired) so an interactive scrub of the rollback bar does not
-/// pay a `SaveCheckpoint` per row; skipped when
-/// [`prepare_checkpoint`](DocumentRuntime::prepare_checkpoint) refuses; and dropped by
+/// pay a `SaveCheckpoint` per row; skipped when `admit` refuses; and dropped by
 /// [`adopt_checkpoint`](DocumentRuntime::adopt_checkpoint)'s fencing recheck if an edit
 /// or a worker restart landed during the round-trip. A failed mint costs a replay,
 /// never correctness.
 ///
 /// The worker round-trip runs **unlocked** (the `save_document` five-phase pattern), so
-/// the mint never stalls an edit; both re-locks re-check the document identity because
-/// a close/open can interleave.
-async fn mint_rollback_checkpoint(runtime: &Arc<Mutex<Option<DocumentRuntime>>>) {
-    let (ticket, engine, document_id) = {
-        let guard = runtime.lock().await;
-        let Some(rt) = guard.as_ref() else {
+/// the mint never stalls an edit; the re-lock re-checks the runtime identity because a
+/// close/open can interleave.
+async fn mint_checkpoint(
+    runtime: &Arc<Mutex<Option<DocumentRuntime>>>,
+    admit: impl FnOnce(&mut DocumentRuntime) -> Option<CheckpointTicket>,
+) {
+    let (ticket, engine, session) = {
+        let mut guard = runtime.lock().await;
+        let Some(rt) = guard.as_mut() else {
             return;
         };
-        let Some(ticket) = rt.prepare_checkpoint() else {
+        let Some(ticket) = admit(rt) else {
             return;
         };
-        (ticket, rt.engine_arc(), rt.document_uuid())
+        (ticket, rt.engine_arc(), rt.runtime_session())
     };
     let Ok(artifacts) = engine
         .save_checkpoint(ticket.step(), ticket.retain_steps())
@@ -352,8 +363,29 @@ async fn mint_rollback_checkpoint(runtime: &Arc<Mutex<Option<DocumentRuntime>>>)
     let mut guard = runtime.lock().await;
     if let Some(rt) = guard
         .as_mut()
-        .filter(|rt| rt.document_uuid() == document_id)
+        .filter(|rt| rt.matches_runtime_session(&session))
     {
         rt.adopt_checkpoint(ticket, artifacts);
+    }
+}
+
+/// Memory pressure: the document gives up its checkpoints, in Rust and in its worker.
+/// Best effort, like the mints, and skipped while a regen or a mint relies on them.
+pub async fn release_checkpoints(runtime: &Arc<Mutex<Option<DocumentRuntime>>>) {
+    let (ticket, engine) = {
+        let mut guard = runtime.lock().await;
+        let Some(rt) = guard.as_mut() else {
+            return;
+        };
+        let Some(ticket) = rt.release_checkpoints() else {
+            return;
+        };
+        (ticket, rt.engine_arc())
+    };
+    let erased = engine
+        .save_checkpoint(ticket.step(), ticket.retain_steps())
+        .await;
+    if let Err(error) = erased {
+        tracing::info!("checkpoint: the worker keeps its own until the next mint: {error}");
     }
 }

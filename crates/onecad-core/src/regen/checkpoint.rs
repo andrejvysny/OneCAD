@@ -15,10 +15,11 @@
 use std::collections::BTreeMap;
 
 use crate::document::body::BodyRegistry;
-use crate::document::element_index::ElementIndex;
-use crate::ids::{BodyId, SnapshotId};
+use crate::document::element_index::{ElementEntry, ElementIndex};
+use crate::document::refs::ElementKind;
+use crate::ids::{BodyId, ElementId, SnapshotId, WorkerEpoch};
 
-use super::engine::StepSignatures;
+use super::engine::{Diagnostic, StepSignatures};
 use super::planner::{HistoryPrefixHash, PlanContext};
 
 /// The current checkpoint artifact-schema version (SCHEMA §7.7
@@ -110,7 +111,7 @@ pub struct CheckpointArtifact {
 }
 
 /// The atomic artifact set emitted by `SaveCheckpoint` (SCHEMA §7.7).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CheckpointArtifacts {
     pub step: usize,
     /// Per-body artifacts (BREP + envelope).
@@ -121,6 +122,44 @@ pub struct CheckpointArtifacts {
     pub signatures: StepSignatures,
     /// History-prefix hash of the checkpoint's base state.
     pub history_prefix_hash: HistoryPrefixHash,
+    /// Rust's half of the checkpoint, added when the runtime adopts the artifacts.
+    /// `None`: only the body ids can be restored.
+    #[serde(skip)]
+    pub context: Option<CheckpointContext>,
+}
+
+/// What the worker cannot give back with a checkpoint: who made each body, its ordinal
+/// and rank evidence, the lifecycle log, what the steps reported and what they did to
+/// the element index. A head published from a checkpoint must carry all of it, exactly
+/// as a replay from step 0 would.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CheckpointContext {
+    pub bodies: BodyRegistry,
+    pub diagnostics_by_step: BTreeMap<usize, Vec<Diagnostic>>,
+    /// Where the steps left each element they reference; `None`: consumed.
+    pub referenced: BTreeMap<ElementId, Option<(BodyId, ElementKind)>>,
+    /// The element index to restore. A replay starts from the live one, so the plan that
+    /// selects the checkpoint fills it in ([`rebase_elements`](Self::rebase_elements)).
+    pub elements: ElementIndex,
+}
+
+impl CheckpointContext {
+    /// Does to the `live` index what replaying the checkpoint's steps would.
+    pub fn rebase_elements(&mut self, live: &ElementIndex) {
+        self.elements = live.clone();
+        for (id, left) in &self.referenced {
+            let Some((body, kind)) = *left else {
+                self.elements.remove(id);
+                continue;
+            };
+            // A binding in the same place keeps the evidence stored since.
+            let unmoved = |row: &ElementEntry| row.body == body && row.kind == kind;
+            if !self.elements.get(id).is_some_and(unmoved) {
+                self.elements
+                    .insert(id.clone(), ElementEntry::new(body, kind));
+            }
+        }
+    }
 }
 
 impl CheckpointArtifacts {
@@ -130,6 +169,14 @@ impl CheckpointArtifacts {
     #[must_use]
     pub fn representative_envelope(&self) -> Option<&CheckpointEnvelope> {
         self.artifacts.first().map(|a| &a.envelope)
+    }
+
+    /// The serialized size this checkpoint is charged for, on both sides: the
+    /// envelopes keep it when the bytes themselves are not retained here.
+    #[must_use]
+    pub fn charged_bytes(&self) -> u64 {
+        let bodies: u64 = self.artifacts.iter().map(|a| a.envelope.size).sum();
+        bodies + self.element_map_partition.len() as u64
     }
 }
 
@@ -209,7 +256,7 @@ impl RestoreResult {
 }
 
 /// A checkpoint loaded from the store (its full artifact set + meta).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StoredCheckpoint {
     pub meta: CheckpointMeta,
     pub artifacts: CheckpointArtifacts,
@@ -242,6 +289,26 @@ pub trait CheckpointStore {
     fn invalidate_from(&mut self, step: usize);
 }
 
+/// How many serialized bytes of checkpoints one document may keep, and how large one
+/// that nobody asked for may be. The worker holds the shapes of every retained step, so
+/// this bounds its memory too: it erases what Rust stops offering
+/// (`SaveCheckpoint.retainSteps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointBudget {
+    /// All retained checkpoints together.
+    pub total: u64,
+    /// One automatic checkpoint. At most `total`.
+    pub automatic: u64,
+}
+
+impl CheckpointBudget {
+    /// No byte limit (only the ladder bounds the store).
+    pub const UNLIMITED: Self = Self {
+        total: u64::MAX,
+        automatic: u64::MAX,
+    };
+}
+
 /// How many checkpoints [`InMemoryCheckpointStore`] retains (the ladder width). The
 /// worker's `kMaxRetainedCheckpoints` must stay above this plus the step being saved.
 const LADDER_WIDTH: usize = 5;
@@ -250,13 +317,32 @@ const LADDER_WIDTH: usize = 5;
 /// checkpoints saved, plans replay from 0** (the correct, cache-free baseline).
 ///
 /// Retention is a **geometric ladder** anchored at the highest stored step `head`:
-/// `head`, `head−1`, the nearest stored steps at or below `head/2` and `head/4`,
-/// and the earliest available checkpoint. This preserves a fallback when saving
-/// begins mid-history while keeping at most [`LADDER_WIDTH`] artifact sets.
-#[derive(Debug, Default)]
+/// `head`, the stored step before it, the nearest stored steps at or below `head/2`
+/// and `head/4`, and the earliest available checkpoint. This preserves a fallback when
+/// saving begins mid-history while keeping at most [`LADDER_WIDTH`] artifact sets.
+///
+/// A [`CheckpointBudget`] bounds the bytes on top of that: the lowest steps go first
+/// (they save the least replay), the step just stored never goes.
+#[derive(Debug)]
 pub struct InMemoryCheckpointStore {
-    by_step: BTreeMap<usize, StoredCheckpoint>,
+    by_step: BTreeMap<usize, Slot>,
     next_id: u64,
+    budget: CheckpointBudget,
+    /// The size of the last checkpoint seen, retained or not.
+    last_size: u64,
+}
+
+#[derive(Debug)]
+struct Slot {
+    checkpoint: StoredCheckpoint,
+    /// The worker that holds an automatic checkpoint; `None` for a requested one.
+    automatic: Option<WorkerEpoch>,
+}
+
+impl Default for InMemoryCheckpointStore {
+    fn default() -> Self {
+        Self::with_budget(CheckpointBudget::UNLIMITED)
+    }
 }
 
 impl InMemoryCheckpointStore {
@@ -264,6 +350,107 @@ impl InMemoryCheckpointStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty store under a byte budget.
+    #[must_use]
+    pub fn with_budget(budget: CheckpointBudget) -> Self {
+        Self {
+            by_step: BTreeMap::new(),
+            next_id: 0,
+            budget,
+            last_size: 0,
+        }
+    }
+
+    /// The serialized bytes the retained checkpoints are charged for.
+    #[must_use]
+    pub fn retained_bytes(&self) -> u64 {
+        self.by_step
+            .values()
+            .map(|slot| slot.checkpoint.artifacts.charged_bytes())
+            .sum()
+    }
+
+    /// Whether an automatic checkpoint of at least `expected` bytes is allowed. It is
+    /// not once a checkpoint of this document came out too large for one, until a save
+    /// shows that the geometry shrank again.
+    #[must_use]
+    pub fn admits_automatic(&self, expected: u64) -> bool {
+        expected.max(self.last_size) <= self.budget.automatic
+    }
+
+    /// Evicts until any admissible automatic checkpoint fits. Doing so BEFORE the mint
+    /// keeps the worker inside the budget as well: the steps it is told to keep are
+    /// read afterwards.
+    pub fn make_room_for_automatic(&mut self) {
+        self.evict_to(
+            self.budget.total.saturating_sub(self.budget.automatic),
+            None,
+        );
+    }
+
+    /// Stores a checkpoint nobody asked for, or drops it (`None`) when it is larger
+    /// than the budget allows. The BREP bytes are not kept: only the worker of `epoch`
+    /// can restore this checkpoint, and it does so from its own copy.
+    pub fn save_automatic(
+        &mut self,
+        step: usize,
+        mut artifacts: CheckpointArtifacts,
+        epoch: WorkerEpoch,
+    ) -> Option<CheckpointId> {
+        self.last_size = artifacts.charged_bytes();
+        if self.last_size > self.budget.automatic {
+            return None;
+        }
+        for artifact in &mut artifacts.artifacts {
+            artifact.bytes = Vec::new();
+        }
+        Some(self.insert(step, artifacts, Some(epoch)))
+    }
+
+    /// Drops the automatic checkpoints of every worker but `epoch`. They died with it,
+    /// and offering one would replace an ordinary replay by the fallback replay of a
+    /// failed restore, which resolves references under other rules (SCHEMA §7.2
+    /// `checkpointFallbackReplay`).
+    pub fn retain_automatic_of(&mut self, epoch: WorkerEpoch) {
+        self.by_step
+            .retain(|_, slot| slot.automatic.is_none_or(|minted| minted == epoch));
+    }
+
+    fn insert(
+        &mut self,
+        step: usize,
+        artifacts: CheckpointArtifacts,
+        automatic: Option<WorkerEpoch>,
+    ) -> CheckpointId {
+        let id = CheckpointId::new(format!("ckpt_{}", self.next_id));
+        self.next_id += 1;
+        let checkpoint = StoredCheckpoint {
+            meta: checkpoint_meta(id.clone(), step, &artifacts),
+            artifacts,
+        };
+        self.by_step.insert(
+            step,
+            Slot {
+                checkpoint,
+                automatic,
+            },
+        );
+        self.prune();
+        self.evict_to(self.budget.total, Some(step));
+        id
+    }
+
+    /// Drops the lowest steps until at most `limit` bytes are retained, never `keep`.
+    fn evict_to(&mut self, limit: u64, keep: Option<usize>) {
+        while self.retained_bytes() > limit {
+            let lowest = self.by_step.keys().copied().find(|s| Some(*s) != keep);
+            let Some(step) = lowest else {
+                return;
+            };
+            self.by_step.remove(&step);
+        }
     }
 
     /// Prunes to the retention ladder. Anchored at the highest stored step, **never**
@@ -279,7 +466,13 @@ impl InMemoryCheckpointStore {
             .keys()
             .next()
             .expect("nonempty checkpoint store");
-        let mut keep: Vec<usize> = vec![head, head.saturating_sub(1), floor];
+        // The one before the head serves every further edit of the last feature. It is
+        // `head − 1` only when every step was saved.
+        let before = self.by_step.range(..head).next_back().map(|(s, _)| *s);
+        let mut keep: Vec<usize> = [Some(head), before, Some(floor)]
+            .into_iter()
+            .flatten()
+            .collect();
         for target in [head / 2, head / 4] {
             if let Some(&s) = self.by_step.range(..=target).next_back().map(|(s, _)| s) {
                 keep.push(s);
@@ -292,49 +485,55 @@ impl InMemoryCheckpointStore {
     }
 }
 
+/// The planner's view of a checkpoint. The representative envelope stands for all of
+/// them (they share version axes); one is synthesized when there is no BREP artifact.
+fn checkpoint_meta(
+    id: CheckpointId,
+    step: usize,
+    artifacts: &CheckpointArtifacts,
+) -> CheckpointMeta {
+    let envelope = artifacts
+        .representative_envelope()
+        .cloned()
+        .unwrap_or_else(|| CheckpointEnvelope {
+            artifact_schema_version: ARTIFACT_SCHEMA_VERSION,
+            body: BodyId(uuid::Uuid::nil()),
+            step,
+            history_prefix_hash: artifacts.history_prefix_hash.clone(),
+            brep_content_hash: String::new(),
+            occt_fingerprint: String::new(),
+            descriptor_version: 1,
+            resolver_version: 1,
+            quantization_version: 1,
+            solver_policy_version: crate::regen::engine::SOLVER_POLICY_VERSION,
+            signature_version: 1,
+            codec: String::new(),
+            size: 0,
+            content_hash: String::new(),
+        });
+    CheckpointMeta {
+        id,
+        step,
+        history_prefix_hash: artifacts.history_prefix_hash.clone(),
+        envelope,
+    }
+}
+
 impl CheckpointStore for InMemoryCheckpointStore {
     fn list(&self) -> Vec<CheckpointMeta> {
-        self.by_step.values().map(|c| c.meta.clone()).collect()
+        self.by_step
+            .values()
+            .map(|slot| slot.checkpoint.meta.clone())
+            .collect()
     }
 
     fn save(&mut self, step: usize, artifacts: CheckpointArtifacts) -> CheckpointId {
-        let id = CheckpointId::new(format!("ckpt_{}", self.next_id));
-        self.next_id += 1;
-        // Representative envelope for the meta (all artifacts share version axes);
-        // synthesize a minimal one when a checkpoint carries no BREP artifacts.
-        let envelope = artifacts
-            .representative_envelope()
-            .cloned()
-            .unwrap_or_else(|| CheckpointEnvelope {
-                artifact_schema_version: ARTIFACT_SCHEMA_VERSION,
-                body: BodyId(uuid::Uuid::nil()),
-                step,
-                history_prefix_hash: artifacts.history_prefix_hash.clone(),
-                brep_content_hash: String::new(),
-                occt_fingerprint: String::new(),
-                descriptor_version: 1,
-                resolver_version: 1,
-                quantization_version: 1,
-                solver_policy_version: crate::regen::engine::SOLVER_POLICY_VERSION,
-                signature_version: 1,
-                codec: String::new(),
-                size: 0,
-                content_hash: String::new(),
-            });
-        let meta = CheckpointMeta {
-            id: id.clone(),
-            step,
-            history_prefix_hash: artifacts.history_prefix_hash.clone(),
-            envelope,
-        };
-        self.by_step
-            .insert(step, StoredCheckpoint { meta, artifacts });
-        self.prune();
-        id
+        self.last_size = artifacts.charged_bytes();
+        self.insert(step, artifacts, None)
     }
 
     fn load(&self, step: usize) -> Option<StoredCheckpoint> {
-        self.by_step.get(&step).cloned()
+        self.by_step.get(&step).map(|slot| slot.checkpoint.clone())
     }
 
     fn invalidate_from(&mut self, step: usize) {
@@ -422,6 +621,7 @@ mod tests {
             element_map_partition: vec![],
             signatures: sigs(),
             history_prefix_hash: HistoryPrefixHash::new("abc"),
+            context: None,
         };
         let id = store.save(2, artifacts);
         let metas = store.list();
@@ -445,6 +645,7 @@ mod tests {
             element_map_partition: vec![],
             signatures: sigs(),
             history_prefix_hash: HistoryPrefixHash::new(format!("h{step}")),
+            context: None,
         }
     }
 
@@ -573,5 +774,135 @@ mod tests {
             steps(&store).is_empty(),
             "invalidate_from(0) clears the cache"
         );
+    }
+
+    /// Automatic checkpoints come only from long replays, so the step right below the
+    /// head usually has none. Its rung goes to the nearest one below instead: it serves
+    /// every further edit of the last feature.
+    #[test]
+    fn a_sparse_ladder_keeps_the_checkpoint_before_the_head() {
+        let mut store = InMemoryCheckpointStore::new();
+        for step in [9, 19, 29, 39] {
+            store.save(step, artifacts_at(step));
+        }
+        assert_eq!(steps(&store), vec![9, 19, 29, 39]);
+        store.save(49, artifacts_at(49));
+        assert_eq!(steps(&store), vec![9, 19, 39, 49]);
+    }
+
+    const BUDGET: CheckpointBudget = CheckpointBudget {
+        total: 100,
+        automatic: 40,
+    };
+    const WORKER: WorkerEpoch = WorkerEpoch(1);
+
+    fn sized(step: usize, bytes: u64) -> CheckpointArtifacts {
+        let mut artifacts = artifacts_at(step);
+        artifacts.artifacts[0].envelope.size = bytes;
+        artifacts
+    }
+
+    /// What the driver does around one automatic mint.
+    fn mint(store: &mut InMemoryCheckpointStore, step: usize, bytes: u64) -> bool {
+        store.make_room_for_automatic();
+        assert!(store.retained_bytes() + BUDGET.automatic <= BUDGET.total);
+        store
+            .save_automatic(step, sized(step, bytes), WORKER)
+            .is_some()
+    }
+
+    #[test]
+    fn retained_bytes_never_pass_the_budget_and_the_lowest_steps_go_first() {
+        let mut store = InMemoryCheckpointStore::with_budget(BUDGET);
+        for (step, bytes, kept) in [
+            (9, 10, vec![9]),
+            (19, 20, vec![9, 19]),
+            (29, 30, vec![9, 19, 29]),
+            (39, 35, vec![9, 19, 29, 39]),
+            (49, 40, vec![39, 49]),
+        ] {
+            assert!(mint(&mut store, step, bytes));
+            assert_eq!(steps(&store), kept, "after step {step}");
+            assert!(store.retained_bytes() <= BUDGET.total);
+        }
+    }
+
+    #[test]
+    fn an_oversized_answer_is_dropped_and_not_asked_for_again() {
+        let mut store = InMemoryCheckpointStore::with_budget(BUDGET);
+        assert!(mint(&mut store, 9, 40));
+        assert!(store.admits_automatic(40) && !store.admits_automatic(41));
+
+        assert!(!mint(&mut store, 19, 41));
+        assert_eq!(steps(&store), vec![9]);
+        assert!(
+            !store.admits_automatic(0),
+            "the next one would not fit either"
+        );
+
+        store.save(29, sized(29, 12));
+        assert!(store.admits_automatic(0), "the geometry shrank again");
+    }
+
+    /// A save the user asked for is kept whatever it weighs, alone if it has to be.
+    #[test]
+    fn a_requested_checkpoint_outlives_the_budget() {
+        let mut store = InMemoryCheckpointStore::with_budget(BUDGET);
+        assert!(mint(&mut store, 9, 30));
+        store.save(19, sized(19, 500));
+        assert_eq!(steps(&store), vec![19]);
+        assert!(!store.admits_automatic(0));
+    }
+
+    #[test]
+    fn automatic_checkpoints_leave_with_the_worker_that_holds_them() {
+        let mut store = InMemoryCheckpointStore::with_budget(BUDGET);
+        store.save(9, sized(9, 10));
+        assert!(mint(&mut store, 19, 10));
+        assert_eq!(store.load(9).unwrap().artifacts.artifacts[0].bytes, [9]);
+        let held_by_worker = store.load(19).unwrap().artifacts;
+        assert!(held_by_worker.artifacts[0].bytes.is_empty());
+        assert_eq!(held_by_worker.charged_bytes(), 10);
+
+        store.retain_automatic_of(WORKER);
+        assert_eq!(steps(&store), vec![9, 19]);
+        store.retain_automatic_of(WorkerEpoch(2));
+        assert_eq!(steps(&store), vec![9], "the requested one stays on offer");
+    }
+
+    /// The four things a replay of the checkpoint's steps can do to a live row.
+    #[test]
+    fn rebasing_does_to_the_live_index_what_the_steps_would() {
+        let id = |name: &str| ElementId::new(name);
+        let body = |n: u128| BodyId(uuid::Uuid::from_u128(n));
+        let picked = |n: u128| {
+            let evidence = Some(serde_json::json!({"area": 1.0}));
+            ElementEntry::new(body(n), ElementKind::Face).with_evidence(None, evidence)
+        };
+        let mut live = ElementIndex::new();
+        live.insert(id("el_stays"), picked(1));
+        live.insert(id("el_moves"), picked(1));
+        live.insert(id("el_consumed"), picked(1));
+        live.insert(id("el_unrelated"), picked(3));
+
+        let face = |n: u128| Some((body(n), ElementKind::Face));
+        let mut context = CheckpointContext {
+            referenced: BTreeMap::from([
+                (id("el_stays"), face(1)),
+                (id("el_moves"), face(2)),
+                (id("el_consumed"), None),
+                (id("el_returns"), face(1)),
+            ]),
+            ..CheckpointContext::default()
+        };
+        context.rebase_elements(&live);
+
+        let bare = |n: u128| ElementEntry::new(body(n), ElementKind::Face);
+        let rebased = &context.elements;
+        assert_eq!(rebased.get(&id("el_stays")), Some(&picked(1)));
+        assert_eq!(rebased.get(&id("el_moves")), Some(&bare(2)));
+        assert_eq!(rebased.get(&id("el_consumed")), None);
+        assert_eq!(rebased.get(&id("el_returns")), Some(&bare(1)));
+        assert_eq!(rebased.get(&id("el_unrelated")), Some(&picked(3)));
     }
 }

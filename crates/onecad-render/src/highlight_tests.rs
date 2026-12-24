@@ -321,6 +321,13 @@ fn adjacency_boundaries_follow_topology_and_expansion_is_precharged() {
     assert_eq!(prepared.boundary_draws.len(), 1);
     assert_eq!(prepared.boundary_draws[0].count as usize, expected);
     assert!(expected >= 4);
+    // The host shrinks its admission to this, so every retained capacity counts.
+    assert_eq!(
+        prepared.cpu_bytes().unwrap(),
+        ((prepared.draws.capacity() + prepared.boundary_draws.capacity())
+            * std::mem::size_of::<HighlightDraw>()
+            + prepared.boundaries.capacity() * 24) as u64
+    );
     let input_metadata = std::mem::size_of::<HighlightDraw>() as u64;
     let tight = PreparationBudget {
         limits: RenderLimits {

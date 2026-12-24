@@ -86,7 +86,8 @@ pub(super) fn snap(
         return;
     };
     if snap.source
-        != crate::sketch_snapping::snap_source(
+        != crate::sketch_snapping::remembered_source(
+            painter.ctx(),
             &session.authoritative,
             view,
             session.request.sequence,

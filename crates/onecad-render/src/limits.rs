@@ -42,6 +42,11 @@ impl Default for RenderLimits {
     }
 }
 
+/// Refusals that count the render targets (see `RenderError::eased_by_smaller_targets`).
+pub(crate) const GPU_OVERLAP: &str = "GPU replacement overlap";
+pub(crate) const TOTAL_OVERLAP: &str = "total replacement overlap";
+pub(crate) const DIMENSION: &str = "target dimension";
+
 pub(crate) fn add(a: u64, b: u64) -> Result<u64, RenderError> {
     a.checked_add(b)
         .ok_or(RenderError::Budget("arithmetic overflow"))
@@ -131,7 +136,7 @@ impl RenderLimits {
         let overlap = add(old.geometry_bytes, old.target_bytes)?;
         next.peak_gpu_bytes = add(gpu, overlap)?;
         if next.peak_gpu_bytes > self.max_gpu_bytes {
-            return Err(RenderError::Budget("GPU replacement overlap"));
+            return Err(RenderError::Budget(GPU_OVERLAP));
         }
         let cpu = add(
             add(next.source_bytes, next.cpu_prepared_bytes)?,
@@ -143,7 +148,7 @@ impl RenderLimits {
             metadata,
         )?;
         if next.peak_total_bytes > self.max_total_bytes {
-            return Err(RenderError::Budget("total replacement overlap"));
+            return Err(RenderError::Budget(TOTAL_OVERLAP));
         }
         Ok(next)
     }
@@ -157,7 +162,7 @@ impl RenderLimits {
     fn validate_dimensions(&self, size: [u32; 2], device_max: u32) -> Result<(), RenderError> {
         let max = self.max_texture_dimension.min(device_max);
         if size.iter().any(|value| *value > max) {
-            return Err(RenderError::Budget("target dimension"));
+            return Err(RenderError::Budget(DIMENSION));
         }
         let fixed = if size.contains(&0) { 512 } else { 1024 };
         if max < fixed {
@@ -298,6 +303,48 @@ mod tests {
             ),
             Err(RenderError::Budget("upload staging"))
         ));
+    }
+    #[test]
+    fn only_refusals_that_count_the_targets_are_eased_by_smaller_ones() {
+        let refusal = |next: MemoryEstimate, limits: RenderLimits| {
+            let error = limits.check(next, MemoryEstimate::default()).unwrap_err();
+            (error.eased_by_smaller_targets(), error)
+        };
+        let targets = MemoryEstimate {
+            target_bytes: 600 << 20,
+            ..Default::default()
+        };
+        assert!(refusal(targets, RenderLimits::default()).0);
+        let roomy = RenderLimits {
+            max_gpu_bytes: u64::MAX,
+            max_total_bytes: 1 << 20,
+            ..Default::default()
+        };
+        assert!(refusal(targets, roomy).0);
+        let size = RenderLimits::default().validate_dimensions([4097, 10], 8192);
+        assert!(size.unwrap_err().eased_by_smaller_targets());
+        let supersampled = crate::RenderOptions {
+            ssaa: 2.0,
+            ..Default::default()
+        };
+        let size = supersampled.render_size([u32::MAX, 1]);
+        assert!(size.unwrap_err().eased_by_smaller_targets());
+        assert!(RenderError::Allocation("out of memory".into()).eased_by_smaller_targets());
+        for next in [
+            MemoryEstimate {
+                cpu_prepared_bytes: u64::MAX,
+                ..Default::default()
+            },
+            MemoryEstimate {
+                upload_bytes: u64::MAX,
+                ..Default::default()
+            },
+        ] {
+            let (eased, error) = refusal(next, RenderLimits::default());
+            assert!(!eased, "{error}");
+        }
+        assert!(!RenderError::Budget("body count").eased_by_smaller_targets());
+        assert!(!RenderError::Device("lost".into()).eased_by_smaller_targets());
     }
     #[test]
     fn source_preparation_staging_and_gpu_are_in_total_peak() {

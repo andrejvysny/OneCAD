@@ -855,6 +855,7 @@ CandidateResult execute_candidate_op(ScratchJob& job, const json& op,
                                      std::string& last_sketch_id,
                                      const onecad::CancelToken& cancel,
                                      ops::ValidationMode validation_mode) {
+    const kernel::validation::ShapeMemoScope measured_once(job.shape_memo);
     CandidateResult result;
     result.ref_bindings = collect_ref_bindings(op, op_id);
     if (cancel.cancelled()) {
@@ -1000,6 +1001,8 @@ void carry_gear_frames(ScratchJob& job, const json& op, const std::string& op_id
 ExecResult execute_plan_ops(ScratchJob& job, const json& ops, std::uint64_t job_id,
                             std::uint64_t req_id, HandlerContext& ctx,
                             ops::ValidationMode validation_mode) {
+    // Covers the signatures below as well as each op.
+    const kernel::validation::ShapeMemoScope measured_once(job.shape_memo);
     std::string last_sketch_id;
     ExecResult res;
     std::optional<std::uint64_t> last_ok_step;
@@ -1178,8 +1181,9 @@ namespace {
 // Inline tessellation artifact on ExecutePlan (SCHEMA §7.2 artifacts.tessellate):
 // tessellate every prepared body into a MESH1 blob attached to the terminal resp's
 // binary tail when it fits the transport limits advertised in hello. Larger meshes are
-// omitted: Rust then uses Tessellate, keeping control responses bounded.
-json attach_tessellate(const ScratchJob& job, const json& artifacts, Envelope& resp) {
+// omitted: Rust then uses Tessellate, keeping control responses bounded, and the mesh
+// waits on the job for that request (RetainedMeshes.h).
+json attach_tessellate(ScratchJob& job, const json& artifacts, Envelope& resp) {
     if (!artifacts.is_object() || !artifacts.contains("tessellate") ||
         !artifacts["tessellate"].is_object()) {
         return json();
@@ -1209,6 +1213,8 @@ json attach_tessellate(const ScratchJob& job, const json& artifacts, Envelope& r
         }
         if (bm.blob.size() > protocol::kChunkSize ||
             resp.out_bin.size() + bm.blob.size() > protocol::kInitialBulkCredit) {
+            job.retained_meshes.keep(mesh_key(rec, lod, include_edges, job.partition),
+                                     std::move(bm));
             continue;
         }
         const std::uint64_t off = resp.out_bin.size();
@@ -1238,6 +1244,7 @@ void note_artifact_failure(ScratchJob& job, const std::string& what, Envelope& r
               static_cast<unsigned long long>(job.job_id), what.c_str());
     resp.out_bin.clear();
     resp.bin.clear();
+    job.retained_meshes.clear();
     if (job.per_step.empty()) {
         // A base-only prepare has no step to carry the warning; the stderr line
         // above is the whole record, and the plan still prepares.
@@ -1344,6 +1351,7 @@ Envelope handle_execute_plan(Session& session, const Envelope& req, HandlerConte
 
     const ExecResult exec = execute_plan_ops(job, ops, job_id, req.id, ctx,
                                              ops::ValidationMode::CommitAuthoritative);
+    job.shape_memo.clear();  // a stored job must not keep superseded shapes alive
     if (exec.status == ExecStatus::Cancelled) {
         // The scratch was never stored, so the session head is unchanged and
         // hasScratch stays false (SCHEMA §8 CANCELLED: session intact).

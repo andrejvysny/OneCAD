@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +33,8 @@ namespace onecad::session {
 // The single swap point: W-WP4 had `using BodyGeometry = StubBody;`. W-WP5 holds
 // a real OCCT shape. Nothing else in BodyStore references the concrete payload.
 using BodyGeometry = TopoDS_Shape;
+
+struct MeasuredBody;  // session/BodyMetrics.h
 
 enum class BodyHealth { Healthy, Quarantined };
 
@@ -61,6 +64,12 @@ struct BodyRecord {
     // TopoKey is snapshot-scoped, so neither is a place to persist a color. Replay
     // restores them from the `xbf` import blob instead (SCHEMA §14, 2026-08-02).
     std::vector<std::uint32_t> face_colors;
+
+    // The §12 metrics of `geom` once something asked for them (`body_metrics`), so a
+    // plan measures a body when it changes instead of after every step. A cache, not
+    // state: it names the shape it was taken from and is ignored for any other, and
+    // copies of the record — scratch, rollback, checkpoint — may share it.
+    mutable std::shared_ptr<const MeasuredBody> measured;
 };
 
 // A registry of bodies keyed by BodyId, iterated in sorted id order for
@@ -73,6 +82,7 @@ public:
         r.id = id;
         r.provenance = std::move(provenance);
         r.geom = std::move(geom);
+        r.measured.reset();
         r.visible = true;
         r.health = BodyHealth::Healthy;
         r.health_reason.clear();

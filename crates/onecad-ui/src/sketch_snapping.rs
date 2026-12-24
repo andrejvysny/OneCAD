@@ -6,7 +6,7 @@ use onecad_core::{
 };
 use onecad_interaction::sketch::{
     SketchTarget,
-    inference::{AcceptedSnap, SnapSource},
+    inference::{AcceptedSnap, SnapSource, SourceMemo},
 };
 use onecad_scene::ViewSnapshot;
 mod candidates;
@@ -62,8 +62,22 @@ pub struct Resolution {
     pub suppressed_present: Vec<AcceptedSnap>,
 }
 
+#[cfg(test)]
 pub fn snap_source(sketch: &Sketch, view: &ViewSnapshot, generation: u64) -> SnapSource {
     onecad_interaction::sketch::inference::source_for(sketch, view.identity(), generation)
+}
+
+/// The same source, with the sketch's fingerprint kept in `ctx` from frame to frame.
+pub fn remembered_source(
+    ctx: &egui::Context,
+    sketch: &Sketch,
+    view: &ViewSnapshot,
+    generation: u64,
+) -> SnapSource {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<SourceMemo>(egui::Id::unique("sketch-snap-source"))
+            .source_for(sketch, view.identity(), generation)
+    })
 }
 
 #[cfg(test)]
@@ -71,7 +85,21 @@ pub fn resolve_snap(request: &SnapRequest<'_>) -> Option<AcceptedSnap> {
     resolve(request).winner.map(|winner| winner.snap)
 }
 
+#[cfg(test)]
 pub fn resolve(request: &SnapRequest<'_>) -> Resolution {
+    resolve_from(request, snap_source)
+}
+
+pub fn resolve_in(ctx: &egui::Context, request: &SnapRequest<'_>) -> Resolution {
+    resolve_from(request, |sketch, view, generation| {
+        remembered_source(ctx, sketch, view, generation)
+    })
+}
+
+fn resolve_from(
+    request: &SnapRequest<'_>,
+    source: impl FnOnce(&Sketch, &ViewSnapshot, u64) -> SnapSource,
+) -> Resolution {
     if request.sketch.entities().len() > MAX_SNAP_ENTITIES
         || request.plane != request.sketch.effective_plane()
         || !request.rect.contains(request.pointer)
@@ -84,7 +112,7 @@ pub fn resolve(request: &SnapRequest<'_>) -> Resolution {
     {
         return Resolution::default();
     }
-    let source = snap_source(request.sketch, request.view, request.generation);
+    let source = source(request.sketch, request.view, request.generation);
     let Some(mut candidates) = collect_candidates(request, source) else {
         return Resolution::default();
     };

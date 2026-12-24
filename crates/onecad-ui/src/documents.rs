@@ -505,6 +505,8 @@ impl App {
         if let Some(state) = &self.doc.document_state {
             onecad_app::api::set_render_demand(&state.document_id);
         }
+        // Each document is drawn at the scale that fits it, not at the last one's.
+        self.fitted_scale = Default::default();
         // Never show the previous document's image under this tab.
         self.doc.awaiting_scene = self.doc.display.is_some();
         let consumed = self.doc.display.as_ref().filter(|display| {

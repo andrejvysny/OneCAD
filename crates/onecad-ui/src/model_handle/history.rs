@@ -3,7 +3,15 @@ use super::{ModelHandle, operands::Operands};
 use crate::{app::App, bridge::Command};
 use onecad_app::api::{EditOperandContext, EditOperandRead};
 use onecad_interaction::RequestTag;
-use std::sync::mpsc::{self, TryRecvError};
+use std::{
+    pin::Pin,
+    sync::{
+        Arc,
+        mpsc::{self, TryRecvError},
+    },
+    task::{Context, Poll, Wake},
+};
+use tokio::sync::oneshot;
 
 pub(super) struct History {
     tag: RequestTag,
@@ -46,7 +54,7 @@ pub(crate) fn poll(app: &mut App, context: &egui::Context) {
     else {
         return;
     };
-    match receive(history) {
+    match receive(history, context) {
         Some(Ok(context)) => publish(app, context),
         Some(Err(reason)) => {
             history.failed = true;
@@ -54,7 +62,8 @@ pub(crate) fn poll(app: &mut App, context: &egui::Context) {
                 "Historical handles unavailable: {reason}. Numeric editing remains available."
             );
         }
-        None => context.request_repaint_after(std::time::Duration::from_millis(10)),
+        // Both replies wake the UI.
+        None => {}
     }
 }
 
@@ -167,7 +176,31 @@ fn publish(app: &mut App, context: EditOperandContext) {
     }
 }
 
-fn receive(history: &mut History) -> Option<Result<EditOperandContext, String>> {
+/// Draws a frame when the reply it waits for arrives.
+struct WakeUi(egui::Context);
+
+impl Wake for WakeUi {
+    fn wake(self: Arc<Self>) {
+        self.0.request_repaint();
+    }
+}
+
+/// The reply, or `None` while it is outstanding; its arrival then wakes the UI.
+fn delivered<T>(
+    receiver: &mut oneshot::Receiver<T>,
+    ui: &egui::Context,
+) -> Option<Result<T, oneshot::error::RecvError>> {
+    let waker = Arc::new(WakeUi(ui.clone())).into();
+    match Pin::new(receiver).poll(&mut Context::from_waker(&waker)) {
+        Poll::Ready(result) => Some(result),
+        Poll::Pending => None,
+    }
+}
+
+fn receive(
+    history: &mut History,
+    ui: &egui::Context,
+) -> Option<Result<EditOperandContext, String>> {
     if history.read.is_none() {
         match history.receiver.try_recv() {
             Ok(Ok(read)) => history.read = Some(read),
@@ -177,13 +210,10 @@ fn receive(history: &mut History) -> Option<Result<EditOperandContext, String>> 
         }
     }
     let read = history.read.as_mut()?;
-    match read.receiver.try_recv() {
-        Ok(result) => Some(result.map_err(|error| error.to_string())),
-        Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-            Some(Err("operand request cancelled".into()))
-        }
-        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => None,
-    }
+    Some(match delivered(&mut read.receiver, ui)? {
+        Ok(result) => result.map_err(|error| error.to_string()),
+        Err(_) => Err("operand request cancelled".into()),
+    })
 }
 
 pub(super) fn ready(handles: &ModelHandle, tool: &onecad_interaction::ModelSession) -> bool {
@@ -244,6 +274,31 @@ fn signature(operation: &onecad_core::document::record::Operation) -> serde_json
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_outstanding_reply_asks_for_no_frames_until_it_arrives() {
+        for answered in [true, false] {
+            let ctx = egui::Context::default();
+            while ctx.has_requested_repaint() {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+                output.textures_delta.clear();
+            }
+            let (sender, mut receiver) = oneshot::channel();
+            for _ in 0..3 {
+                assert!(delivered(&mut receiver, &ctx).is_none());
+                assert!(!ctx.has_requested_repaint());
+            }
+            if answered {
+                sender.send(7).unwrap();
+            } else {
+                drop(sender);
+            }
+            assert!(ctx.has_requested_repaint(), "nothing draws the reply");
+            let reply = delivered(&mut receiver, &ctx).expect("a reply");
+            assert_eq!(reply.ok(), answered.then_some(7));
+        }
+    }
+
     #[test]
     fn operand_signature_ignores_scalars_but_fences_inputs_and_axes() {
         let operation = |params| {

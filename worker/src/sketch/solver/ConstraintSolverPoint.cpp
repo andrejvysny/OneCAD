@@ -32,6 +32,9 @@ struct ConstraintSolver::PointScope {
     std::optional<SketchPose> pose;
     PointScope(ConstraintSolver& owner, SketchPoint* point, Sketch* context) : solver(owner) {
         if (context) pose.emplace(*context);
+        // The scope below invalidates the diagnosis, so a pending one from the
+        // previous step has no reader left.
+        solver.undiagnosedPose_.reset();
         solver.pointContext_ = context;
         solver.pointPose_ = pose ? &*pose : nullptr;
         solver.gcsSystem_->clearByTag(-1);
@@ -45,7 +48,7 @@ struct ConstraintSolver::PointScope {
         solver.pointParameters_.clear();
         solver.pointContext_ = nullptr;
         solver.pointPose_ = nullptr;
-        solver.diagnoseRetainedPose();
+        solver.undiagnosedPose_ = solver.boundValues();
     }
 };
 

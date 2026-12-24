@@ -279,3 +279,84 @@ fn face_hover_outline_has_no_coplanar_pick_seams() {
         assert_eq!(outlines, 12);
     }
 }
+
+fn builds(ctx: &egui::Context) -> usize {
+    let cache = ctx.data(|data| data.get_temp::<cache::CubeCache>(cache::CubeCache::id()));
+    cache.map_or(0, |cache| cache.builds)
+}
+
+/// Shapes of the cube with whatever `ctx` keeps from earlier frames.
+fn cube(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    viewport: Rect,
+    view: &ViewSnapshot,
+    theme: &Theme,
+) -> Vec<egui::epaint::ClippedShape> {
+    let output = frame(ctx, events, |ui| {
+        show(ui, viewport, view, theme);
+    });
+    output.shapes
+}
+
+#[test]
+fn cube_geometry_is_built_once_until_its_input_changes() {
+    let ctx = egui::Context::default();
+    let [light, dark] = [false, true].map(|dark| crate::theme::load(dark).unwrap());
+    let large = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(90.0, 600.0));
+    // A wider window only moves the cube.
+    let wide = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
+    assert_eq!(rect(wide).size(), rect(large).size());
+    let still = view(DVec3::new(1.0, -2.0, 1.5));
+    for _ in 0..100 {
+        cube(&ctx, vec![], large, &still, &light);
+    }
+    assert_eq!(builds(&ctx), 1);
+    let turned = view(DVec3::new(1.0, -2.0, 1.6));
+    let hover = vec![egui::Event::PointerMoved(rect(large).center())];
+    let steps = [
+        (vec![], large, &turned, &light),
+        (hover, large, &turned, &light),
+        (vec![egui::Event::PointerGone], large, &turned, &light),
+        (vec![], large, &turned, &dark),
+        (vec![], small, &turned, &dark),
+        (vec![], large, &turned, &dark),
+        (vec![], wide, &turned, &dark),
+    ];
+    for (step, (events, viewport, view, theme)) in steps.into_iter().enumerate() {
+        cube(&ctx, events, viewport, view, theme);
+        for _ in 0..10 {
+            cube(&ctx, vec![], viewport, view, theme);
+        }
+        assert_eq!(builds(&ctx), step + 2, "step {step}");
+    }
+}
+
+#[test]
+fn kept_cube_geometry_paints_the_same_shapes_as_new_geometry() {
+    let (kept, fresh) = (egui::Context::default(), egui::Context::default());
+    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let forget = || fresh.data_mut(|data| data.remove::<cache::CubeCache>(cache::CubeCache::id()));
+    for step in 0..60_u8 {
+        let turn = f64::from(step / 3) * 0.37;
+        let camera = view(DVec3::new(turn.cos(), turn.sin(), (turn * 0.7).sin() * 1.4));
+        let theme = crate::theme::load(step % 12 < 6).unwrap();
+        let at = rect(viewport).center() + vec2(f32::from(step % 5) * 9.0 - 18.0, 4.0);
+        let event = if step % 7 == 6 {
+            egui::Event::PointerGone
+        } else {
+            egui::Event::PointerMoved(at)
+        };
+        for _ in 0..3 {
+            forget();
+            let events = || vec![event.clone()];
+            assert_eq!(
+                cube(&kept, events(), viewport, &camera, &theme),
+                cube(&fresh, events(), viewport, &camera, &theme),
+                "step {step}"
+            );
+        }
+    }
+    assert!(builds(&kept) < 120, "{}", builds(&kept));
+}

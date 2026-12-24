@@ -287,3 +287,117 @@ fn a_cached_scene_frees_only_its_metadata_and_the_cache_holds_the_geometry() {
     // The preparation charge is a peak, larger than anything dropping the scene frees.
     assert!(prepared.cpu_bytes() > metadata + geometry);
 }
+
+fn fixture_body(name: &str) -> SceneBody {
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/render/edge-policy/"
+    );
+    let bytes = std::fs::read(format!("{root}{name}.mesh1")).unwrap();
+    SceneBody::new(BodyId::new(), 1, bytes.into(), Default::default()).unwrap()
+}
+
+fn scene_of(revision: u64, bodies: Vec<SceneBody>) -> SceneSnapshot {
+    let identity = SceneIdentity {
+        session: 1,
+        scene: revision,
+    };
+    SceneSnapshot::new(identity, bodies, Default::default()).unwrap()
+}
+
+fn unlimited() -> PreparationBudget {
+    PreparationBudget {
+        limits: RenderLimits::default(),
+        resident: MemoryEstimate::default(),
+        max_buffer: u64::MAX,
+    }
+}
+
+fn silhouette_passes(work: impl FnOnce()) -> usize {
+    let before = crate::silhouette::passes::count();
+    work();
+    crate::silhouette::passes::count() - before
+}
+
+#[test]
+fn a_preparation_finds_silhouettes_once_for_each_geometry_it_packs() {
+    let mut cache = PreparationCache::default();
+    let (sphere, cylinder) = (fixture_body("sphere"), fixture_body("cylinder"));
+    let mut prepare = |bodies| {
+        silhouette_passes(|| {
+            let scene = scene_of(1, bodies);
+            PreparedScene::new_cached(&scene, unlimited(), &mut cache).unwrap();
+        })
+    };
+    assert_eq!(prepare(vec![sphere.clone(), cylinder.clone()]), 2);
+    assert_eq!(prepare(vec![sphere.clone(), cylinder.with_revision(2)]), 0);
+    assert_eq!(prepare(vec![sphere, fixture_body("cylinder")]), 1);
+}
+
+/// Every body of an edited model has new geometry; the old generation is still cached.
+fn edited_generations() -> [SceneSnapshot; 2] {
+    let names = ["sphere", "cylinder", "box"];
+    [1, 2].map(|revision| scene_of(revision, names.map(fixture_body).into()))
+}
+
+fn cache_of(scene: &SceneSnapshot) -> (PreparationCache, u64) {
+    let mut cache = PreparationCache::default();
+    let prepared = PreparedScene::new_cached(scene, unlimited(), &mut cache).unwrap();
+    (cache, prepared.cpu_bytes())
+}
+
+fn holds_exactly(cache: &PreparationCache, scene: &SceneSnapshot) -> bool {
+    cache.geometries.len() == scene.bodies().len()
+        && cache.geometries.iter().all(|cached| in_use(cached, scene))
+}
+
+#[test]
+fn two_generations_that_fit_are_charged_together() {
+    let [old, new] = edited_generations();
+    let (mut cache, alone) = cache_of(&old);
+    let both = cache.cpu_bytes() + alone;
+    let budget = unlimited().limit_cpu_prepared_bytes(both);
+    let prepared = PreparedScene::new_cached(&new, budget, &mut cache).unwrap();
+    assert_eq!(prepared.cpu_bytes(), both);
+}
+
+#[test]
+fn dropped_geometry_leaves_the_cache_when_only_one_generation_fits() {
+    let [old, new] = edited_generations();
+    let (mut cache, alone) = cache_of(&old);
+    let one = alone + cache.metadata_bytes(); // Its emptied slots are still allocated.
+    let budget = unlimited().limit_cpu_prepared_bytes(one);
+    let passes = silhouette_passes(|| {
+        let prepared = PreparedScene::new_cached(&new, budget, &mut cache).unwrap();
+        assert_eq!(prepared.cpu_bytes(), one);
+    });
+    assert_eq!(
+        passes,
+        new.bodies().len(),
+        "decided without a second attempt"
+    );
+    assert!(holds_exactly(&cache, &new));
+
+    // One byte less is refused, and the cache still serves the scene it was built for.
+    let kept = cache.cpu_bytes();
+    let short = unlimited().limit_cpu_prepared_bytes(one - 1);
+    assert!(matches!(
+        PreparedScene::new_cached(&old, short, &mut cache),
+        Err(RenderError::Budget("CPU preparation"))
+    ));
+    assert_eq!(cache.cpu_bytes(), kept);
+    assert!(holds_exactly(&cache, &new));
+}
+
+#[test]
+fn geometry_the_scene_still_uses_is_never_released_to_make_room() {
+    let [old, new] = edited_generations();
+    let mixed = scene_of(3, vec![old.bodies()[0].clone(), new.bodies()[1].clone()]);
+    let together = PreparedScene::new_cached(&mixed, unlimited(), &mut cache_of(&old).0).unwrap();
+    let (mut cache, _) = cache_of(&old);
+    let sphere = cache.geometries[0].clone();
+    let budget = unlimited().limit_cpu_prepared_bytes(together.cpu_bytes() - 1);
+    let prepared = PreparedScene::new_cached(&mixed, budget, &mut cache).unwrap();
+    assert!(Arc::ptr_eq(&prepared.bodies[0].1.geometry, &sphere));
+    assert!(holds_exactly(&cache, &mixed));
+}

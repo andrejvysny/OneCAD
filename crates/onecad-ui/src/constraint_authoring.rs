@@ -5,7 +5,7 @@ mod geometric;
 mod operands;
 mod relation;
 mod targets;
-use crate::{app::App, tool_registry::ToolId};
+use crate::{app::App, inspector::list_window::ListWindow, tool_registry::ToolId};
 use onecad_app::dto::VariableDto;
 use onecad_core::{document::variables::Scalar, ids::ConstraintId, sketch::Constraint};
 use onecad_interaction::{
@@ -309,18 +309,7 @@ pub fn dimension_list(app: &mut App, ui: &mut egui::Ui) {
     let Some(session) = app.doc.sketch.session.as_ref() else {
         return;
     };
-    let constraints: Vec<_> = session
-        .authoritative
-        .constraints()
-        .iter()
-        .map(|constraint| {
-            (
-                constraint.id(),
-                constraint_label(constraint),
-                dimensions::text(constraint),
-            )
-        })
-        .collect();
+    let constraints = session.authoritative.constraints();
     if constraints.is_empty() {
         return;
     }
@@ -336,40 +325,21 @@ pub fn dimension_list(app: &mut App, ui: &mut egui::Ui) {
         .id_salt("sketch-constraints")
         .max_height(220.0)
         .show(ui, |ui| {
-            for (id, label, text) in &constraints {
-                let row = ui.horizontal_wrapped(|ui| {
-                    ui.label(format!(
-                        "{}{}",
-                        label,
-                        text.as_ref()
-                            .map_or(String::new(), |text| format!(": {text}"))
-                    ))
-                    .on_hover_text(id.to_string());
-                    if text.is_some()
-                        && ui
-                            .add(
-                                onecad_widgets::components::button::Button::new("Edit")
-                                    .kind(onecad_widgets::components::button::ButtonKind::Secondary)
-                                    .enabled(ready(app).is_some()),
-                            )
-                            .clicked()
-                    {
-                        edit = Some(*id);
-                    }
-                    if ui
-                        .add_enabled(
-                            crate::sketch_repair::ready(app),
-                            egui::Button::new("Remove"),
-                        )
-                        .clicked()
-                    {
-                        remove = Some(*id);
-                    }
-                });
-                if row.response.hovered() {
-                    crate::sketch_repair::set_constraint_hover(app, ui.ctx(), Some(*id));
-                }
+            let name = "sketch-constraint-rows";
+            let mut window = ListWindow::begin(ui, name, constraints, constraints.len());
+            let edited = active_constraint(ui.ctx());
+            for constraint in constraints {
+                window.row(
+                    ui,
+                    edited == Some(constraint.id()),
+                    |ui| match constraint_row(app, ui, constraint) {
+                        Some(RowAction::Edit) => edit = Some(constraint.id()),
+                        Some(RowAction::Remove) => remove = Some(constraint.id()),
+                        None => {}
+                    },
+                );
             }
+            window.finish(ui);
         });
     if let Some(id) = edit {
         edit_dimension(app, ui.ctx(), id);
@@ -377,6 +347,50 @@ pub fn dimension_list(app: &mut App, ui: &mut egui::Ui) {
     if let Some(id) = remove {
         crate::sketch_repair::remove_constraint(app, id);
     }
+}
+
+enum RowAction {
+    Edit,
+    Remove,
+}
+
+fn constraint_row(app: &App, ui: &mut egui::Ui, constraint: &Constraint) -> Option<RowAction> {
+    use onecad_widgets::components::button::{Button, ButtonKind};
+    let (id, text) = (constraint.id(), dimensions::text(constraint));
+    let mut action = None;
+    let row = ui.horizontal_wrapped(|ui| {
+        ui.label(format!(
+            "{}{}",
+            constraint_label(constraint),
+            text.as_ref()
+                .map_or(String::new(), |text| format!(": {text}"))
+        ))
+        .on_hover_text(id.to_string());
+        if text.is_some()
+            && ui
+                .add(
+                    Button::new("Edit")
+                        .kind(ButtonKind::Secondary)
+                        .enabled(ready(app).is_some()),
+                )
+                .clicked()
+        {
+            action = Some(RowAction::Edit);
+        }
+        if ui
+            .add_enabled(
+                crate::sketch_repair::ready(app),
+                egui::Button::new("Remove"),
+            )
+            .clicked()
+        {
+            action = Some(RowAction::Remove);
+        }
+    });
+    if row.response.hovered() {
+        crate::sketch_repair::set_constraint_hover(app, ui.ctx(), Some(id));
+    }
+    action
 }
 
 fn constraint_label(constraint: &Constraint) -> &'static str {

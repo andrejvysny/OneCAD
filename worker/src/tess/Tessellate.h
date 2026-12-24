@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,10 @@ struct RawMesh {
     std::uint32_t triangle_count = 0;
     bool ok = false;  // false refuses the whole export, even alongside valid bodies
 };
+
+// TopoKey → minted ElementId for one body: the labels its blob carries.
+std::map<std::string, std::string> minted_ids(const elementmap::ElementMapPartition* partition,
+                                              const std::string& body_id);
 
 // Tessellate one body into a MESH1 blob. `lod` ∈ "coarse"|"medium"|"fine".
 // Meshes an isolated copy with checked source face/edge/vertex row correspondence;

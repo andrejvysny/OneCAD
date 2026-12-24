@@ -8,6 +8,9 @@ use onecad_scene::{MeshLimits, SceneBody, SceneLimits, SceneSnapshot};
 use std::sync::Arc;
 #[path = "edit_preview_service.rs"]
 mod edit_preview_service;
+#[cfg(test)]
+#[path = "candidate_service_tests.rs"]
+mod tests;
 
 #[derive(Clone)]
 pub(crate) struct CandidateBackend {
@@ -371,7 +374,8 @@ fn preview_scene(
         })
         .collect::<Result<Vec<_>, String>>()?;
     backend.ensure_current(generation, tag)?;
-    SceneSnapshot::new(
+    // Hover and picks use the committed scene; a ghost is only drawn and sectioned.
+    SceneSnapshot::new_unindexed(
         tag.context.scene,
         bodies,
         SceneLimits {

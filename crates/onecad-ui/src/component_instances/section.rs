@@ -2,6 +2,7 @@
 use super::model::{self, Tone};
 use crate::{
     app::App,
+    inspector::list_window::{ListWindow, Listing},
     library_pages::kit::{self, ChipKind},
 };
 use egui::Ui;
@@ -23,12 +24,10 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui, filter: &str) {
         }
         return;
     }
-    let rows: Vec<ComponentInstanceDto> = app
-        .doc
-        .instances
-        .items()
+    let items = app.doc.instances.listing().clone();
+    let rows: Vec<&ComponentInstanceDto> = items
         .iter()
-        .map(|view| view.dto.clone())
+        .map(|view| &view.dto)
         .filter(|dto| {
             filter.is_empty()
                 || model::title(dto)
@@ -38,9 +37,14 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui, filter: &str) {
         .collect();
     ui.add(SectionLabel::new("COMPONENTS"));
     review_action(app, ui);
-    for dto in &rows {
-        row(app, ui, dto);
+    let listing = Listing::new(&items, filter);
+    let mut window = ListWindow::begin(ui, "explorer-component-rows", &listing, rows.len());
+    let selected = app.doc.selected_feature().map(|id| id.to_string());
+    for dto in rows {
+        let selected = selected.as_ref() == Some(&dto.record_id);
+        window.row(ui, selected, |ui| row(app, ui, dto, selected));
     }
+    window.finish(ui);
 }
 
 fn review_action(app: &mut App, ui: &mut Ui) {
@@ -59,11 +63,7 @@ fn review_action(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn row(app: &mut App, ui: &mut Ui, dto: &ComponentInstanceDto) {
-    let selected = app
-        .doc
-        .selected_feature()
-        .is_some_and(|id| id.to_string() == dto.record_id);
+fn row(app: &mut App, ui: &mut Ui, dto: &ComponentInstanceDto, selected: bool) {
     let enabled = app.viewport_ready() && app.doc.bridge.valid() && !app.busy();
     let title = model::title(dto);
     let state = if selected {

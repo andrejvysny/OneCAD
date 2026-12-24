@@ -140,6 +140,8 @@ These commands follow Apple's
 4. `cargo build --release -p onecad-ui` embeds this final manifest through
    `onecad-app/build.rs`. The native executable is installed as
    `Contents/MacOS/onecad`; `Info.plist` names it as the bundle entry point.
+   The workspace `[profile.release]` links with cross-crate optimization, so this
+   step takes longer and needs more memory than a debug build.
 5. The source addons built by `scripts/build-addons.sh` earlier in the script
    use locked Rust dependencies and validated Wasm components. These fresh
    generated packages are copied to `Contents/Resources/addons/`;

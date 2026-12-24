@@ -5716,10 +5716,20 @@ Rust-readable envelope. Blobs stream on the bulk lane.
   recently saved step goes first, listed or not; the step just saved never goes. The
   cap exists for a caller that sends no list and MUST stay above Rust's ladder width
   plus one (5 + 1), so it never erases a step a listing Rust still offers.
+- **A replayed import.** Accepting a plan that holds an `ImportStep` op also erases every
+  checkpoint at or above the plan's lowest `stepIndex`. Each reading of an import makes
+  its own source face claims, and a third set beside the head and the next replay could
+  exhaust their process-wide budget: references that carry `importSourceIdentity` would
+  need repair. Rust drops the same steps when it adopts the plan, so it offers none of them.
 - **Compatibility.** Absent, or malformed as a whole or in any element (§4), means "no
   list": only the cap applies. An older Rust therefore stays bounded, and may be
   answered `restored:false` for a step it still offers. An older worker ignores the
   field and keeps every step until the session closes, as before.
+- **A checkpoint is the replay of its steps.** OCCT writes into the shapes it is
+  given, so a checkpoint never shares shapes with a head that is being read or with a
+  plan built on it. When a preview or a range probe has already written into the head,
+  SaveCheckpoint answers `OP_FAILED`, erases as listed and keeps nothing for
+  `stepIndex`; the next replay is saved again.
 - **What eviction does not touch.** Neither the head nor the restored-base slot: the
   slot holds its own copy, so a base restored before its step was erased still serves
   the plan that names it. Restoring an erased step answers `restored:false` without
@@ -6755,6 +6765,14 @@ and back Invariant 5 and checkpoint drift detection.
 ---
 
 ## 14. Changelog
+
+- **2026-12-24 — §7.7 `SaveCheckpoint` refuses a head that was written into
+  (ONECAD-374).** A preview or range probe can loosen vertex tolerances of the head by
+  millimetres, and automatic checkpoints handed that to the next plan. Checkpoints now
+  have shapes of their own, and a head that no longer is what its plan published
+  answers `OP_FAILED` instead of being kept. The app already skips a failed mint. No
+  new code, key or capability. Behaviour: CTest `checkpoint_shapes` and
+  `crates/onecad-app/tests/automatic_checkpoints.rs`.
 
 - **2026-12-22 — §9 FeaturePattern producer-binding causes and context are typed in
   Rust (ONECAD-30).** No wire change: the worker already emitted `unknown-origin`,

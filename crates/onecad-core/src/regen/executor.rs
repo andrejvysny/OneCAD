@@ -571,6 +571,7 @@ impl<E: GeometryEngine> RegenExecutor<E> {
         let plan_rev = request.document_revision;
         let epoch = request.worker_epoch;
         let lod = request.artifacts.tessellate.map_or(Lod::Coarse, |t| t.lod);
+        let base_step = request.base_checkpoint.as_ref().map(|cp| cp.step_index);
         let expected_base_hash = request.expected_base_hash.clone();
         let prefix_hashes = request.prefix_hashes.clone();
         let step_records: BTreeMap<usize, RecordId> = request
@@ -676,6 +677,7 @@ impl<E: GeometryEngine> RegenExecutor<E> {
                         plan_rev,
                         epoch,
                         start,
+                        base_step,
                         lod,
                         planned_steps: &planned_steps,
                         streamed_steps: &streamed_steps,
@@ -729,6 +731,7 @@ impl<E: GeometryEngine> RegenExecutor<E> {
             plan_rev,
             epoch,
             start,
+            base_step,
             lod,
             planned_steps,
             streamed_steps,
@@ -831,6 +834,13 @@ impl<E: GeometryEngine> RegenExecutor<E> {
             .filter(|r| !r.message.is_empty())
             .map(|r| (r.step_index, r.message.as_str()))
             .collect();
+        // The base executed every step under it, even one the timeline has marked
+        // Dirty since (a rollback below the checkpoint, rolled forward again).
+        for step in base_step.map_or(0..0, |base| 0..base + 1) {
+            if session.timeline.state(step) == Some(&StepState::Dirty) {
+                let _ = session.timeline.mark_state(step, StepState::Valid);
+            }
+        }
         for &step in planned_steps {
             let state = match status_by_step.get(&step) {
                 Some(StepStatus::Ok) => StepState::Valid,
@@ -1080,6 +1090,8 @@ struct OnPrepared<'a> {
     plan_rev: DocumentRevision,
     epoch: WorkerEpoch,
     start: usize,
+    /// The step the restored checkpoint stands at, for a plan that runs on one.
+    base_step: Option<usize>,
     lod: Lod,
     planned_steps: &'a [usize],
     streamed_steps: &'a [usize],

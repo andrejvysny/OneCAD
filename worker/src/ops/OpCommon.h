@@ -26,6 +26,7 @@
 
 #include "modeling/BooleanMode.h"
 #include "kernel/validation/ShapeAudit.h"
+#include "kernel/validation/ShapeMemo.h"
 #include "loop/FaceBuilder.h"
 #include "nlohmann/json.hpp"
 #include "ops/OpTypes.h"  // OpContext / OpOutcome / session::BodyEvent
@@ -243,17 +244,11 @@ std::optional<OpOutcome> boolean_result_policy(app::BooleanMode mode, const Topo
                                                 const char* empty_code,
                                                 nlohmann::json evidence_extra = nlohmann::json::object());
 
-// One measured volume plus the relative error the measurement ACHIEVED — what
-// `BRepGProp::VolumeProperties(shape, props, Eps)` returns (UX-2026-09-14 WP-1,
-// decision A-3 / `docs/design/astra/sketch-host-face-transport.md` §3e).
-struct VolumeMeasurement {
-    double volume_mm3 = 0.0;
-    double relative_error = 0.0;  // achieved, dimensionless; negative ⇒ not measured
-    bool measured = false;        // false ⇒ non-finite or the measurement threw
-};
+using VolumeMeasurement = kernel::validation::VolumeMeasurement;
 
 // Measure `shape`'s volume at `eps` and report the error the integration achieved.
-VolumeMeasurement measure_volume(const TopoDS_Shape& shape, double eps = 1.0e-6);
+inline constexpr double kVolumeEps = 1.0e-6;
+VolumeMeasurement measure_volume(const TopoDS_Shape& shape, double eps = kVolumeEps);
 
 // The CUT EFFECT POLICY shared by every SUBTRACTING tail — Extrude Cut, Revolve
 // Cut, Boolean Cut (UX-2026-09-14 WP-1, decision D2/A-3). Runs on the raw

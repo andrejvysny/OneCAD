@@ -1,5 +1,10 @@
 //! Explorer: panel toggle, workspace selector and the Bodies / Sketches / Datums tree.
-use crate::{app::App, layout::Chrome};
+use crate::{
+    app::App,
+    bridge::Display,
+    inspector::list_window::{ListWindow, Listing},
+    layout::Chrome,
+};
 use egui::{Context, Margin, Order, Sense, Ui};
 use onecad_widgets::{
     components::{
@@ -148,46 +153,77 @@ fn tree(app: &mut App, ui: &mut Ui) {
         .max_height(scroll_h)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let listing = Listing::new(&display, &filter);
             ui.add(SectionLabel::new("BODIES"));
-            for body in display.projection.bodies.values() {
-                if matches(&filter, &body.name) {
-                    body_row(app, ui, &body.id, &body.name);
-                }
-            }
+            body_rows(app, ui, &display, &listing, &filter);
             ui.add(SectionLabel::new("SKETCHES"));
-            for sketch in display.projection.sketches.values() {
-                if matches(&filter, &sketch.name) {
-                    sketch_row(app, ui, sketch);
-                }
-            }
+            sketch_rows(app, ui, &display, &listing, &filter);
             crate::component_instances::section(app, ui, &filter);
             ui.add(SectionLabel::new("DATUMS"));
-            for datum in display.projection.datums.values() {
-                if matches(&filter, &datum.name) {
-                    let enabled = datum.resolved_valid
-                        && app.viewport_ready()
-                        && app.doc.bridge.valid()
-                        && !app.busy()
-                        && !app.sketch_active();
-                    let response = ui.add(TreeRow::new("datum", &datum.name).enabled(enabled));
-                    if response.double_clicked()
-                        && enabled
-                        && let Ok(id) = datum.id.parse()
-                    {
-                        app.new_sketch_on_datum(id);
-                    }
-                    response.on_hover_text(if datum.resolved_valid {
-                        "Double-click to create a sketch on this datum"
-                    } else {
-                        "Datum frame is unresolved"
-                    });
-                }
-            }
+            datum_rows(app, ui, &display, &listing, &filter);
         });
 }
 
-fn body_row(app: &mut App, ui: &mut Ui, id_text: &str, name: &str) {
-    let id = id_text.parse().ok();
+fn body_rows(app: &mut App, ui: &mut Ui, display: &Display, listing: &Listing, filter: &str) {
+    let bodies = display.projection.bodies.values();
+    let bodies: Vec<_> = bodies.filter(|body| matches(filter, &body.name)).collect();
+    let mut window = ListWindow::begin(ui, "explorer-body-rows", listing, bodies.len());
+    for body in bodies {
+        let id = body.id.parse().ok();
+        let selected = id.is_some_and(|id| row_selected(app, id));
+        window.row(ui, selected, |ui| body_row(app, ui, id, &body.name));
+    }
+    window.finish(ui);
+}
+
+fn sketch_rows(app: &mut App, ui: &mut Ui, display: &Display, listing: &Listing, filter: &str) {
+    let sketches = display.projection.sketches.values();
+    let sketches: Vec<_> = sketches.filter(|s| matches(filter, &s.name)).collect();
+    let mut window = ListWindow::begin(ui, "explorer-sketch-rows", listing, sketches.len());
+    let selected = app.doc.selected_sketch().map(|id| id.to_string());
+    let session = app.doc.sketch.session.as_ref();
+    let edited = session.map(|session| session.authoritative.id.to_string());
+    for sketch in sketches {
+        // The edited sketch also lists its geometry, which the display does not cover.
+        let pinned = [&selected, &edited].map(|id| id.as_ref() == Some(&sketch.id));
+        window.row(ui, pinned.contains(&true), |ui| sketch_row(app, ui, sketch));
+    }
+    window.finish(ui);
+}
+
+fn datum_rows(app: &mut App, ui: &mut Ui, display: &Display, listing: &Listing, filter: &str) {
+    let datums = display.projection.datums.values();
+    let datums: Vec<_> = datums
+        .filter(|datum| matches(filter, &datum.name))
+        .collect();
+    let mut window = ListWindow::begin(ui, "explorer-datum-rows", listing, datums.len());
+    for datum in datums {
+        window.row(ui, false, |ui| datum_row(app, ui, datum));
+    }
+    window.finish(ui);
+}
+
+fn datum_row(app: &mut App, ui: &mut Ui, datum: &onecad_app::dto::DatumDto) {
+    let enabled = datum.resolved_valid
+        && app.viewport_ready()
+        && app.doc.bridge.valid()
+        && !app.busy()
+        && !app.sketch_active();
+    let response = ui.add(TreeRow::new("datum", &datum.name).enabled(enabled));
+    if response.double_clicked()
+        && enabled
+        && let Ok(id) = datum.id.parse()
+    {
+        app.new_sketch_on_datum(id);
+    }
+    response.on_hover_text(if datum.resolved_valid {
+        "Double-click to create a sketch on this datum"
+    } else {
+        "Datum frame is unresolved"
+    });
+}
+
+fn body_row(app: &mut App, ui: &mut Ui, id: Option<onecad_core::ids::BodyId>, name: &str) {
     let state = if app.sketch_active() {
         RowState::Reference
     } else if id.is_some_and(|id| row_selected(app, id)) {

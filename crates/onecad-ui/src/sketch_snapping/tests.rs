@@ -405,3 +405,5 @@ fn creation_anchor_welded_to_existing_point_references_it_for_guides() {
 
 #[path = "crossing_tests.rs"]
 mod crossing;
+#[path = "reach_tests.rs"]
+mod reach;

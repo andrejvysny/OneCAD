@@ -44,7 +44,7 @@ fn preparation_shares_one_geometry_and_admits_placement_metadata() {
     ));
     assert_eq!(
         prepared.gpu_bytes,
-        mesh::body_estimate(definition, u64::MAX, true).unwrap() + 128
+        mesh::estimate(&base, u64::MAX).unwrap() + 128
     );
 }
 

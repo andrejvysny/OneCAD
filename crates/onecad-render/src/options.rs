@@ -187,6 +187,7 @@ impl Renderer {
             )?)
         };
         self.targets = targets;
+        self.ao_key = None;
         self.retained_output = None;
         self.size = size;
         self.estimate = estimate;

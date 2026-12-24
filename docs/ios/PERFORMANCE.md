@@ -93,7 +93,7 @@ post-`run_ui` paint stages compensate for its completed-frame increment.
 | PreviewService | 34 | Scene session | Request sequence, scene ID, gesture ID; total service/preparation span |
 | PreviewQueued | 35 | Scene session | Request sequence, scene ID, gesture ID; residence ends on start, replacement or cancellation |
 | PreviewKernel | 36 | Scene session | Request sequence, scene ID, gesture ID; API await only |
-| PreviewScene | 37 | Scene session | Request sequence, scene ID, gesture ID; checked mesh decoding and scene/BVH construction |
+| PreviewScene | 37 | Scene session | Request sequence, scene ID, gesture ID; checked mesh decoding and scene construction without a pick BVH |
 | PreviewPacking | 38 | Scene session | Request sequence, scene ID, gesture ID; CPU prepared-scene packing |
 | PreviewUpload | 39 | Scene session | Request sequence, scene ID, gesture ID; renderer replacement/suppression CPU call |
 | PreviewDisplayed | 40 | Scene session | Request sequence, scene ID, gesture ID; renderer-accepted/displayable revision |
@@ -118,7 +118,17 @@ actual presentation, drawable stalls and touch-to-display latency.
 The host requests a 60 Hz display-link range and remains on demand. Short retries
 within one refresh interval reuse the next refresh; longer timers use the common
 run-loop modes. Suspension preserves pending work without submitting background
-Metal work. Input or a GPU-completion wake can arm another refresh during a frame.
+Metal work. Input or a service wake can arm another refresh during a frame. GPU
+completion cannot: its callbacks run only while the device is polled. A CAD draw
+therefore arms the one refresh that fences it, and work that waits for the GPU asks
+again at the next refresh.
+
+A redraw of the camera or a highlight does not wait for the previous UI pass. Expect
+skip reason 2 only while a scene, preview, display option or size is replaced, not
+during an orbit. Expect one `CadSubmit` for each change of the hovered topology. The
+display link pauses after the last change, also while a handle is held still. These
+expectations come from scheduler tests on Linux; confirm them on the device with the
+[before/after procedure](../qa/macos-performance.md#beforeafter-check-of-the-scheduling-and-memory-changes).
 
 The iOS host acquires its drawable after frame admission and editor validation,
 before the shared editor checks CAD readiness. Air 4 investigation found that
@@ -141,9 +151,10 @@ Do not remove these fences or lower queue bounds to make a timing trace green.
 
 ## Repeatable validation
 
-Pin a Release build before timing. Debug and Acceptance use the dev Rust profile
-except the existing `naga` optimization override; their functional success is not
-Release performance qualification. Separate first-use pipeline/font costs from
+Pin a Release build before timing. Debug and Acceptance use the dev Rust profile,
+which optimizes only the packages named in the root `Cargo.toml` and links without
+cross-crate inlining; their functional success is not Release performance
+qualification. Separate first-use pipeline/font costs from
 warm navigation. On Air 4, repeat the same one-finger orbit path on an empty
 document and one simple saved solid, with fixed orientation, viewport and mode.
 Keep the path inside unobscured canvas; separately test crossing chrome.

@@ -103,6 +103,19 @@ pub(crate) fn settle(app: &mut App, ctx: &egui::Context) {
         finish(app);
     }
 }
+/// Gives a dragged value back unless a running file action refuses it. The caller then keeps
+/// it pending: a pointer held still brings no frame that could send it later, so one is asked
+/// for here.
+pub(crate) fn admitted(app: &mut App, action: Action) -> Option<Action> {
+    if !app.doc.documents.blocks_authoring(&action) {
+        return Some(action);
+    }
+    // Refuses it, saying why the model does not follow the handle.
+    app.dispatch(action);
+    let context = &app.doc.bridge.shared.context;
+    context.request_repaint_after(crate::viewport_loading::POLL_INTERVAL);
+    None
+}
 fn flush(app: &mut App, drag: &mut Drag) {
     let Some(text) = drag.pending() else {
         return;
@@ -125,6 +138,9 @@ fn flush(app: &mut App, drag: &mut Drag) {
                 },
             }
         }
+    };
+    let Some(action) = admitted(app, action) else {
+        return;
     };
     drag.lifecycle.author(app, action);
     drag.sent = Some(text);
@@ -208,7 +224,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, view: &ViewSnapshot, rect: 
     let active = app.doc.model_handle.active();
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        ui.ctx().request_repaint();
     } else if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
@@ -353,6 +368,11 @@ pub(crate) fn testing_tip(
             .points(app.doc.view.as_ref()?, rect, value)?
             .1,
     )
+}
+/// The original operands of the edited feature are known.
+#[cfg(test)]
+pub(crate) fn testing_operands_read(app: &App) -> bool {
+    app.doc.model_handle.operands.is_some()
 }
 #[cfg(test)]
 pub(crate) fn testing_axis(

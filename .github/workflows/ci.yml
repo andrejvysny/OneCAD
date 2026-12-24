@@ -29,6 +29,10 @@ jobs:
         run: |
           cargo xtask check-rust-layers
           cargo test -p xtask checks::tests
+      - name: iPad build phase and linked crates
+        run: |
+          scripts/tests/ios-build-rust.test.sh
+          scripts/tests/ios-dependencies.test.sh
       - name: Build portable addons
         run: |
           rustup target add wasm32-unknown-unknown

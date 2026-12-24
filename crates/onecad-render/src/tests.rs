@@ -479,7 +479,9 @@ mod edge_modes;
 
 mod resize_recovery;
 
+mod cached_pass_pixels;
 mod capture_artifacts;
+pub(crate) mod frame_passes;
 mod mobile_profile;
 mod thumbnail_gpu;
 #[test]

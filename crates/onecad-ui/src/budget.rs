@@ -473,6 +473,13 @@ impl LeasePool {
         Ok(Arc::new(remaining))
     }
 }
+/// When the UI asks again after `refusals` refused reservations. Room can come back without
+/// waking it, but a full ledger must not keep an idle window repainting, so it asks ever
+/// more rarely.
+pub(crate) fn retry_delay(refusals: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(100 << refusals.min(5))
+}
+
 pub fn charge(total: &mut usize, bytes: usize, limit: usize, kind: &str) -> Result<(), String> {
     *total = total
         .checked_add(bytes)

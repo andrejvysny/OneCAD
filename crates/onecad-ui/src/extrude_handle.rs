@@ -342,7 +342,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui, view: &ViewSnapshot, rect: 
     paint(ui, rect, &app.theme, base_px, tip_px, hot);
     if dragging {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        ui.ctx().request_repaint();
     } else if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
@@ -464,11 +463,15 @@ impl Drag {
 }
 
 fn flush(app: &mut App, drag: &mut Drag) {
-    if let Some(text) = drag.pending() {
-        drag.sent = Some(text.clone());
-        drag.lifecycle
-            .author(app, crate::parameter_drag::scalar_update(DISTANCE, text));
-    }
+    let Some(text) = drag.pending() else {
+        return;
+    };
+    let action = crate::parameter_drag::scalar_update(DISTANCE, text.clone());
+    let Some(action) = crate::model_handle::admitted(app, action) else {
+        return;
+    };
+    drag.sent = Some(text);
+    drag.lifecycle.author(app, action);
 }
 
 /// Release: author the final value once and commit it; a release that reads

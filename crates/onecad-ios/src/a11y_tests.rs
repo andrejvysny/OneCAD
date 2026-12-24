@@ -211,3 +211,39 @@ fn a_control_tap_targets_the_last_enabled_clickable_element_under_it() {
     assert_eq!(at(105.0, 5.0), None, "disabled");
     assert_eq!(at(180.0, 5.0), None, "a group is not clickable");
 }
+
+#[test]
+fn an_unchanged_tree_is_not_flattened_again_and_any_change_is() {
+    let nodes = |label: &str, y: f64, children: &[u64]| {
+        vec![
+            (NodeId(1), window(children)),
+            (NodeId(2), node(Role::Button, label, rect(0.0, y), true)),
+            (
+                NodeId(3),
+                node(Role::Label, "Ready", rect(0.0, 50.0), false),
+            ),
+        ]
+    };
+    let mut tree = Tree::default();
+    assert!(tree.update(update(nodes("Save", 0.0, &[2, 3]), 1)));
+    for _ in 0..5 {
+        assert!(!tree.update(update(nodes("Save", 0.0, &[2, 3]), 1)));
+    }
+    assert_eq!((tree.flattens, tree.generation()), (1, 1));
+    // One part of a whole tree at a time: label, bounds, focus, then a detached widget.
+    assert!(tree.update(update(nodes("Saved", 0.0, &[2, 3]), 1)));
+    assert!(tree.update(update(nodes("Saved", 9.0, &[2, 3]), 1)));
+    assert!(tree.update(update(nodes("Saved", 9.0, &[2, 3]), 2)));
+    assert!(tree.update(update(nodes("Saved", 9.0, &[3]), 2)));
+    assert_eq!((tree.flattens, tree.generation()), (5, 5));
+    // The detached widget was dropped, so it is new again although nothing else differs.
+    assert!(!tree.nodes.contains_key(&NodeId(2)));
+    assert!(tree.update(update(nodes("Saved", 9.0, &[2, 3]), 2)));
+    assert_eq!(tree.flat().len(), 2);
+    // A new root alone also changes the list.
+    let mut other = update(nodes("Saved", 9.0, &[2, 3]), 2);
+    other.tree = Some(TreeInfo::new(NodeId(3)));
+    assert!(tree.update(other));
+    assert_eq!((tree.flattens, tree.generation()), (7, 7));
+    assert!(tree.flat().is_empty());
+}

@@ -238,6 +238,15 @@ add_executable(test_status_thread test_status_thread.cpp)
 target_link_libraries(test_status_thread PRIVATE worker_core)
 add_test(NAME status_thread COMMAND test_status_thread $<TARGET_FILE:onecad-worker>)
 
+# A plan measures each exact shape once (kernel/validation/ShapeMemo.h) and meshes each
+# body once (session/RetainedMeshes.h), with answers equal to fresh ones; a checkpoint
+# keeps the shapes of its step whatever is built on it (session/PrivateShapes.h).
+foreach(_t shape_memo retained_meshes checkpoint_shapes)
+    add_executable(test_${_t} test_${_t}.cpp)
+    target_link_libraries(test_${_t} PRIVATE worker_core)
+    add_test(NAME ${_t} COMMAND test_${_t})
+endforeach()
+
 # --- W-WP5: real OCCT op numerics + ElementMap V2 history + MESH1 (in-process) ---
 foreach(_t wp5_plan wp5_partition_history wp5_mesh1)
     add_executable(test_${_t} test_${_t}.cpp)
@@ -1455,6 +1464,13 @@ target_compile_options(test_exact_truth PRIVATE -UNDEBUG)
 add_test(NAME exact_truth COMMAND test_exact_truth)
 target_link_libraries(test_solver_residual PRIVATE worker_core)
 add_test(NAME solver_residual COMMAND test_solver_residual)
+
+# A drag step computes no diagnosis nobody reads, and a late reader sees exactly
+# what the eager order produced.
+add_executable(test_solver_lazy_diagnosis test_solver_lazy_diagnosis.cpp)
+target_link_libraries(test_solver_lazy_diagnosis PRIVATE worker_core)
+add_test(NAME solver_lazy_diagnosis COMMAND test_solver_lazy_diagnosis)
+
 add_executable(test_sketch_upsert_writeback test_sketch_upsert_writeback.cpp)
 target_link_libraries(test_sketch_upsert_writeback PRIVATE worker_core)
 add_test(NAME sketch_upsert_writeback COMMAND test_sketch_upsert_writeback)

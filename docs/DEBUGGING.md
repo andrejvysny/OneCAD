@@ -16,7 +16,9 @@ session log unless they explicitly install logging.
 
 Useful targets are application module paths, `worker` for forwarded OCCT stderr,
 `onecad_protocol::frames` for opt-in frame tracing, and `panic` for the chained
-panic hook. `RUST_LOG` selects tracing verbosity; `ONECAD_WORKER_LOG` selects
+panic hook, which logging startup installs once per process on both hosts. An iPad
+Release build has no `dev.jsonl` unless `ONECAD_LOG_DIR` is set; its panics reach
+stderr only. `RUST_LOG` selects tracing verbosity; `ONECAD_WORKER_LOG` selects
 worker stderr verbosity. Inspect exact source-level controls in
 `crates/onecad-app/src/logging.rs` and `worker/src/util/Log.h`.
 

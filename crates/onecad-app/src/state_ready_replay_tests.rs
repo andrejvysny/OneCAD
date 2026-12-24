@@ -936,6 +936,8 @@ async fn the_driver_re_prepares_once_when_ready_lands_mid_plan() {
     wm.retire();
 }
 
+#[path = "state_ready_replay_tests/automatic_checkpoints.rs"]
+mod automatic_checkpoints;
 #[path = "state_ready_replay_tests/owed_debt.rs"]
 mod owed_debt;
 #[path = "state_ready_replay_tests/restart_drills.rs"]

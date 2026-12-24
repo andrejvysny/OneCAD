@@ -1,7 +1,7 @@
 //! The visible winner and the authored inference share one accepted capture.
 use crate::{
     app::App,
-    sketch_snapping::{Resolution, ResolvedSnap, SnapRequest, SnapSettings, resolve},
+    sketch_snapping::{Resolution, ResolvedSnap, SnapRequest, SnapSettings, resolve_in},
 };
 use egui::{Rect, Ui};
 use onecad_core::{
@@ -198,7 +198,7 @@ fn resolved_snap_at(
     if !optional_snaps(app.ui.sketch_snap, ui.input(|input| input.modifiers)) {
         return Resolution::default();
     }
-    resolve(&SnapRequest {
+    let request = SnapRequest {
         sketch: &session.authoritative,
         plane: session.plane,
         view,
@@ -217,7 +217,8 @@ fn resolved_snap_at(
         },
         extensions: hints.extensions,
         suppressed: hints.suppressed,
-    })
+    };
+    resolve_in(ui.ctx(), &request)
 }
 
 pub(crate) fn snap_anchor(

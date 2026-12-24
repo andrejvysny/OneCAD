@@ -326,13 +326,16 @@ impl Shared {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_state(&self) -> Arc<AppState> {
+        let state = self.library_state.get();
+        state.and_then(std::sync::Weak::upgrade).unwrap()
+    }
+
+    #[cfg(test)]
     pub(crate) async fn test_document_state(&self) -> onecad_app::dto::DocumentState {
-        let state = self
-            .library_state
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .unwrap();
-        onecad_app::api::get_document_state(&state).await.unwrap()
+        onecad_app::api::get_document_state(&self.test_state())
+            .await
+            .unwrap()
     }
 
     pub(crate) fn cancel_joint_solve(&self) -> Result<(), String> {
@@ -515,6 +518,16 @@ impl Bridge {
             messages,
             _runtime: runtime,
         })
+    }
+
+    /// Memory pressure: the document's regen checkpoints go; a long replay makes new ones.
+    pub(crate) fn release_checkpoints(&self) {
+        let state = self.shared.library_state.get();
+        if let Some(state) = state.and_then(std::sync::Weak::upgrade) {
+            self._runtime.spawn_actor(async move {
+                onecad_app::release_checkpoints(&state.runtime).await;
+            });
+        }
     }
 
     pub fn submit(&self, mut command: Command) -> Result<(), String> {

@@ -1,6 +1,11 @@
 //! Inspector History tab (README 07a): feature rows, rollback marker and the info box.
-use crate::app::App;
+use crate::{
+    app::App,
+    bridge::Display,
+    inspector::list_window::{ListWindow, Listing},
+};
 use egui::{Margin, RichText, Ui};
+use onecad_app::dto::{FeatureDto, FeatureStatus};
 use onecad_core::document::record::{KnownOperation, Operation};
 use onecad_interaction::Action;
 use onecad_widgets::components::lists::{HistoryRow, HistoryState, RollbackMarker, SectionLabel};
@@ -21,12 +26,18 @@ pub fn history(app: &mut App, ui: &mut Ui) {
         .id_salt("inspector-history")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let listing = Listing::new(&display, "");
+            let mut window = ListWindow::begin(ui, "inspector-history-rows", &listing, count);
+            let pinned = Pinned::of(app, &display);
             for (index, feature) in display.projection.features.iter().enumerate() {
                 if index == cursor {
                     ui.add_enabled(false, RollbackMarker::new());
                 }
-                feature_row(app, ui, &display, index, feature);
+                window.row(ui, pinned.contains(index, feature), |ui| {
+                    feature_row(app, ui, &display, index, feature);
+                });
             }
+            window.finish(ui);
             if cursor == count {
                 ui.add_enabled(false, RollbackMarker::new());
             }
@@ -35,13 +46,37 @@ pub fn history(app: &mut App, ui: &mut Ui) {
         });
 }
 
-fn feature_row(
-    app: &mut App,
-    ui: &mut Ui,
-    display: &crate::bridge::Display,
-    index: usize,
-    feature: &onecad_app::dto::FeatureDto,
-) {
+/// Rows that show more than the document: the selection's caption and button, a running
+/// edit, and the repair whose hint follows the viewport selection.
+struct Pinned {
+    selected: Option<String>,
+    edited: Option<String>,
+    repair: Option<usize>,
+}
+
+impl Pinned {
+    fn of(app: &App, display: &Display) -> Self {
+        let tool = app.doc.interaction.tool.as_ref();
+        let features = &display.projection.features;
+        Self {
+            selected: app.doc.selected_feature().map(|id| id.to_string()),
+            edited: tool
+                .filter(|tool| tool.editing_existing)
+                .map(|tool| tool.tag.record_id.to_string()),
+            repair: features
+                .iter()
+                .position(|feature| feature.status == FeatureStatus::NeedsRepair),
+        }
+    }
+
+    fn contains(&self, index: usize, feature: &FeatureDto) -> bool {
+        self.selected.as_ref() == Some(&feature.id)
+            || self.edited.as_ref() == Some(&feature.id)
+            || self.repair == Some(index)
+    }
+}
+
+fn feature_row(app: &mut App, ui: &mut Ui, display: &Display, index: usize, feature: &FeatureDto) {
     let selectable =
         app.viewport_ready() && app.doc.bridge.valid() && !app.busy() && !app.sketch_active();
     let state = row_state(app, feature, index >= display.projection.applied_ops);
@@ -164,7 +199,7 @@ fn info_box(app: &App, ui: &mut Ui) {
         });
 }
 
-fn row_state(app: &App, feature: &onecad_app::dto::FeatureDto, rolled_back: bool) -> HistoryState {
+fn row_state(app: &App, feature: &FeatureDto, rolled_back: bool) -> HistoryState {
     let selected = app
         .doc
         .selected_feature()
@@ -176,12 +211,11 @@ fn row_state(app: &App, feature: &onecad_app::dto::FeatureDto, rolled_back: bool
 }
 
 fn history_state(
-    status: onecad_app::dto::FeatureStatus,
+    status: FeatureStatus,
     suppressed: bool,
     rolled_back: bool,
     selected: bool,
 ) -> HistoryState {
-    use onecad_app::dto::FeatureStatus;
     if rolled_back {
         HistoryState::RolledBack
     } else if suppressed {
@@ -204,7 +238,6 @@ mod tests {
         assert_eq!(caption("Sketch", ""), "Sketch");
         assert_eq!(caption("Extrude", "10 mm"), "Extrude · 10 mm");
     }
-    use onecad_app::dto::FeatureStatus;
 
     #[test]
     fn history_uses_authoritative_status_and_cursor() {

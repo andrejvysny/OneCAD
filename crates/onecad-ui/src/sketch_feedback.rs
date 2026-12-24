@@ -106,7 +106,11 @@ pub(crate) fn entity(status: &SketchStatus, id: EntityId) -> Option<EntityConstr
         SketchStatus::Solved(solve) if solve.truth.unassessed.is_empty() => &solve.entity_states,
         _ => return None,
     };
-    states.get(&id.to_string()).copied()
+    // Every painted entity asks on every frame, so the key is written on the stack.
+    let key = id.as_uuid().hyphenated();
+    states
+        .get(&*key.encode_lower(&mut uuid::Uuid::encode_buffer()))
+        .copied()
 }
 
 pub(crate) fn color(assessment: Assessment, theme: &crate::theme::Theme) -> egui::Color32 {
@@ -155,6 +159,30 @@ mod tests {
             .assessment,
             Assessment::Unavailable
         );
+    }
+
+    #[test]
+    fn entity_states_are_found_under_the_text_form_of_the_id() {
+        let ids = [EntityId::new(), EntityId::from_uuid(uuid::Uuid::max())];
+        let states = ids.map(|id| (id.to_string(), EntityConstrainedState::Conflicting));
+        let status = SketchStatus::Solved(Box::new(onecad_app::dto::SketchUpsertDto {
+            sketch_id: String::new(),
+            sketch_revision: 1,
+            dof: 0,
+            status: SketchSolveStatus::Conflicting,
+            truth: Default::default(),
+            conflicting: Vec::new(),
+            solved_positions: Default::default(),
+            solved_curves: Default::default(),
+            entity_states: states.into(),
+        }));
+        for id in ids {
+            assert_eq!(
+                entity(&status, id),
+                Some(EntityConstrainedState::Conflicting)
+            );
+        }
+        assert_eq!(entity(&status, EntityId::new()), None);
     }
 
     fn diagnostic(severity: Severity, message: &str) -> onecad_core::regen::Diagnostic {

@@ -49,6 +49,8 @@ pub struct App {
     /// Memory-pressure ceiling on the scene image scale (1 = none); see
     /// `onecad_render::RenderProfile::scene_scale`.
     pub render_scale_limit: f64,
+    /// The ceiling the GPU budget sets at the current viewport size.
+    pub(crate) fitted_scale: crate::viewport::scale::FittedScale,
     /// The scene image scale relative to native pixels the viewport last used.
     pub scene_scale: f64,
     /// Files exported since the host last asked (`host::Editor::take_exported`).
@@ -137,12 +139,7 @@ impl App {
             bridge.shared.host_budget.activate();
         }
         let resolved = fonts::install(ctx);
-        eprintln!(
-            "native fonts: {:?} {:?}; icons: {}",
-            resolved.ui,
-            resolved.mono,
-            onecad_widgets::icon::names().len()
-        );
+        eprintln!("native fonts: {:?} {:?}", resolved.ui, resolved.mono);
         let theme = theme::load(dark)?;
         theme::install(ctx, theme.clone(), dark);
         let menu = install_menu(ctx)?;
@@ -185,6 +182,7 @@ impl App {
             sampling_done: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             display_budget,
             render_scale_limit: 1.0,
+            fitted_scale: Default::default(),
             scene_scale: 1.0,
             #[cfg(not(feature = "desktop"))]
             exported: Vec::new(),

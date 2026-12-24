@@ -20,6 +20,7 @@ pub(crate) fn pending(app: &App) -> bool {
         && app.doc.display_error.is_none()
         && app.viewport_failure.is_none()
         && app.resize_refusal.is_none()
+        && crate::viewport_updates::refused_scene(app).is_none()
         && (app.doc.display.is_none() || app.doc.awaiting_scene || app.texture.is_none())
 }
 
@@ -29,7 +30,8 @@ fn message(app: &App, preparing_view: bool) -> (&str, &str, bool) {
         .display_error
         .as_deref()
         .or(app.viewport_failure.as_deref())
-        .or(app.resize_refusal.as_ref().map(|(_, error)| error.as_str()));
+        .or(app.resize_refusal.as_ref().map(|(_, error)| error.as_str()))
+        .or(crate::viewport_updates::refused_scene(app));
     match error {
         Some(error) => ("Model unavailable", error, false),
         None if app.stopping => (

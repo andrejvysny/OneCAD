@@ -1,4 +1,4 @@
-use crate::{api, package::MAX_COMPONENT_BYTES, HostError, Result as HostResult};
+use crate::{api, package::MAX_COMPONENT_BYTES, HostError, Result as HostResult, SandboxLimits};
 use wasmtime::{
     component::{Component, Linker},
     Config, Engine, Store, StoreLimits, StoreLimitsBuilder,
@@ -8,23 +8,6 @@ wasmtime::component::bindgen!({
     path: "../onecad-extension-api/wit",
     world: "addon",
 });
-
-#[derive(Debug, Clone, Copy)]
-pub struct SandboxLimits {
-    pub fuel: u64,
-    pub memory_bytes: usize,
-    pub max_response_bytes: usize,
-}
-
-impl Default for SandboxLimits {
-    fn default() -> Self {
-        Self {
-            fuel: 5_000_000,
-            memory_bytes: 32 * 1024 * 1024,
-            max_response_bytes: 64 * 1024,
-        }
-    }
-}
 
 pub(crate) struct Sandbox {
     engine: Engine,

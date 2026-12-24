@@ -14,6 +14,7 @@
 // `restored:false` so Rust replays from 0 (Invariant 7 — the cache degrades to replay,
 // never a wrong result). SaveCheckpoint's optional `retainSteps` names the steps Rust
 // still offers; the others are erased, and a hard cap bounds a caller without a list.
+// SaveCheckpoint refuses a head whose shapes were written into after it was published.
 #pragma once
 
 #include "protocol/Envelope.h"
