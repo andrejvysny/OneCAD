@@ -33,7 +33,7 @@ async fn scheduled_frame(
     draw(app, context)
 }
 
-async fn open_waiting(root: &std::path::Path) -> (App, egui::Context, crate::budget::Lease) {
+async fn open_waiting(root: &std::path::Path) -> (Box<App>, egui::Context, crate::budget::Lease) {
     let (mut app, context) = create_home_app(root).await;
     context.enable_accesskit();
     let mut frame = eframe::Frame::_new_kittest();

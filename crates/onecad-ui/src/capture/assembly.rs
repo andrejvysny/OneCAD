@@ -43,7 +43,7 @@ pub(super) async fn capture(
         if definition.mesh_generation.is_none() {
             let id = ComponentDefId(uuid::Uuid::parse_str(&id).map_err(|e| e.to_string())?);
             drop(projection);
-            let _ = api::regenerate_component_bounded(&backend.state, session, id, MAX_METADATA)
+            let _ = api::prepare_component_for_display(&backend.state, session, id, MAX_METADATA)
                 .await
                 .map_err(|e| e.to_string())?;
             (projection, metadata_bytes) =

@@ -211,10 +211,7 @@ fn route_fresh(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
             menu_owner.is_none() && crate::bars::save_allowed(app),
             menu_owner.is_none() && crate::bars::export_allowed(app),
         );
-        if let Ok(recents) = app.doc.bridge.shared.recents.lock() {
-            let names: Vec<String> = recents.iter().map(|recent| recent.name.clone()).collect();
-            menu.set_recents(&names);
-        }
+        menu.set_recents(&app.doc.bridge.shared.recents.snapshot());
     }
     let actions = app.menu.as_ref().map_or_else(Vec::new, |menu| menu.drain());
     menu::remove_duplicate_events(&actions, &mut raw.events);
@@ -398,20 +395,9 @@ fn route_menu(
         menu::Action::New => app.document_request(Request::New),
         menu::Action::NewTab => app.open_home(),
         menu::Action::Open => app.document_request(Request::Open(None)),
-        menu::Action::OpenRecent(index) => {
-            let path = app
-                .doc
-                .bridge
-                .shared
-                .recents
-                .lock()
-                .ok()
-                .and_then(|recents| {
-                    recents
-                        .get(usize::from(index))
-                        .map(|recent| recent.path.clone())
-                });
-            if let Some(path) = path {
+        menu::Action::OpenRecent { generation, index } => {
+            let recents = app.doc.bridge.shared.recents.snapshot();
+            if let Some(path) = recents.path_for_menu(generation, index) {
                 app.document_request(Request::Open(Some(path.into())));
             }
         }

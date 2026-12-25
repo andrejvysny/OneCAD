@@ -198,6 +198,27 @@ impl DocumentRuntime {
         output: ComponentReplayOutput,
         current_epoch: WorkerEpoch,
     ) -> Result<u64, ApiError> {
+        self.publish_component_replay(output, current_epoch, false)
+    }
+
+    pub(crate) fn commit_display_replay(
+        &mut self,
+        output: ComponentReplayOutput,
+        current_epoch: WorkerEpoch,
+    ) -> Result<u64, ApiError> {
+        let initial_cache_fill = self.revision().0 == 0
+            && !self.component_cache.contains_key(&output.id)
+            && output.quarantine.is_none()
+            && output.evidence_translation.is_none();
+        self.publish_component_replay(output, current_epoch, initial_cache_fill)
+    }
+
+    fn publish_component_replay(
+        &mut self,
+        output: ComponentReplayOutput,
+        current_epoch: WorkerEpoch,
+        initial_cache_fill: bool,
+    ) -> Result<u64, ApiError> {
         if !self.matches_runtime_session(&output.runtime_session)
             || self.revision() != output.revision
             || output.epoch != current_epoch
@@ -249,8 +270,12 @@ impl DocumentRuntime {
         self.session
             .adopt_component_replay(output.id, output.definition)?;
         if persisted_changed {
+            // Derived body metadata still fences concurrent saves. Hydrating
+            // an opened document must neither set nor clear its dirty flag.
             self.persisted_generation += 1;
-            self.dirty = true;
+            if !initial_cache_fill {
+                self.dirty = true;
+            }
         }
         self.component_generation = generation;
         self.component_cache.insert(

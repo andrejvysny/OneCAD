@@ -249,7 +249,7 @@ async fn face_entry_ownership_stays_with_its_tab_when_another_document_opens() {
     pump_until(&mut app, &context, &mut frame, |app| app.may_close).await;
 }
 
-async fn host_document(root: &std::path::Path) -> (App, egui::Context, eframe::Frame) {
+async fn host_document(root: &std::path::Path) -> (Box<App>, egui::Context, eframe::Frame) {
     let (mut app, context) = create_app(root).await;
     let mut frame = eframe::Frame::_new_kittest();
     pump_until(&mut app, &context, &mut frame, |app| {

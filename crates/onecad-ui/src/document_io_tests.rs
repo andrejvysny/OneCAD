@@ -550,6 +550,22 @@ async fn native_assembly_capture_save_close_reopen_keeps_occurrences() {
     ));
     let display = crate::capture::load_display(&mut backend).await.unwrap();
     assert_eq!(display.scene.bodies().len(), 21);
+    let opened = api::get_document_state(&backend.state).await.unwrap();
+    assert!(
+        !opened.dirty,
+        "displaying an assembly must not arm dirty close"
+    );
+    assert!(
+        !backend
+            .shared
+            .document_state
+            .lock()
+            .unwrap()
+            .latest()
+            .unwrap()
+            .1
+            .dirty
+    );
     eprintln!(
         "10-definition 20-occurrence capture: {:?}",
         backend.shared.host_budget.snapshot()
@@ -621,6 +637,7 @@ async fn native_assembly_capture_save_close_reopen_keeps_occurrences() {
     .await
     .unwrap();
     let protected = backend.paths.root.join("documents/protected.step");
+    assert!(api::get_document_state(&backend.state).await.unwrap().dirty);
     fs::write(&protected, b"existing target").unwrap();
     let error = api::export_step_file(
         &backend.state,
@@ -658,6 +675,7 @@ async fn native_assembly_capture_save_close_reopen_keeps_occurrences() {
     ));
     let reopened = crate::capture::load_display(&mut backend).await.unwrap();
     assert_eq!(reopened.scene.bodies().len(), 21);
+    assert!(!api::get_document_state(&backend.state).await.unwrap().dirty);
     eprintln!(
         "10-definition 20-occurrence reopen: {:?}",
         backend.shared.host_budget.snapshot()

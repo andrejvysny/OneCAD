@@ -56,7 +56,7 @@ fn assert_editor(host: &mut Harness) {
                     screen_rect: Some(screen),
                     ..Default::default()
                 },
-                |ui| eframe::App::ui(&mut host.app, ui, &mut host.frame),
+                |ui| eframe::App::ui(host.app.as_mut(), ui, &mut host.frame),
             );
             output.textures_delta.clear();
             let mut apply = false;

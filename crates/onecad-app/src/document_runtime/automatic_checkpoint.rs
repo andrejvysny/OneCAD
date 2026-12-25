@@ -107,9 +107,12 @@ impl DocumentRuntime {
             && !head.bodies.is_empty()
             && !self.head_is_a_sketch()
             && !self.has_picks_on(head)
-            && self
-                .checkpoints
-                .admits_automatic(self.imported_bytes() / IMPORT_DUMP_RATIO)
+            && self.can_serialize_head()
+    }
+
+    fn can_serialize_head(&self) -> bool {
+        self.checkpoints
+            .admits_automatic(self.imported_bytes() / IMPORT_DUMP_RATIO)
     }
 
     fn has_picks_on(&self, head: &ModelSnapshot) -> bool {
@@ -141,7 +144,7 @@ impl DocumentRuntime {
         step: usize,
         expected: &HistoryPrefixHash,
         artifacts: CheckpointArtifacts,
-    ) {
+    ) -> bool {
         let picked_since = self
             .latest_snapshot
             .as_ref()
@@ -149,7 +152,7 @@ impl DocumentRuntime {
         if artifacts.history_prefix_hash != *expected || artifacts.context.is_none() || picked_since
         {
             tracing::info!("checkpoint: DISCARDED at step {step}: not what a replay would build");
-            return;
+            return false;
         }
         let size = artifacts.charged_bytes();
         let epoch = self.fencing.get().1;
@@ -161,25 +164,21 @@ impl DocumentRuntime {
             retained = self.checkpoints.retained_bytes(),
             "checkpoint: automatic"
         );
+        kept.is_some()
     }
 
-    /// Memory pressure: Rust offers no checkpoint any more, and the mint admitted here
-    /// makes the worker erase its own. What that mint leaves there is a copy of the
-    /// head, whose shapes the worker holds anyway. The next long replay starts over.
+    /// Drop the local cache even when a fresh worker snapshot would cost too much
+    /// memory. In that case the worker learns the new retention list on the next mint.
     pub(crate) fn release_checkpoints(&mut self) -> Option<CheckpointTicket> {
-        // Serializing an oversized head would cost memory first.
-        if self.checkpoints_are_in_use()
-            || self.checkpoints.retained_bytes() == 0
-            || !self.checkpoints.admits_automatic(0)
-        {
+        if self.checkpoints_are_in_use() || self.checkpoints.list().is_empty() {
             return None;
         }
-        let ticket = self.prepare_checkpoint()?;
         self.checkpoints.invalidate_from(0);
-        Some(CheckpointTicket {
-            retain_steps: Vec::new(),
-            ..ticket
-        })
+        if !self.can_serialize_head() {
+            return None;
+        }
+        // The now-empty retain list also releases earlier steps in the worker.
+        self.prepare_checkpoint()
     }
 
     /// The worker erased its checkpoints from the first step of an accepted plan that ran

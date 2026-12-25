@@ -65,8 +65,12 @@ pub enum Outcome {
     Saved(SaveOutcomeDto),
     Exported(PathBuf),
     Extension(crate::native_extensions::Reply),
-    /// The file (or a copy with its identity) is open in another document host.
+    /// The file is open in another document host.
     AlreadyOpen {
+        host: onecad_app::process::HostId,
+    },
+    /// A different file with the same document ID owns this session.
+    DuplicateDocument {
         host: onecad_app::process::HostId,
     },
 }
@@ -294,7 +298,7 @@ impl crate::app::App {
         self.doc.command_status = true;
         let action = self.doc.documents.diagnostic_action.take();
         let diagnostic_state = match &result {
-            Err(_) => crate::diagnostics::State::Failed,
+            Err(_) | Ok(Outcome::DuplicateDocument { .. }) => crate::diagnostics::State::Failed,
             Ok(Outcome::Cancelled) => crate::diagnostics::State::Cancelled,
             Ok(Outcome::Replaced { warning: Some(_) } | Outcome::Inserted { warning: Some(_) }) => {
                 crate::diagnostics::State::Warning
@@ -317,6 +321,10 @@ impl crate::app::App {
             Ok(Outcome::Cancelled) => {
                 self.doc.status = "File action cancelled".into();
                 self.settle_provisional_tab(None, diagnostic);
+            }
+            Ok(Outcome::DuplicateDocument { host }) => {
+                self.doc.status = "This copy shares an ID with an open document. Close that document before opening the copy.".into();
+                self.settle_provisional_tab(Some(host), diagnostic);
             }
             Ok(Outcome::AlreadyOpen { host }) => {
                 self.doc.status = "That document is already open".into();

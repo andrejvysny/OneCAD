@@ -22,7 +22,7 @@ async fn post_host_submit_registers_completion_once_without_waiting_for_next_inp
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     assert!(host.app.sampled);
-    let mut editor = Editor { app: host.app };
+    let mut editor = Editor { app: *host.app };
     // The helper has no egui GPU painter; this flushes its preceding CAD submission.
     // The production host calls the same hook after its real sampling submission.
     editor.app.gpu.queue.submit([]);
@@ -48,6 +48,6 @@ async fn post_host_submit_registers_completion_once_without_waiting_for_next_inp
         );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    host.app = editor.app;
+    *host.app = editor.app;
     host.stop().await;
 }

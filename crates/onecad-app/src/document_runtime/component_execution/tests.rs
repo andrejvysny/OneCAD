@@ -209,6 +209,46 @@ fn replay_signature_detects_edge_partition_changes_with_equal_points() {
 }
 
 #[test]
+fn display_replay_fences_an_older_save_and_preserves_existing_dirty_state() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/qualification/assembly-public-10x20/native-compact-10x20.onecad");
+    for dirty in [false, true] {
+        let backend = Arc::new(crate::worker::PendingBackend);
+        let mut runtime =
+            DocumentRuntime::open_assembly(&path, backend.clone(), backend.clone(), backend)
+                .unwrap();
+        let id = *runtime
+            .session
+            .document()
+            .definitions
+            .keys()
+            .next()
+            .unwrap();
+        runtime.dirty = dirty;
+        let before = runtime.persisted_generation();
+        let input = runtime
+            .prepare_component_replay(id, &runtime.runtime_session())
+            .unwrap();
+        let mut replay = output(input, WorkerEpoch(2));
+        replay
+            .definition
+            .bodies
+            .register(onecad_core::document::body::BodyMeta::new(
+                BodyId(Uuid::from_u128(72)),
+                "Replayed",
+                RecordId(Uuid::from_u128(73)),
+            ));
+        runtime
+            .commit_display_replay(replay, WorkerEpoch(2))
+            .unwrap();
+        assert_eq!(runtime.is_dirty(), dirty);
+        assert_eq!(runtime.persisted_generation(), before + 1);
+        assert!(!runtime.mark_saved(&path, before));
+        assert!(runtime.is_dirty());
+    }
+}
+
+#[test]
 fn replay_dirty_state_tracks_persisted_changes_without_new_ids() {
     let mut runtime = runtime();
     let id = ComponentDefId(Uuid::from_u128(71));

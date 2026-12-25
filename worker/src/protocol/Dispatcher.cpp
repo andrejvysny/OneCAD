@@ -621,12 +621,20 @@ int Dispatcher::run(int in_fd, int out_fd, const Envelope* hello) {
             }
             status_cv_.notify_one();
         } else {
+            // Shutdown is the last request. Keep it in FIFO order so the
+            // kernel drains earlier work and sends goodbye before we join.
+            // Closing a pipe on another thread cannot reliably wake read().
+            const bool terminal = job.env.verb == "Shutdown" && handlers_.contains(job.env.verb);
             {
                 std::lock_guard<std::mutex> lk(queue_mu_);
                 if (journal_.job_begin) journal_.job_begin(job.env.id, job.env.verb);
                 queue_.push(std::move(job));
             }
             queue_cv_.notify_one();
+            if (terminal) {
+                lanes.stop_and_join();
+                return exit_code_.load(std::memory_order_relaxed);
+            }
         }
     }
 

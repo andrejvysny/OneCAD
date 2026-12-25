@@ -9,7 +9,7 @@ use onecad_app::{api, host::FileDialog};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
 };
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -67,24 +67,72 @@ pub async fn execute(
     backend.shared.wake();
 }
 
+/// One list per window, shared by active, parked and newly created hosts.
+#[derive(Default)]
+pub(crate) struct RecentProjects {
+    refresh: Mutex<()>,
+    current: Mutex<Arc<RecentSnapshot>>,
+}
+
+#[derive(Default)]
+pub(crate) struct RecentSnapshot {
+    pub generation: u64,
+    pub entries: Vec<onecad_app::dto::RecentProjectDto>,
+}
+
+impl RecentProjects {
+    pub fn snapshot(&self) -> Arc<RecentSnapshot> {
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn refresh(&self, load: impl FnOnce() -> Vec<onecad_app::dto::RecentProjectDto>) {
+        // Serialize read through publication so a slow previous read cannot win.
+        // Frames only take the snapshot lock, never the lock held across disk I/O.
+        let _refresh = self.refresh.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = load();
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if entries != current.entries {
+            *current = Arc::new(RecentSnapshot {
+                generation: current.generation + 1,
+                entries,
+            });
+        }
+    }
+}
+
+impl RecentSnapshot {
+    pub fn path_for_menu(&self, generation: u64, index: u8) -> Option<&str> {
+        // A queued menu click must never open the new occupant of an old row.
+        if self.generation != generation {
+            return None;
+        }
+        self.entries
+            .get(usize::from(index))
+            .map(|entry| entry.path.as_str())
+    }
+}
+
 pub fn refresh_recents(backend: &Backend) {
-    let root = backend.paths.documents.clone();
-    let mut entries = onecad_app::recents::list(&backend.host);
-    entries.retain(|entry| {
-        Path::new(&entry.path).canonicalize().is_ok_and(|path| {
-            backend.paths.policy == PathPolicy::Desktop || path.starts_with(&root)
-        })
+    backend.shared.recents.refresh(|| {
+        let root = backend.paths.documents.clone();
+        let mut entries = onecad_app::recents::list(&backend.host);
+        entries.retain(|entry| {
+            Path::new(&entry.path).canonicalize().is_ok_and(|path| {
+                backend.paths.policy == PathPolicy::Desktop || path.starts_with(&root)
+            })
+        });
+        entries.truncate(10);
+        for entry in &mut entries {
+            entry.thumbnail = None;
+            entry.has_recovery = backend
+                .state
+                .has_pending_recovery_for_path(Path::new(&entry.path));
+        }
+        entries
     });
-    entries.truncate(10);
-    for entry in &mut entries {
-        entry.thumbnail = None;
-        entry.has_recovery = backend
-            .state
-            .has_pending_recovery_for_path(Path::new(&entry.path));
-    }
-    if let Ok(mut recents) = backend.shared.recents.lock() {
-        *recents = entries;
-    }
 }
 
 async fn run(backend: &mut Backend, request: Request) -> Result<Outcome, String> {
@@ -280,8 +328,10 @@ async fn open(backend: &mut Backend, source: &Path, import: bool) -> Result<Outc
         backend.paths.open_source(source)?
     };
     let notices = match replace_from_path(backend, &path, step).await {
-        Err(onecad_app::error::ApiError::AlreadyOpen { host, .. })
-        | Err(onecad_app::error::ApiError::DuplicateDocument { host, .. }) => {
+        Err(onecad_app::error::ApiError::DuplicateDocument { host, .. }) => {
+            return Ok(Outcome::DuplicateDocument { host });
+        }
+        Err(onecad_app::error::ApiError::AlreadyOpen { host, .. }) => {
             return Ok(Outcome::AlreadyOpen { host });
         }
         Err(error) => return Err(error.to_string()),

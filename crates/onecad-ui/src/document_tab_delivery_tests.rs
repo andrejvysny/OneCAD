@@ -39,7 +39,7 @@ fn titled_fixture(root: &Path, name: &str) -> PathBuf {
 }
 
 /// An untitled document, then `name` opened from a file in a tab of its own.
-async fn untitled_and_titled(root: &Path, name: &str) -> (App, egui::Context, eframe::Frame) {
+async fn untitled_and_titled(root: &Path, name: &str) -> (Box<App>, egui::Context, eframe::Frame) {
     let path = titled_fixture(root, name);
     let (mut app, context) = create_app(root).await;
     let mut frame = eframe::Frame::_new_kittest();
@@ -312,6 +312,19 @@ async fn same_frame_shortcuts_reach_the_document_active_at_their_position() {
     })
     .await;
     assert!(app.doc.status.starts_with("Saved "));
+    let parked_recents = parked(&app, untitled).bridge.shared.recents.snapshot();
+    let saved = app
+        .doc
+        .document_state
+        .as_ref()
+        .unwrap()
+        .path
+        .as_deref()
+        .unwrap();
+    assert_eq!(
+        parked_recents.entries[0].path, saved,
+        "the other tab sees the save immediately"
+    );
 
     // Save, then switch: the save stays with the document it was typed in, and
     // holds the switch while it runs.

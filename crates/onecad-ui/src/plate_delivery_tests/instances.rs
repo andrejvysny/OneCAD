@@ -31,7 +31,7 @@ fn painted(host: &mut Harness) -> String {
         ..Default::default()
     };
     let mut output = host.context.run_ui(raw, |ui| {
-        eframe::App::ui(&mut host.app, ui, &mut host.frame)
+        eframe::App::ui(host.app.as_mut(), ui, &mut host.frame)
     });
     let mut text = String::new();
     output.shapes.iter().for_each(|s| walk(&s.shape, &mut text));

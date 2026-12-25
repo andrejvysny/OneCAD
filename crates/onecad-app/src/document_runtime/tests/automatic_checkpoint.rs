@@ -200,6 +200,38 @@ async fn only_the_answer_for_the_admitted_head_is_kept() {
     assert_eq!(rt.checkpoint_steps(), [step + 1]);
 }
 
+#[tokio::test]
+async fn automatic_checkpoint_requires_each_body_once_in_any_order() {
+    let (mut rt, report) = replayed(MIN_REPLAYED_STEPS).await;
+    let ticket = rt.prepare_automatic_checkpoint(&report).unwrap();
+    let mut duplicate = answer(&rt, ticket.step(), 1);
+    duplicate.artifacts[1] = duplicate.artifacts[0].clone();
+    rt.adopt_checkpoint(ticket, duplicate);
+    assert_eq!(rt.checkpoint_count(), 0, "a duplicate hides a missing body");
+
+    let ticket = rt.prepare_automatic_checkpoint(&report).unwrap();
+    let mut reordered = answer(&rt, ticket.step(), 1);
+    reordered.artifacts.reverse();
+    rt.adopt_checkpoint(ticket, reordered);
+    assert_eq!(rt.checkpoint_count(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_for_another_step_cannot_change_checkpoint_compatibility() {
+    let (mut rt, report) = replayed(MIN_REPLAYED_STEPS).await;
+    let fingerprint = rt.occt_fingerprint.clone();
+    let ticket = rt.prepare_automatic_checkpoint(&report).unwrap();
+    let mut wrong = answer(&rt, ticket.step(), 1);
+    wrong.step += 1;
+    for artifact in &mut wrong.artifacts {
+        artifact.envelope.step = wrong.step;
+        artifact.envelope.occt_fingerprint = "another".into();
+    }
+    rt.adopt_checkpoint(ticket, wrong);
+    assert_eq!(rt.checkpoint_count(), 0);
+    assert_eq!(rt.occt_fingerprint, fingerprint);
+}
+
 /// A restore that a new worker process must refuse makes the plan a fallback replay,
 /// which resolves references by stricter rules than a plain one (SCHEMA §7.2). An
 /// unasked checkpoint must not bring that about; an explicit one does as before.
@@ -304,6 +336,24 @@ async fn the_driver_asks_once_per_long_commit_that_is_still_wanted() {
         append(guard.as_mut().unwrap(), 1);
     };
     assert_eq!(driven(LONG, edit).await, 0, "edited since");
+}
+
+#[tokio::test]
+async fn memory_pressure_drops_large_saved_checkpoints_without_serializing_them_again() {
+    let backend = Arc::new(FakeBackend::with_checkpoints());
+    let mut rt = runtime_with(backend.clone());
+    rt.checkpoints = InMemoryCheckpointStore::with_budget(BUDGET);
+    append(&mut rt, MIN_REPLAYED_STEPS);
+    replay(&mut rt, 0).await;
+    let ticket = rt.prepare_checkpoint().unwrap();
+    let artifacts = answer(&rt, ticket.step(), BUDGET.automatic + 1);
+    rt.adopt_checkpoint(ticket, artifacts);
+    assert_eq!(rt.checkpoint_count(), 1);
+
+    let slot: Slot = Arc::new(tokio::sync::Mutex::new(Some(rt)));
+    release_checkpoints(&slot).await;
+    assert_eq!(backend.checkpoint_saves(), 0);
+    assert_eq!(slot.lock().await.as_ref().unwrap().checkpoint_count(), 0);
 }
 
 #[tokio::test]

@@ -7,8 +7,13 @@ use std::sync::Arc;
 
 /// egui paints in gamma space, as eframe does on macOS; the layer must not be sRGB.
 pub const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+const METAL_UNAVAILABLE: &str = "Metal is unavailable on this target";
 
 pub fn create_render_state() -> Result<RenderState, String> {
+    // A standalone bridge build can have no native backend. Instance::new would panic.
+    if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::METAL) {
+        return Err(METAL_UNAVAILABLE.into());
+    }
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::METAL;
     let instance = wgpu::Instance::new(descriptor);
@@ -154,6 +159,7 @@ impl Surface {
 
 /// # Safety
 /// `layer` must be a live `CAMetalLayer` that outlives the returned surface.
+#[cfg(target_vendor = "apple")]
 unsafe fn create(
     instance: &wgpu::Instance,
     layer: *mut c_void,
@@ -162,4 +168,23 @@ unsafe fn create(
     // outlives the surface; wgpu retains it for the surface's lifetime.
     unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }
         .map_err(|error| format!("Metal surface: {error}"))
+}
+
+// wgpu exposes CoreAnimationLayer only on Apple targets. Keep the host-side tests
+// buildable elsewhere without ever substituting another graphics backend.
+#[cfg(not(target_vendor = "apple"))]
+unsafe fn create(
+    _instance: &wgpu::Instance,
+    _layer: *mut c_void,
+) -> Result<wgpu::Surface<'static>, String> {
+    Err(METAL_UNAVAILABLE.into())
+}
+
+#[cfg(all(test, not(target_vendor = "apple")))]
+#[test]
+fn non_apple_host_reports_metal_unavailable() {
+    assert_eq!(
+        create_render_state().err().as_deref(),
+        Some(METAL_UNAVAILABLE)
+    );
 }

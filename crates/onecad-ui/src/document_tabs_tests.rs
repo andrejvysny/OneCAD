@@ -1,7 +1,7 @@
 //! Several open documents in one window: each tab is its own document host.
 use super::*;
 
-pub(super) async fn two_tabs(root: &std::path::Path) -> (App, egui::Context, eframe::Frame) {
+pub(super) async fn two_tabs(root: &std::path::Path) -> (Box<App>, egui::Context, eframe::Frame) {
     let (mut app, context) = create_app(root).await;
     let mut frame = eframe::Frame::_new_kittest();
     pump_until(&mut app, &context, &mut frame, |app| {

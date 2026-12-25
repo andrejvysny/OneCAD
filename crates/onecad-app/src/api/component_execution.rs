@@ -339,7 +339,15 @@ pub async fn regenerate_component(
     expected_session: &str,
     id: ComponentDefId,
 ) -> Result<(u64, AssemblyProjectionDto), ApiError> {
-    regenerate_component_inner(state, expected_session, id, None, None).await
+    regenerate_component_inner(
+        state,
+        expected_session,
+        id,
+        None,
+        None,
+        ReplayPurpose::Regenerate,
+    )
+    .await
 }
 
 /// Starts replay only from the exact displayed persisted generation.
@@ -349,7 +357,15 @@ pub async fn regenerate_component_at_generation(
     id: ComponentDefId,
     generation: u64,
 ) -> Result<(u64, AssemblyProjectionDto), ApiError> {
-    regenerate_component_inner(state, expected_session, id, Some(generation), None).await
+    regenerate_component_inner(
+        state,
+        expected_session,
+        id,
+        Some(generation),
+        None,
+        ReplayPurpose::Regenerate,
+    )
+    .await
 }
 
 /// Replays a definition and bounds projected metadata before and after commit.
@@ -359,7 +375,39 @@ pub async fn regenerate_component_bounded(
     id: ComponentDefId,
     maximum_bytes: usize,
 ) -> Result<(u64, AssemblyProjectionDto), ApiError> {
-    regenerate_component_inner(state, expected_session, id, None, Some(maximum_bytes)).await
+    regenerate_component_inner(
+        state,
+        expected_session,
+        id,
+        None,
+        Some(maximum_bytes),
+        ReplayPurpose::Regenerate,
+    )
+    .await
+}
+
+/// Populates missing meshes for the viewport without treating initial cache
+/// hydration as a user edit. Uses the same verification and limits as replay.
+pub async fn prepare_component_for_display(
+    state: &AppState,
+    expected_session: &str,
+    id: ComponentDefId,
+    maximum_bytes: usize,
+) -> Result<(u64, AssemblyProjectionDto), ApiError> {
+    regenerate_component_inner(
+        state,
+        expected_session,
+        id,
+        None,
+        Some(maximum_bytes),
+        ReplayPurpose::Display,
+    )
+    .await
+}
+
+enum ReplayPurpose {
+    Regenerate,
+    Display,
 }
 
 async fn regenerate_component_inner(
@@ -368,6 +416,7 @@ async fn regenerate_component_inner(
     id: ComponentDefId,
     expected_generation: Option<u64>,
     maximum_bytes: Option<usize>,
+    purpose: ReplayPurpose,
 ) -> Result<(u64, AssemblyProjectionDto), ApiError> {
     let input = {
         let guard = state.runtime.lock().await;
@@ -438,7 +487,7 @@ async fn regenerate_component_inner(
         let _ = started.send(());
         let _ = release.await;
     }
-    let mut persisted_changed = false;
+    let mut notify_mutation = false;
     let outcome: Result<(u64, AssemblyProjectionDto), ApiError> = {
         let mut guard = state.runtime.lock().await;
         (|| {
@@ -446,9 +495,12 @@ async fn regenerate_component_inner(
                 .as_mut()
                 .ok_or_else(|| ApiError::NoDocument("component replay".into()))?;
             let before = runtime.persisted_generation();
-            let generation =
-                runtime.commit_component_replay(result, lease.worker.current_epoch())?;
-            persisted_changed = runtime.persisted_generation() != before;
+            let epoch = lease.worker.current_epoch();
+            let generation = match purpose {
+                ReplayPurpose::Regenerate => runtime.commit_component_replay(result, epoch)?,
+                ReplayPurpose::Display => runtime.commit_display_replay(result, epoch)?,
+            };
+            notify_mutation = runtime.is_dirty() && runtime.persisted_generation() != before;
             let projection = match maximum_bytes {
                 Some(maximum) => runtime.assembly_projection_bounded(maximum)?,
                 None => runtime.assembly_projection()?,
@@ -457,7 +509,7 @@ async fn regenerate_component_inner(
         })()
     };
     lease.drain().await;
-    if persisted_changed {
+    if notify_mutation {
         state.note_mutation();
     }
     let (generation, projection) = outcome?;

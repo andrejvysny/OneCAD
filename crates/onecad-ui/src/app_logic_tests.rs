@@ -95,14 +95,16 @@ async fn occluded_app_logic_delivers_new_and_protects_close_without_ui() {
     );
 }
 
-async fn create_app(root: &std::path::Path) -> (App, egui::Context) {
+// Keep the app on the heap from construction onward. Returning it by value reserves
+// space for it in each nested fixture and in the test future on the same thread.
+async fn create_app(root: &std::path::Path) -> (Box<App>, egui::Context) {
     create_app_with(root, onecad_render::RenderProfile::Desktop).await
 }
 
 async fn create_app_with(
     root: &std::path::Path,
     profile: onecad_render::RenderProfile,
-) -> (App, egui::Context) {
+) -> (Box<App>, egui::Context) {
     let (app, context) = create_home_app_with(root, profile).await;
     app.doc
         .bridge
@@ -111,7 +113,7 @@ async fn create_app_with(
     (app, context)
 }
 
-async fn create_home_app(root: &std::path::Path) -> (App, egui::Context) {
+async fn create_home_app(root: &std::path::Path) -> (Box<App>, egui::Context) {
     create_home_app_with(root, onecad_render::RenderProfile::Desktop).await
 }
 
@@ -120,7 +122,7 @@ async fn create_home_app(root: &std::path::Path) -> (App, egui::Context) {
 async fn create_home_app_with(
     root: &std::path::Path,
     profile: onecad_render::RenderProfile,
-) -> (App, egui::Context) {
+) -> (Box<App>, egui::Context) {
     assert_eq!(std::env::var("ONECAD_REQUIRE_WORKER").as_deref(), Ok("1"));
     assert_eq!(std::env::var("ONECAD_REQUIRE_GPU").as_deref(), Ok("1"));
     let worker = std::env::var_os("ONECAD_WORKER_PATH")
@@ -149,11 +151,11 @@ async fn create_home_app_with(
             std::sync::Arc::new(crate::dialogs::NativeDialogs::new(paths.documents.clone()));
         let backend = onecad_app::worker::WorkerBackend::default();
         let app = App::new_with(&context, render, paths, dialogs, backend, profile);
-        return (app.unwrap(), context);
+        return (Box::new(app.unwrap()), context);
     }
     let mut creation = eframe::CreationContext::_new_kittest(context.clone());
     creation.wgpu_render_state = Some(render);
-    (App::new(&creation, paths).unwrap(), context)
+    (Box::new(App::new(&creation, paths).unwrap()), context)
 }
 
 fn logic_tick(

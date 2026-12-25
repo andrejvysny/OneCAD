@@ -18,6 +18,15 @@ struct ArcIds {
     center: EntityId,
 }
 
+#[test]
+fn nested_arc_fixture_keeps_the_app_off_the_test_stack() {
+    // Measure the actual nested future without polling it, so this also runs without Metal.
+    let setup = prepared_arc(std::path::Path::new("."));
+    let bytes = std::mem::size_of_val(&setup);
+    let app = size_of::<App>();
+    assert!(bytes < app, "Arc setup retains {bytes} bytes, App is {app}");
+}
+
 async fn prepared_arc(root: &std::path::Path) -> (Host, ArcIds) {
     let mut host = Host::new(root).await;
     host.app.sketch_dispatch(SketchAction::Discard);

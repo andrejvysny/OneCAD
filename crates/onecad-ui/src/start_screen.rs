@@ -434,14 +434,8 @@ fn recent_metadata(recent: &RecentProjectDto) -> String {
 }
 
 fn recent_cards(app: &mut App, ui: &mut Ui) {
-    let recents = app
-        .doc
-        .bridge
-        .shared
-        .recents
-        .lock()
-        .map(|entries| entries.clone())
-        .unwrap_or_default();
+    let snapshot = app.doc.bridge.shared.recents.snapshot();
+    let recents = &snapshot.entries;
     if recents.is_empty() {
         ui.label("No recent documents. Create a part or open a document.");
         return;

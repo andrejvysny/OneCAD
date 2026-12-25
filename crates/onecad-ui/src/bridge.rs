@@ -193,7 +193,7 @@ pub struct Shared {
     pub(crate) displayed_scene: Mutex<Option<(onecad_scene::SceneIdentity, String, u64)>>,
     pub document_state: Mutex<crate::document_state::Slot>,
     pub discard_on_shutdown: Mutex<Option<String>>,
-    pub recents: Mutex<Vec<onecad_app::dto::RecentProjectDto>>,
+    pub recents: Arc<crate::document_services::RecentProjects>,
     pub recovery: Mutex<crate::startup_recovery::State>,
     pub candidate: Mutex<Option<(u64, Candidate, crate::performance::Span)>>,
     pub candidate_result: Mutex<Option<(u64, CandidateDelivery)>>,
@@ -229,12 +229,14 @@ impl Shared {
             context,
             budget,
             Arc::new(crate::budget::HostBudget::default()),
+            Arc::default(),
         )
     }
     fn with_host_budget(
         context: egui::Context,
         budget: onecad_render::PreparationBudget,
         host_budget: Arc<crate::budget::HostBudget>,
+        recents: Arc<crate::document_services::RecentProjects>,
     ) -> Self {
         Self {
             library_state: std::sync::OnceLock::new(),
@@ -257,7 +259,7 @@ impl Shared {
             displayed_scene: Mutex::new(None),
             document_state: Mutex::new(Default::default()),
             discard_on_shutdown: Mutex::new(None),
-            recents: Mutex::new(Vec::new()),
+            recents,
             recovery: Mutex::new(Default::default()),
             candidate: Mutex::new(None),
             candidate_result: Mutex::new(None),
@@ -499,6 +501,7 @@ impl Bridge {
             context,
             budget,
             runtime.budget().owner()?,
+            runtime.recents.clone(),
         ));
         runtime.spawn_actor(actor(
             paths,

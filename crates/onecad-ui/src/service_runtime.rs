@@ -23,6 +23,7 @@ pub struct ServiceRuntime {
     handle: Handle,
     services: Arc<ProcessServices>,
     budget: Arc<crate::budget::BudgetAuthority>,
+    pub(crate) recents: Arc<crate::document_services::RecentProjects>,
     actors: Mutex<Actors>,
     stop: Mutex<Option<oneshot::Sender<Actors>>>,
     /// Disconnects when the runtime thread has exited (its sender is dropped).
@@ -91,6 +92,7 @@ impl ServiceRuntime {
             handle,
             services,
             budget: crate::budget::BudgetAuthority::new(profile),
+            recents: Arc::default(),
             actors: Mutex::new(Vec::new()),
             stop: Mutex::new(Some(stop_tx)),
             exit: Mutex::new(Some(exit_rx)),

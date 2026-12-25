@@ -6,6 +6,46 @@ use onecad_app::{
 };
 use std::sync::{Arc, Mutex};
 
+#[test]
+fn shared_recents_reject_an_old_menu_click_after_another_tab_reorders_files() {
+    let runtime = crate::service_runtime::ServiceRuntime::start().unwrap();
+    let first = runtime.recents.clone();
+    let second = runtime.recents.clone();
+    let entry = |path: &str| onecad_app::dto::RecentProjectDto {
+        id: path.into(),
+        name: "Plate".into(),
+        path: path.into(),
+        modified_at: String::new(),
+        thumbnail: None,
+        has_recovery: false,
+    };
+    first.refresh(|| vec![entry("a/Plate.onecad")]);
+    let menu = first.snapshot();
+    second.refresh(|| {
+        assert_eq!(first.snapshot().entries, menu.entries);
+        vec![entry("b/Plate.onecad"), entry("a/Plate.onecad")]
+    });
+    let updated = first.snapshot();
+    assert_eq!(updated.path_for_menu(menu.generation, 0), None);
+    assert_eq!(
+        updated.path_for_menu(updated.generation, 0),
+        Some("b/Plate.onecad")
+    );
+    assert_eq!(
+        updated.path_for_menu(updated.generation, 1),
+        Some("a/Plate.onecad")
+    );
+    assert_eq!(updated.path_for_menu(updated.generation, 2), None);
+    assert!(
+        crate::service_runtime::ServiceRuntime::start()
+            .unwrap()
+            .recents
+            .snapshot()
+            .entries
+            .is_empty()
+    );
+}
+
 #[path = "desktop_document_tests.rs"]
 mod desktop_tests;
 

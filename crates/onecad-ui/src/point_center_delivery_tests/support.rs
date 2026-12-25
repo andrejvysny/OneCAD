@@ -1,7 +1,7 @@
 use super::*;
 
 pub(crate) struct Host {
-    pub(crate) app: App,
+    pub(crate) app: Box<App>,
     pub(crate) context: egui::Context,
     pub(crate) frame: eframe::Frame,
     pub(crate) size: egui::Vec2,
@@ -55,7 +55,7 @@ impl Host {
         };
         crate::input::route(&mut self.app, &self.context, &mut raw);
         let mut output = self.context.run_ui(raw, |ui| {
-            eframe::App::ui(&mut self.app, ui, &mut self.frame)
+            eframe::App::ui(self.app.as_mut(), ui, &mut self.frame)
         });
         self.widgets = widgets(&output);
         output.textures_delta.clear();

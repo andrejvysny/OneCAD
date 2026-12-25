@@ -1,5 +1,6 @@
 // PlaneGCS diagnostics must never enter the sidecar's OCW1 frame stream,
 // including buffered text flushed only when the process exits.
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -110,9 +111,12 @@ void run_case(const char* path, int upserts) {
         require(result.at("conflicting").empty(), "consistent redundancy became conflicting");
         require(result.value("maxResidual", -1.0) == 0.0, "horizontal line moved off constraint");
     }
-    request(worker, frames, upserts + 1, "Shutdown");
-    close(worker.to);
-    worker.to = -1;
+    const auto goodbye = request(worker, frames, upserts + 1, "Shutdown");
+    require(goodbye.value("goodbye", false), "missing Shutdown acknowledgement");
+    // The supervisor owns the writer until the child exits. Shutdown must
+    // finish within its grace period even if no EOF arrives on stdin.
+    pollfd output{worker.from, POLLIN, 0};
+    require(poll(&output, 1, 500) == 1, "worker stayed alive after Shutdown");
     const auto tail = onecad::protocol::read_frame(worker.from);
     require(tail.status == ReadStatus::Eof, "bytes after Shutdown: " + tail.error);
     int status = 0;

@@ -22,7 +22,10 @@ pub enum Action {
     NewTab,
     Open,
     /// Index into the recents list the menu was last built from.
-    OpenRecent(u8),
+    OpenRecent {
+        generation: u64,
+        index: u8,
+    },
     CloseTab,
     SaveAll,
     Import,
@@ -70,7 +73,7 @@ mod imp {
         extension_menu: Submenu,
         extension_items: Mutex<Vec<(MenuLocation, MenuItem)>>,
         extension_routes: Mutex<super::extension_routes::ExtensionRoutes>,
-        recent_items: Mutex<(Vec<String>, Vec<MenuItem>)>,
+        recent_items: Mutex<(u64, Vec<MenuItem>)>,
         routes: Routes,
     }
 
@@ -288,7 +291,7 @@ mod imp {
             extension_menu: extensions,
             extension_items: Mutex::new(Vec::new()),
             extension_routes: Mutex::new(Default::default()),
-            recent_items: Mutex::new((Vec::new(), Vec::new())),
+            recent_items: Mutex::new((0, Vec::new())),
             routes,
         })
     }
@@ -358,11 +361,11 @@ mod imp {
         }
 
         /// Rebuilds File › Open Recent when the recents list changed.
-        pub fn set_recents(&self, names: &[String]) {
+        pub fn set_recents(&self, snapshot: &crate::document_services::RecentSnapshot) {
             let Ok(mut current) = self.recent_items.lock() else {
                 return;
             };
-            if current.0 == names {
+            if current.0 == snapshot.generation {
                 return;
             }
             let Ok(mut routes) = self.routes.lock() else {
@@ -372,15 +375,26 @@ mod imp {
                 routes.retain(|(id, _)| id != item.id());
                 let _ = self.recent.remove(&item);
             }
-            for (index, name) in names.iter().take(usize::from(u8::MAX)).enumerate() {
-                let item = MenuItem::new(name, true, None);
+            for (index, entry) in snapshot
+                .entries
+                .iter()
+                .take(usize::from(u8::MAX))
+                .enumerate()
+            {
+                let item = MenuItem::new(&entry.name, true, None);
                 if self.recent.append(&item).is_ok() {
-                    routes.push((item.id().clone(), Action::OpenRecent(index as u8)));
+                    routes.push((
+                        item.id().clone(),
+                        Action::OpenRecent {
+                            generation: snapshot.generation,
+                            index: index as u8,
+                        },
+                    ));
                     current.1.push(item);
                 }
             }
-            self.recent.set_enabled(!names.is_empty());
-            current.0 = names.to_vec();
+            self.recent.set_enabled(!snapshot.entries.is_empty());
+            current.0 = snapshot.generation;
         }
 
         /// muda toggles a check item on click; restore the one-of-three invariant.
@@ -444,7 +458,7 @@ mod imp {
                 export,
             });
         }
-        pub fn set_recents(&self, _names: &[String]) {}
+        pub fn set_recents(&self, _snapshot: &crate::document_services::RecentSnapshot) {}
 
         /// Queues an in-app menu choice for the next frame's routing; a disabled
         /// action is dropped, as a disabled AppKit item would never fire.
@@ -554,7 +568,7 @@ impl Action {
                     Self::Appearance(_)
                     | Self::Export(_)
                     | Self::ExtensionCommand(_)
-                    | Self::OpenRecent(_)
+                    | Self::OpenRecent { .. }
                     | Self::SaveAll
                     | Self::ExportDocument
                     | Self::InsertStep => {

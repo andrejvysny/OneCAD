@@ -4656,25 +4656,33 @@ impl DocumentRuntime {
             );
             return;
         }
-        // Adopt the worker's real OCCT fingerprint from the checkpoint so the
-        // PlanContext compatibility check (which governs checkpoint selection)
-        // matches the envelope — the V1 `occt_fingerprint` placeholder would
-        // otherwise reject every checkpoint (Invariant 7 fingerprint gate).
-        if let Some(env) = artifacts.representative_envelope() {
-            self.occt_fingerprint = env.occt_fingerprint.clone();
+        if artifacts.step != ticket.step {
+            tracing::info!("checkpoint: DISCARDED answer for a different step");
+            return;
         }
-        // A context for other bodies than the worker saved would restore phantoms.
-        let same_bodies = ticket.context.bodies.bodies().len() == artifacts.artifacts.len()
+        // A duplicate artifact must not stand in for a missing body. Worker order
+        // need not be the registry's creation order.
+        let bodies = ticket.context.bodies.bodies();
+        let mut expected: BTreeSet<_> = bodies.iter().map(|body| body.id).collect();
+        let same_bodies = expected.len() == artifacts.artifacts.len()
             && artifacts
                 .artifacts
                 .iter()
-                .all(|saved| ticket.context.bodies.contains(saved.envelope.body));
+                .all(|saved| expected.remove(&saved.envelope.body));
         artifacts.context = same_bodies.then_some(ticket.context);
-        match ticket.automatic {
+        let fingerprint = artifacts
+            .representative_envelope()
+            .map(|env| env.occt_fingerprint.clone());
+        let kept = match ticket.automatic {
             Some(history) => self.adopt_automatic_checkpoint(ticket.step, &history, artifacts),
             None => {
                 self.checkpoints.save(ticket.step, artifacts);
+                true
             }
+        };
+        // Replace the initial placeholder only from a checkpoint we accepted.
+        if let Some(fingerprint) = fingerprint.filter(|_| kept) {
+            self.occt_fingerprint = fingerprint;
         }
     }
 

@@ -23,7 +23,7 @@ pub(super) fn frame(host: &mut Harness, events: Vec<egui::Event>, modifiers: egu
     };
     crate::input::route(&mut host.app, &host.context, &mut raw);
     let mut output = host.context.run_ui(raw, |ui| {
-        eframe::App::ui(&mut host.app, ui, &mut host.frame)
+        eframe::App::ui(host.app.as_mut(), ui, &mut host.frame)
     });
     output.textures_delta.clear();
     logic_tick(&mut host.app, &host.context, &mut host.frame, false);

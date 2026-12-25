@@ -2,7 +2,7 @@ use super::*;
 use onecad_scene::{Camera, Projection, Viewport};
 
 pub(super) struct Harness {
-    pub app: App,
+    pub app: Box<App>,
     pub context: egui::Context,
     pub frame: eframe::Frame,
 }
