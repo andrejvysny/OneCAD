@@ -129,12 +129,11 @@ impl DocumentRuntime {
             .archive_budget
             .reserve(estimate, crate::resource_admission::ArchiveUse::Scratch)
             .ok()?;
-        if fingerprint(prior).ok().as_ref() != Some(&cached.fingerprint)
-            || translation::context(prior) != Some(context)
-        {
+        if fingerprint(prior).ok().as_ref() != Some(&cached.fingerprint) {
             return None;
         }
-        offsets(prior, definition)
+        let delta = offsets(prior, definition)?;
+        translation::matches_before_move(prior, context, &delta).then_some(delta)
     }
 
     pub(super) fn validate_evidence_translation(
@@ -209,6 +208,9 @@ impl EvidenceTranslation {
                 }
                 let mut changed = entry.clone();
                 changed.anchor = translation::translated_anchor(entry, *delta)?;
+                // matches_before_move proved a fresh predecessor. Both the
+                // point and descriptor now describe the translated geometry.
+                changed.anchor_stale = false;
                 changed.descriptor = Some(descriptor::translated(
                     entry
                         .descriptor

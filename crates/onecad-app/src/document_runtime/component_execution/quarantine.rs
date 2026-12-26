@@ -7,6 +7,7 @@ mod tests;
 #[derive(Clone)]
 pub(super) struct QuarantineInput {
     document: Box<Document>,
+    newly_stale: std::collections::BTreeSet<ElementId>,
     generation: u64,
     retention: crate::resource_admission::Retention,
 }
@@ -25,6 +26,29 @@ fn inactive(runtime: &DocumentRuntime) -> bool {
 }
 
 impl DocumentRuntime {
+    /// Only a mark introduced by this edit may be omitted from the archived
+    /// evidence of a permanently non-binding identity. Without the immediate
+    /// predecessor (including after a cold open), keep the complete entry.
+    fn newly_stale_anchors(&self, id: ComponentDefId) -> std::collections::BTreeSet<ElementId> {
+        let mut marked = std::collections::BTreeSet::new();
+        let Some(prior) = self.session.find_prior_component_definition(id, |_| true) else {
+            return marked;
+        };
+        let Some(current) = self.session.document().definitions.get(&id) else {
+            return marked;
+        };
+        for (key, entry) in current.elements.iter().filter(|(_, e)| e.anchor_stale) {
+            let Some(old) = prior.elements.get(key) else {
+                continue;
+            };
+            let mut expected = old.clone();
+            if expected.mark_anchor_stale() && expected == *entry {
+                marked.insert(key.clone());
+            }
+        }
+        marked
+    }
+
     pub(super) fn prepare_component_quarantine(
         &self,
         id: ComponentDefId,
@@ -50,6 +74,7 @@ impl DocumentRuntime {
             .map_err(ApiError::Io)?;
         Ok(Some(QuarantineInput {
             document: Box::new(self.document_for_persistence()),
+            newly_stale: self.newly_stale_anchors(id),
             generation: self.persisted_generation(),
             retention,
         }))
@@ -111,6 +136,9 @@ impl QuarantineInput {
                 })?;
             let mut reserved = old.clone();
             reserved.binding_state = Some(ElementBindingState::Quarantined);
+            if self.newly_stale.contains(&key) {
+                reserved.anchor_stale = false;
+            }
             candidate.elements.insert(key, reserved);
         }
         self.document

@@ -28,6 +28,7 @@ fn fixture() -> (DocumentRuntime, QuarantineInput, Vec<RefResolution>) {
     );
     let proof = QuarantineInput {
         document: Box::new(document),
+        newly_stale: Default::default(),
         generation: runtime.persisted_generation(),
         retention: Arc::new(()),
     };
@@ -79,6 +80,27 @@ fn genuine_orphan_answer_retains_identity_and_evidence() {
     assert_eq!(next.descriptor, old.descriptor);
     assert_eq!(next.anchor, old.anchor);
     assert!(!next.has_rebind_evidence());
+}
+
+#[test]
+fn quarantine_keeps_an_earlier_stale_mark_without_a_fresh_predecessor() {
+    let (mut runtime, mut proof, rows) = fixture();
+    let id = ElementId::new(ID);
+    let mut entry = runtime.regen.elements.get(&id).unwrap().clone();
+    entry.anchor = Some(serde_json::from_value(serde_json::json!({"worldPoint":[1,2,3]})).unwrap());
+    assert!(entry.mark_anchor_stale());
+    runtime.regen.elements.insert(id.clone(), entry.clone());
+    proof
+        .document
+        .definitions
+        .get_mut(&DEFINITION)
+        .unwrap()
+        .elements
+        .insert(id.clone(), entry);
+    proof.apply(DEFINITION, &mut runtime, &rows).unwrap();
+    let reserved = runtime.regen.elements.get(&id).unwrap();
+    assert!(reserved.anchor_stale && reserved.is_quarantined());
+    assert!(!reserved.has_rebind_evidence());
 }
 
 #[test]

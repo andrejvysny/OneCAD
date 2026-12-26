@@ -21,6 +21,7 @@ pub(super) async fn capture(
     bytes_total: &mut usize,
     geometry_budget: &mut usize,
     source_pool: &mut crate::budget::LeasePool,
+    replay: &mut Option<(String, u64)>,
 ) -> Result<(u64, usize, AssemblyProjectionDto), String> {
     const MAX_METADATA: usize = 2 << 20;
     let (mut projection, mut metadata_bytes) =
@@ -43,9 +44,12 @@ pub(super) async fn capture(
         if definition.mesh_generation.is_none() {
             let id = ComponentDefId(uuid::Uuid::parse_str(&id).map_err(|e| e.to_string())?);
             drop(projection);
-            let _ = api::prepare_component_for_display(&backend.state, session, id, MAX_METADATA)
-                .await
-                .map_err(|e| e.to_string())?;
+            let (_, prepared) =
+                api::prepare_component_for_display(&backend.state, session, id, MAX_METADATA)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            *replay = Some((session.to_owned(), prepared.persisted_generation));
+            drop(prepared);
             (projection, metadata_bytes) =
                 api::get_assembly_projection_bounded(&backend.state, session, MAX_METADATA)
                     .await

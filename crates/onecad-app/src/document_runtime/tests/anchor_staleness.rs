@@ -265,7 +265,7 @@ async fn a_stale_anchor_survives_save_and_reopen_and_keeps_its_context() {
 }
 
 #[tokio::test]
-async fn projection_and_component_lanes_follow_their_context_policy() {
+async fn projection_and_persisted_rebind_both_veto_a_stale_anchor() {
     let backend = Arc::new(FakeBackend::new());
     *backend.post_edit_supported.lock().unwrap() = true;
     *backend.post_edit_outcome.lock().unwrap() = Some(ambiguous());
@@ -284,13 +284,12 @@ async fn projection_and_component_lanes_follow_their_context_policy() {
         "the projection lane vetoes the stale anchor"
     );
     assert!(backend.resolve_log.lock().unwrap()[0].0);
-    rt.rebind_context = anchor_staleness::RebindContext::ContextFree;
     backend.resolve_log.lock().unwrap().clear();
-    rt.rebind_persisted_elements().await;
+    assert_eq!(rt.rebind_persisted_elements().await, (0, 1));
     assert_eq!(
         *backend.resolve_log.lock().unwrap(),
-        vec![(false, vec![id.as_str().to_string()])],
-        "a component working runtime keeps its context-free lane (open risk)"
+        vec![(true, vec![id.as_str().to_string()])],
+        "persisted rebind must also use the edit context"
     );
 }
 

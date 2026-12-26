@@ -16,6 +16,7 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 
+#include "boolean_auxiliary_uses.h"
 #include "elementmap/ElementMapPartition.h"
 #include "kernel/validation/GeometryPrecision.h"
 #include "ops/BooleanInternals.h"
@@ -83,8 +84,8 @@ void test_candidate() {
     auto raw_shape = raw.shape;
     auto raw_before = bytes(raw_shape);
     auto original = decision(in, raw_shape);
-    check(original.reason_code == "PUBLICATION_OPEN_MANIFOLD" && original.evidence.open_edge_count == 5,
-          "subset needs auxiliary topology normalization");
+    check(boolean_fixture::only_auxiliary_open(raw_shape, original, boolean_fixture::subset_open),
+          "subset needs auxiliary topology normalization: " + original.to_json().dump());
     check(!ops::first_tool_without_effect(*history, raw_shape, in.target, in.tools), "all raw tools contribute");
     check(ops::union_anchoring(*history, raw_shape, in.target, in.tools).unanchored_solids == 0,
           "raw result is target anchored");

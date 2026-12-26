@@ -60,7 +60,7 @@ pub(crate) fn modal(
 }
 
 /// While picking the modal steps aside so the body is clickable.
-pub(crate) fn pick_banner(ctx: &egui::Context, w: &mut WizardState) -> Outcome {
+pub(crate) fn pick_banner(ctx: &egui::Context, w: &mut WizardState, ready: bool) -> Outcome {
     let t = look(ctx).theme;
     egui::Area::new(egui::Id::unique("component-pick-banner"))
         .anchor(Align2::CENTER_TOP, vec2(0.0, 72.0))
@@ -72,10 +72,14 @@ pub(crate) fn pick_banner(ctx: &egui::Context, w: &mut WizardState) -> Outcome {
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let text = format!(
-                            "Click a planar face, a cylinder or a circular edge of {} to name \"{}\"",
-                            w.body_name, w.new_attachment
-                        );
+                        let text = if ready {
+                            format!(
+                                "Click a planar face, a cylinder or a circular edge of {} to name \"{}\"",
+                                w.body_name, w.new_attachment
+                            )
+                        } else {
+                            "Waiting for the current model to appear…".to_owned()
+                        };
                         kit::label(ui, &text, 12.5, FontFamily::Proportional, t.ink);
                         if ui.add(Button::new("Cancel pick")).clicked() {
                             w.cancel_pick();
@@ -83,7 +87,9 @@ pub(crate) fn pick_banner(ctx: &egui::Context, w: &mut WizardState) -> Outcome {
                     });
                 });
         });
-    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+    if ready {
+        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
     Outcome::Stay
 }
 

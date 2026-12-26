@@ -10,6 +10,9 @@ use onecad_app::export::{pending_step_attributes, resolve_face_colors};
 use onecad_app::export_threemf::{build_bodies, raw_face_colors_by_body};
 use onecad_core::document::refs::AnchorIntent;
 
+#[path = "edit_context/component.rs"]
+mod component;
+
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 /// A U plate (30 × 20, notch 10 × 10). SketchPlane XY maps sketch X → world +Y

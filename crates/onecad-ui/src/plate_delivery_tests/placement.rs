@@ -275,21 +275,53 @@ fn placed_params(app: &App) -> onecad_core::document::record::PlaceComponentPara
 pub(super) async fn snap_to(host: &mut Harness, world: DVec3, kind: MateKind) -> egui::Pos2 {
     let position = rim_position(host, world);
     hover(host, position);
-    // The previous snap may already satisfy the wait below: let this hover take effect.
-    for _ in 0..5 {
-        frame(host, vec![], egui::Modifiers::NONE);
-    }
-    until(host, "the rim snap", |app| {
-        app.doc.placement.as_ref().is_some_and(|p| {
-            matches!(&p.snap, SnapIntent::Mate(c) if c.kind == kind)
-        }) && app.doc.interaction.tool.as_ref().is_some_and(|t| {
-            t.preview == PreviewStatus::Ready
-                && matches!(&t.effective_op(), Operation::Known(KnownOperation::PlaceComponent(p))
-                    if p.mate.as_ref().is_some_and(|m| m.kind == kind))
-        })
+    until(host, "the current snap and preview", |app| {
+        preview_at(app, position, kind)
     })
     .await;
     position
+}
+
+// Two holes can offer the same mate kind. Require classification on this
+// pointer ray and the preview's actual target before delivering the click.
+fn preview_at(app: &App, position: egui::Pos2, kind: MateKind) -> bool {
+    let (Some(view), Some(display), Some(placement), Some(tool)) = (
+        app.doc.view,
+        &app.doc.display,
+        &app.doc.placement,
+        &app.doc.interaction.tool,
+    ) else {
+        return false;
+    };
+    let crate::placement_gesture::Knowledge::Known(class) = &placement.hover.class else {
+        return false;
+    };
+    let viewport =
+        crate::layout::chrome(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN), &app.ui)
+            .viewport;
+    let local = position - viewport.min;
+    let Ok(ray) = view.ray(onecad_scene::DVec2::new(local.x.into(), local.y.into())) else {
+        return false;
+    };
+    let Operation::Known(KnownOperation::PlaceComponent(params)) = tool.effective_op() else {
+        return false;
+    };
+    view.identity().scene == display.scene.identity()
+        && placement.hover.ray == Some((ray.origin.to_array(), ray.direction.to_array()))
+        && placement.hover.in_flight.is_none()
+        && matches!(&placement.snap, SnapIntent::Mate(c) if c.kind == kind)
+        && tool.preview == PreviewStatus::Ready
+        && params.mate.as_ref().is_some_and(|mate| {
+            mate.kind == kind
+                && mate.target.primary.as_ref().is_some_and(|target| {
+                    Some(target.element.as_str()) == class.element_id.as_deref()
+                        && placement
+                            .hover
+                            .target
+                            .as_ref()
+                            .is_some_and(|hit| hit.body == target.body)
+                })
+        })
 }
 
 fn history(app: &App) -> (usize, usize) {

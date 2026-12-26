@@ -4759,8 +4759,17 @@ candidates of its kind, because nothing but the anchor separates them. One
 exception: the seed edge of a standing [§9](#9-needsrepair-payload)
 `legacyReferenceFace` item with no index entry goes context-free while no edit is
 waiting to be published, because the op emits that item only after the plan bound the
-same ref on the same geometry. Component working replays (embedded definitions) stay
-context-free.
+same ref on the same geometry.
+
+Embedded definitions follow the same per-entry rule. Copying the root retains its
+current evidence, including pending edits. A definition edit marks affected anchors
+before the next save, even if its isolated replay has yet to run. A final in-place
+transform affects its targets. For a depth-only change to a final fixed circular
+cut, a face pick proven outside the changed volume keeps its previous freshness.
+Neither exemption clears a stale mark. A verified translation can supply new
+evidence from a fresh predecessor. A worker unable to resolve the edit context
+cannot publish the edited component. These are client rules for the existing
+request and require no new wire fields.
 
 Unlike `ExecutePlan.editedFrom`, a PRESENT malformed value (`editContext` not an
 object, or `postUpstreamEdit` not a boolean) is refused with `PROTOCOL_ERROR`: the

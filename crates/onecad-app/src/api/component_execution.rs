@@ -405,6 +405,26 @@ pub async fn prepare_component_for_display(
     .await
 }
 
+/// Completes the initial assembly capture that consumed a display replay.
+/// A stopped or replaced session no longer owns this capture.
+pub async fn finish_component_display(
+    state: &AppState,
+    expected_session: &str,
+    generation: u64,
+    accepted: bool,
+) {
+    let changed = state
+        .runtime
+        .lock()
+        .await
+        .as_mut()
+        .filter(|runtime| runtime.matches_runtime_session(expected_session))
+        .is_some_and(|runtime| runtime.finish_component_display(generation, accepted));
+    if changed {
+        state.note_mutation();
+    }
+}
+
 enum ReplayPurpose {
     Regenerate,
     Display,

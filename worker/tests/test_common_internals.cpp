@@ -29,6 +29,7 @@
 #include <gp_Vec.hxx>
 #include <gp_Pnt.hxx>
 
+#include "boolean_auxiliary_uses.h"
 #include "elementmap/ElementMapPartition.h"
 #include "kernel/validation/GeometryPrecision.h"
 #include "kernel/validation/ShapeAudit.h"
@@ -166,8 +167,9 @@ void test_raw_normalization() {
     const TopoDS_Shape raw = common.result.shape;
     const std::string raw_before = serialize(raw);
     const auto initial = strict(common, raw);
-    check(!initial.publishable() && initial.evidence.open_edge_count == 3 &&
-              initial.evidence.self_interference_count == 0, "raw Common has three open edges and no self interference");
+    check(boolean_fixture::only_auxiliary_open(raw, initial, boolean_fixture::common_open) &&
+              initial.evidence.self_interference_count == 0,
+          "raw Common has only the expected INTERNAL uses and no self interference");
     const double volume = onecad::session::shape_volume(raw);
     check(ops::normalize_boolean_internals(common.target, common.result.shape, common.history), "normalize Common");
     const auto final = strict(common, common.result.shape);

@@ -179,13 +179,15 @@ fn logic_tick(
     })
 }
 
+const LOGIC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 async fn pump_until(
     app: &mut App,
     context: &egui::Context,
     frame: &mut eframe::Frame,
     done: impl Fn(&App) -> bool,
 ) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(LOGIC_TIMEOUT, async {
         loop {
             logic_tick(app, context, frame, false);
             if done(app) {

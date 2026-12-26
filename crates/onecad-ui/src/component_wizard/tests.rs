@@ -489,6 +489,10 @@ fn saving_with_a_blocked_form_sends_nothing() {
 }
 
 fn render(w: &mut WizardState, dark: bool) -> String {
+    render_with_view(w, dark, true)
+}
+
+fn render_with_view(w: &mut WizardState, dark: bool, ready: bool) -> String {
     let ctx = egui::Context::default();
     onecad_widgets::fonts::install(&ctx);
     if let Ok(t) = onecad_widgets::theme::load(dark) {
@@ -506,7 +510,7 @@ fn render(w: &mut WizardState, dark: bool) -> String {
     for _ in 0..2 {
         let mut out = ctx.run_ui(raw.clone(), |ui| {
             if w.phase == Phase::Picking {
-                super::chrome::pick_banner(ui.ctx(), w);
+                super::chrome::pick_banner(ui.ctx(), w, ready);
             } else {
                 super::chrome::modal(ui.ctx(), w, &vars);
             }
@@ -526,6 +530,18 @@ fn render(w: &mut WizardState, dark: bool) -> String {
         out.textures_delta.clear();
     }
     text
+}
+
+#[test]
+fn pending_view_offers_cancel_without_inviting_a_stale_pick() {
+    let mut wizard = ready_parametric();
+    wizard.new_attachment = "top".into();
+    wizard.begin_pick().unwrap();
+    let text = render_with_view(&mut wizard, false, false);
+    assert!(text.contains("Waiting for the current model"));
+    assert!(text.contains("Cancel pick"));
+    assert!(!text.contains("Click a planar face"));
+    assert!(render(&mut wizard, false).contains("Click a planar face"));
 }
 
 #[test]

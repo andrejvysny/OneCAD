@@ -213,6 +213,22 @@ impl DocumentRuntime {
         self.publish_component_replay(output, current_epoch, initial_cache_fill)
     }
 
+    /// Preserve replayed identities for Save when initial scene construction
+    /// failed. A stale completion must never dirty a saved or replaced document.
+    pub(crate) fn finish_component_display(&mut self, generation: u64, accepted: bool) -> bool {
+        if self.pending_display_generation != Some(generation)
+            || self.persisted_generation != generation
+        {
+            return false;
+        }
+        self.pending_display_generation = None;
+        if accepted || self.dirty {
+            return false;
+        }
+        self.dirty = true;
+        true
+    }
+
     fn publish_component_replay(
         &mut self,
         output: ComponentReplayOutput,
@@ -270,11 +286,13 @@ impl DocumentRuntime {
         self.session
             .adopt_component_replay(output.id, output.definition)?;
         if persisted_changed {
-            // Derived body metadata still fences concurrent saves. Hydrating
-            // an opened document must neither set nor clear its dirty flag.
+            // Derived metadata fences concurrent saves. Only a successful
+            // initial capture can leave an opened document clean.
             self.persisted_generation += 1;
             if !initial_cache_fill {
                 self.dirty = true;
+            } else if !self.dirty {
+                self.pending_display_generation = Some(self.persisted_generation);
             }
         }
         self.component_generation = generation;

@@ -17,10 +17,12 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Shape.hxx>
 
+#include "boolean_auxiliary_uses.h"
 #include "elementmap/ElementMapPartition.h"
 #include "kernel/validation/GeometryPrecision.h"
 #include "kernel/validation/ShapeAudit.h"
 #include "nlohmann/json.hpp"
+#include "ops/BooleanInternals.h"
 #include "ops/BooleanOp.h"
 #include "ops/BooleanParticipation.h"
 #include "ops/OpCommon.h"
@@ -94,9 +96,16 @@ void test_raw_union() {
                                                     input.target, input.tools);
     check(idle && *idle == 1, "raw participation identifies tool-2");
     check(serialize(input.result.shape) == before, "participation query leaves raw result unchanged");
-    check(!decision.publishable() && decision.reason_code == "PUBLICATION_OPEN_MANIFOLD" &&
-              decision.evidence.open_edge_count == 6 && decision.evidence.self_interference_count == 1,
+    check(boolean_fixture::only_auxiliary_open(input.result.shape, decision, boolean_fixture::union_open) &&
+              decision.evidence.self_interference_count == boolean_fixture::union_interferences,
           "raw Union independently fails unchanged Boolean publication policy: " + decision.to_json().dump());
+    check(ops::normalize_boolean_internals(input.target, input.result.shape, input.history, nullptr, input.tools),
+          "nine-tool Union normalizes its auxiliary uses");
+    const auto final = strict(input, input.result.shape);
+    check(final.publishable() && final.evidence.open_edge_count == 0 && final.evidence.self_interference_count == 0,
+          "normalized Union passes geometry validation: " + final.to_json().dump());
+    check(ops::first_tool_without_effect(*input.history, input.result.shape, input.target, input.tools) == 1,
+          "normalization cannot manufacture a contribution for tool-2");
 }
 
 struct Fixture {

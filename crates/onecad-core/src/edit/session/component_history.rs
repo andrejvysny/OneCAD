@@ -18,6 +18,7 @@ pub(crate) struct ComponentRedoState {
     upsert: Vec<(crate::ids::ElementId, ElementEntry)>,
     removed: Vec<crate::ids::ElementId>,
     outputs: Vec<outputs::OutputReplay>,
+    copied_marks: Vec<(usize, Vec<usize>)>,
 }
 
 #[derive(serde::Serialize)]
@@ -164,7 +165,21 @@ impl DocumentSession {
                 .map(|(id, _)| id.clone())
                 .collect();
             let outputs = outputs::capture(before, after, txn);
-            if !upsert.is_empty() || !removed.is_empty() || !outputs.is_empty() {
+            // A root copy snapshots the runtime's input acceptance state. Redo
+            // has only the authored root timeline, which has no save-time marks.
+            let mut copied_marks = Vec::new();
+            if before.is_none() {
+                for (step, record) in after.timeline.records().iter().enumerate() {
+                    if let Some(mark) = &record.refused_inputs {
+                        copied_marks.push((step, mark.clone()));
+                    }
+                }
+            }
+            if !upsert.is_empty()
+                || !removed.is_empty()
+                || !outputs.is_empty()
+                || !copied_marks.is_empty()
+            {
                 states.push(ComponentRedoState {
                     id,
                     inputs: component_hash_with_outputs(after, false, &outputs)?,
@@ -175,6 +190,7 @@ impl DocumentSession {
                     upsert,
                     removed,
                     outputs,
+                    copied_marks,
                 });
             }
         }
@@ -209,8 +225,22 @@ impl DocumentSession {
             let definition = self
                 .document
                 .definitions
-                .get(&state.id)
+                .get_mut(&state.id)
                 .ok_or_else(|| DomainError::Validation("redo component is missing".into()))?;
+            // Reinstate only missing marks before checking the complete input
+            // hash. The enclosing redo rolls back the candidate on any mismatch.
+            for (step, mark) in &state.copied_marks {
+                if definition
+                    .timeline
+                    .records()
+                    .get(*step)
+                    .is_some_and(|r| r.refused_inputs.is_none())
+                {
+                    definition
+                        .timeline
+                        .replace_refused_inputs(*step, Some(mark.clone()));
+                }
+            }
             if component_hash(definition, false)? != state.inputs {
                 return Err(DomainError::Validation(
                     "redo component inputs changed before identity restoration".into(),

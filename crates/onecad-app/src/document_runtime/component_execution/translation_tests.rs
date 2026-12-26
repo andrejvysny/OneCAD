@@ -113,6 +113,22 @@ fn continuation_refuses_changed_opaque_context_or_prefix() {
 }
 
 #[test]
+fn a_verified_move_cannot_refresh_an_already_stale_predecessor() {
+    let body = BodyId(Uuid::from_u128(41));
+    let mut def = ComponentDef::new(ComponentDefId(Uuid::new_v4()), "part");
+    let anchor = serde_json::from_value(serde_json::json!({"worldPoint":[1,2,3]})).unwrap();
+    let entry = ElementEntry::new(body, ElementKind::Face).with_evidence(Some(anchor), None);
+    def.elements.insert(ElementId::new("tip"), entry);
+    let offsets = BTreeMap::from([(body, [0.0, -20.0, 0.0])]);
+    let mut changed = def.clone();
+    assert_eq!(changed.elements.mark_anchors_stale_where(|b| b == body), 1);
+    let expected = context(&changed).unwrap();
+    assert!(matches_before_move(&def, expected, &offsets));
+    assert!(!matches_before_move(&changed, expected, &offsets));
+    assert!(!matches_before_move(&def, context(&def).unwrap(), &offsets));
+}
+
+#[test]
 fn translation_composes_only_for_each_target_body() {
     let a = BodyId(Uuid::from_u128(1));
     let b = BodyId(Uuid::from_u128(2));

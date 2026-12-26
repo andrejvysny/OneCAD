@@ -792,6 +792,9 @@ pub struct DocumentRuntime {
         component_execution::ComponentCache,
     >,
     component_generation: u64,
+    /// An initial display replay changed persisted metadata. The host still
+    /// has to accept the scene before this counts as a clean open.
+    pending_display_generation: Option<u64>,
     /// MESH1 blobs read back from the container at **open** — the last-saved
     /// geometry, keyed WITHOUT a generation because it belongs to no live snapshot.
     ///
@@ -867,9 +870,6 @@ pub struct DocumentRuntime {
     rebind_transport_failures: u8,
     /// Which persisted anchors predate an upstream content edit (ONECAD-537).
     anchor_lineage: anchor_staleness::AnchorLineage,
-    /// Whether rebinds honour the per-entry `anchor_stale` flag; a component
-    /// working runtime keeps its pre-537 context-free lane.
-    rebind_context: anchor_staleness::RebindContext,
     /// What the last answered rebind refused under that context (ONECAD-543).
     refused_anchors: refused_anchors::RefusedAnchors,
     /// Whether the host was last pushed a refused-anchor notice, so that its
@@ -1214,6 +1214,7 @@ impl DocumentRuntime {
             mesh_cache: MeshCache::new(),
             component_cache: BTreeMap::new(),
             component_generation: 0,
+            pending_display_generation: None,
             cached_meshes: HashMap::new(),
             preview_png: None,
             projection_stale: BTreeMap::new(),
@@ -1243,7 +1244,6 @@ impl DocumentRuntime {
             rebind_attempted: false,
             rebind_transport_failures: 0,
             anchor_lineage,
-            rebind_context: anchor_staleness::RebindContext::PerEntry,
             refused_anchors: refused_anchors::RefusedAnchors::default(),
             refused_notice_shown: false,
             accepted_inputs,
@@ -1568,7 +1568,22 @@ impl DocumentRuntime {
         } else {
             self.session.document().timeline.records().len()
         };
-        let (outcome, changed) = self.session.apply_with_change(cmd)?;
+        let (outcome, changed) = match cmd {
+            EditCommand::Assembly { edit } => match *edit {
+                onecad_core::edit::AssemblyEdit::CopyRoot { id, name } => {
+                    self.session.copy_root_with_evidence(
+                        id,
+                        name,
+                        self.elements_for_persistence(),
+                        self.refused_input_marks().collect(),
+                    )?
+                }
+                _ => self
+                    .session
+                    .apply_with_change(EditCommand::Assembly { edit })?,
+            },
+            other => self.session.apply_with_change(other)?,
+        };
         self.note_content_edit(&outcome, undo_position, records_before);
         if let Some(prior) = imported_elements {
             self.restore_imported_elements(&prior);
@@ -3874,6 +3889,7 @@ impl DocumentRuntime {
             return false;
         }
         self.dirty = false;
+        self.pending_display_generation = None;
         self.saved_history = Some(self.history_now());
         true
     }
@@ -6336,7 +6352,6 @@ impl DocumentRuntime {
             snapshot,
             epoch: self.head_epoch,
             pending,
-            context: self.rebind_context,
         })
     }
 
@@ -6437,21 +6452,15 @@ impl DocumentRuntime {
         snapshot: SnapshotId,
         pending: &[(ElementId, ElementEntry)],
     ) -> Result<(usize, usize), ()> {
-        Self::rebind_entries_report(
-            engine,
-            snapshot,
-            pending,
-            anchor_staleness::RebindContext::PerEntry,
-        )
-        .await
-        .map(|report| report.counts())
+        Self::rebind_entries_report(engine, snapshot, pending)
+            .await
+            .map(|report| report.counts())
     }
 
     async fn rebind_entries_report(
         engine: &Arc<dyn GeometryEngine>,
         snapshot: SnapshotId,
         pending: &[(ElementId, ElementEntry)],
-        context: anchor_staleness::RebindContext,
     ) -> Result<RebindReport, ()> {
         let by_entry: std::collections::HashMap<&str, &ElementEntry> = pending
             .iter()
@@ -6464,8 +6473,7 @@ impl DocumentRuntime {
         }
         // ONECAD-537: a stale anchor resolves only under the §7.5 edit context,
         // in its own request; each reply is validated before anything binds.
-        let answers =
-            Self::resolve_rebind_refs(engine, snapshot, pending, &by_entry, context).await?;
+        let answers = Self::resolve_rebind_refs(engine, snapshot, pending, &by_entry).await?;
         let resolutions = answers.resolutions;
         let mut refused = refused_anchors::RefusedAnchors {
             unsupported: answers.refused,
@@ -7660,20 +7668,15 @@ pub(crate) struct PersistedRebind {
     snapshot: SnapshotId,
     epoch: WorkerEpoch,
     pending: Vec<(ElementId, ElementEntry)>,
-    context: anchor_staleness::RebindContext,
 }
 
 impl PersistedRebind {
     /// Runs the resolution/binding worker round trips without a document guard.
     pub(crate) async fn drive(self) -> PersistedRebindResult {
         let pending = self.pending.len();
-        let report = DocumentRuntime::rebind_entries_report(
-            &self.engine,
-            self.snapshot,
-            &self.pending,
-            self.context,
-        )
-        .await;
+        let report =
+            DocumentRuntime::rebind_entries_report(&self.engine, self.snapshot, &self.pending)
+                .await;
         let counts = report.as_ref().map(RebindReport::counts).map_err(|_| ());
         let (unresolved, refused) = report
             .map(|report| (report.unresolved, report.refused))

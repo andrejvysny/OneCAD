@@ -202,11 +202,28 @@ impl Host {
     }
 
     pub(crate) async fn stop(mut self) {
+        let started = std::time::Instant::now();
+        let exit = self
+            .app
+            .tabs
+            .runtime()
+            .take_exit()
+            .expect("live host runtime");
         self.app.stop_discard();
         pump_until(&mut self.app, &self.context, &mut self.frame, |app| {
             app.may_close
         })
         .await;
+        // Stopped covers the document actor. Dropping the host also drains
+        // window services, which can still own the profile during a reopen.
+        drop(self);
+        assert!(
+            matches!(
+                exit.recv_timeout(LOGIC_TIMEOUT.saturating_sub(started.elapsed())),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "host service runtime did not exit within the shutdown budget"
+        );
     }
 }
 

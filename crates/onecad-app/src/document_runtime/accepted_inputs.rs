@@ -39,7 +39,6 @@ use onecad_core::ids::{BodyId, RecordId};
 use onecad_core::math::Vec3;
 use onecad_core::regen::{record_content_hash, ModelSnapshot};
 
-use super::anchor_staleness::RebindContext;
 use super::{element_ref_input, parse_input_ref_id, DocumentRuntime};
 
 type Digest32 = [u8; 32];
@@ -453,17 +452,6 @@ impl AcceptedInputs {
         self.accepted.extend(vouched);
     }
 
-    /// Marks every input a reopen must not trust, shown or hidden.
-    fn stamp(&self, effective: &Timeline, document: &mut Document) {
-        for (step, keys) in self.step_keys(effective).iter().enumerate() {
-            let unaccepted = keys.inputs.iter().filter(|(_, key)| !self.accepts(key));
-            let slots: Vec<Option<usize>> = unaccepted.map(|(slot, _)| *slot).collect();
-            // An operation without typed inputs is marked by the empty list.
-            let mark = (!slots.is_empty()).then(|| slots.into_iter().flatten().collect());
-            document.timeline.replace_refused_inputs(step, mark);
-        }
-    }
-
     fn accepts(&self, key: &Key) -> bool {
         self.accepted.contains(key)
     }
@@ -530,13 +518,7 @@ impl AcceptedInputs {
     }
 }
 
-/// A component working runtime replays symmetric definitions context-free: it keeps
-/// no accepted inputs and claims for none.
 impl DocumentRuntime {
-    fn trusts_every_input(&self) -> bool {
-        self.rebind_context == RebindContext::ContextFree
-    }
-
     pub(super) fn shown_steps(&self) -> ShownSteps {
         self.shown_steps_of(&self.regen.timeline, &[])
     }
@@ -550,17 +532,11 @@ impl DocumentRuntime {
     }
 
     fn shown_steps_of(&self, timeline: &Timeline, authored: &[Key]) -> ShownSteps {
-        if self.trusts_every_input() {
-            return ShownSteps::default();
-        }
         self.accepted_inputs.shown_steps(timeline, authored)
     }
 
     /// Taken before a command, for [`accept_authored`](Self::accept_authored).
     pub(super) fn stored_evidence(&self) -> Evidence {
-        if self.trusts_every_input() {
-            return Evidence::new();
-        }
         let steps = self.accepted_inputs.step_keys(&self.regen.timeline);
         let keys = steps.iter().flat_map(|keys| &keys.inputs);
         keys.map(|(_, key)| (key.record, key.evidence)).collect()
@@ -568,9 +544,6 @@ impl DocumentRuntime {
 
     /// Edit hook, after the records changed.
     pub(super) fn accept_authored(&mut self, before: &Evidence, repicks: &[Repick]) {
-        if self.trusts_every_input() {
-            return;
-        }
         let inputs = &mut self.accepted_inputs;
         let authored = inputs.authored(before, &self.regen.timeline, repicks);
         inputs.accepted.extend(authored);
@@ -578,10 +551,8 @@ impl DocumentRuntime {
 
     /// Edit hook for an inserted project: its file, not the head, vouches for its inputs.
     pub(super) fn accept_imported(&mut self, imported: &ImportedInputs) {
-        if !self.trusts_every_input() {
-            let timeline = &self.regen.timeline;
-            self.accepted_inputs.accept_imported(imported, timeline);
-        }
+        self.accepted_inputs
+            .accept_imported(imported, &self.regen.timeline);
     }
 
     /// Notes the mate evidence a publish froze on `records`, before
@@ -599,9 +570,6 @@ impl DocumentRuntime {
     /// Fenced-publish hook, after the derived writebacks. The plan claimed from below
     /// every input that was not accepted, so what it bound was bound under the veto.
     pub(super) fn settle_accepted_inputs(&mut self, snap: &ModelSnapshot) {
-        if self.trusts_every_input() {
-            return;
-        }
         let steps = self.accepted_inputs.step_keys(&self.regen.timeline);
         let mut valid = HashSet::new();
         for (step, state) in &snap.step_states {
@@ -634,10 +602,25 @@ impl DocumentRuntime {
         self.accepted_inputs.head = Head::of(&steps, |step| below(step) || valid.contains(&step));
     }
 
+    /// Marks every input a reopen or an isolated root copy must not trust,
+    /// including references on hidden operations.
+    pub(super) fn refused_input_marks(&self) -> impl Iterator<Item = Option<Vec<usize>>> + '_ {
+        let inputs = &self.accepted_inputs;
+        inputs
+            .step_keys(&self.regen.timeline)
+            .into_iter()
+            .map(|keys| {
+                let unaccepted = keys.inputs.iter().filter(|(_, key)| !inputs.accepts(key));
+                let slots: Vec<Option<usize>> = unaccepted.map(|(slot, _)| *slot).collect();
+                // An operation without typed inputs is marked by the empty list.
+                (!slots.is_empty()).then(|| slots.into_iter().flatten().collect())
+            })
+    }
+
     /// Marks the records of a document about to be saved.
     pub(super) fn stamp_refused_inputs(&self, document: &mut Document) {
-        if !self.trusts_every_input() {
-            self.accepted_inputs.stamp(&self.regen.timeline, document);
+        for (step, mark) in self.refused_input_marks().enumerate() {
+            document.timeline.replace_refused_inputs(step, mark);
         }
     }
 }

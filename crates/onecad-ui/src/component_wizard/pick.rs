@@ -12,7 +12,7 @@ pub(crate) fn viewport(
     (view, display): (&ViewSnapshot, &crate::bridge::Display),
     overlay_owns: bool,
 ) {
-    if !super::picking(app) || overlay_owns || !response.clicked() {
+    if !super::picking(app) || overlay_owns || !response.clicked() || !super::pick_view_ready(app) {
         return;
     }
     let navigating = app.doc.navigation.active(ui.input(|input| input.time));

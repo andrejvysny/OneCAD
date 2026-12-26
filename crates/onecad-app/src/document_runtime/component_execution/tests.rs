@@ -249,6 +249,54 @@ fn display_replay_fences_an_older_save_and_preserves_existing_dirty_state() {
 }
 
 #[test]
+fn rejected_initial_capture_protects_unsaved_metadata_once() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/qualification/assembly-public-10x20/native-compact-10x20.onecad");
+    for (saved, accepted) in [(false, false), (false, true), (true, false)] {
+        let backend = Arc::new(crate::worker::PendingBackend);
+        let mut runtime =
+            DocumentRuntime::open_assembly(&path, backend.clone(), backend.clone(), backend)
+                .unwrap();
+        let id = *runtime
+            .session
+            .document()
+            .definitions
+            .keys()
+            .next()
+            .unwrap();
+        let input = runtime
+            .prepare_component_replay(id, &runtime.runtime_session())
+            .unwrap();
+        let mut replay = output(input, WorkerEpoch(2));
+        replay
+            .definition
+            .bodies
+            .register(onecad_core::document::body::BodyMeta::new(
+                BodyId(Uuid::from_u128(72)),
+                "Replayed",
+                RecordId(Uuid::from_u128(73)),
+            ));
+        runtime
+            .commit_display_replay(replay, WorkerEpoch(2))
+            .unwrap();
+        let generation = runtime.persisted_generation();
+        assert!(!runtime.finish_component_display(generation - 1, false));
+        assert!(!runtime.is_dirty());
+        if saved {
+            assert!(runtime.mark_saved(&path, generation));
+        }
+        let protect = !saved && !accepted;
+        assert_eq!(
+            runtime.finish_component_display(generation, accepted),
+            protect
+        );
+        assert!(!runtime.finish_component_display(generation, false));
+        assert_eq!(runtime.is_dirty(), protect);
+        assert_eq!(runtime.persisted_generation(), generation);
+    }
+}
+
+#[test]
 fn replay_dirty_state_tracks_persisted_changes_without_new_ids() {
     let mut runtime = runtime();
     let id = ComponentDefId(Uuid::from_u128(71));

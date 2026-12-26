@@ -5,6 +5,8 @@ use onecad_assembly::{
 };
 use serde::{Deserialize, Serialize};
 
+mod anchors;
+
 use super::{DocumentSession, EditCommand};
 use crate::{
     document::{component::ComponentDef, Document},
@@ -362,7 +364,7 @@ fn edit_definition(
     part.repair = definition.repair;
     part.named_selections = definition.named_selections;
     let mut session = DocumentSession::new(part);
-    let (_, changed) = session.apply_with_change(command.clone())?;
+    let (outcome, changed) = session.apply_with_change(command.clone())?;
     if !changed {
         return Ok(false);
     }
@@ -381,6 +383,14 @@ fn edit_definition(
         .definitions
         .get_mut(&id)
         .expect("definition checked above");
+    // The edit can be saved before the isolated worker ever runs. Its first
+    // publish cannot reconstruct which head these world points came from.
+    if outcome.regen != super::RegenHint::None {
+        anchors::invalidate(target, command, &mut part.elements);
+        if let Some(dirty) = outcome.dirty {
+            anchors::mark_downstream_inputs(target, command, &mut part.timeline, dirty.from);
+        }
+    }
     target.variables = part.variables;
     target.sketches = part.sketches;
     target.sketch_visibility = part.sketch_visibility;

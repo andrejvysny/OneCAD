@@ -27,8 +27,20 @@ scope are documented in `fixtures/reference-oracles/framework-parasolid-measurem
 
 ## Regression scope
 
-The raw nine-tool Union has six open edge uses and one self-interference. Its
-original Boolean history independently identifies tool 2 (index 1) as having no
+With the same operands, pinned OCCT 8.0.1 produces different raw INTERNAL
+edge counts before cleanup. The tests pin each build target separately and
+account for every open edge as a single auxiliary use. A torn exterior edge
+fails even when the total matches.
+
+| Raw diagnostic | macOS | Linux x86-64 |
+|---|---:|---:|
+| Common open edges (sibling common-internals fixture) | 3 | 4 |
+| Eight-tool Union open edges | 5 | 6 |
+| Nine-tool Union open edges | 6 | 7 |
+| Nine-tool Union self-interferences | 1 | 0 |
+
+All three cleaned shapes must have zero open edges and zero self-interferences.
+The original nine-tool Boolean history independently identifies tool 2 (index 1) as having no
 unique contribution. Before Union auxiliary normalization, the production
 operation refused `PUBLICATION_OPEN_MANIFOLD`. After boundary-preserving cleanup
 and unchanged geometry validation, it refuses `BOOLEAN_TOOL_NO_EFFECT` for
@@ -36,8 +48,8 @@ tool 2. Both retained and consumed cases preserve all ten bodies and tracked
 body/key/shape identities.
 
 The positive test explicitly selects operands 1 and 3 through 9 as its eight
-tools. All eight have a unique contribution under the original Boolean history;
-their raw result has five open uses. Its normalized candidate must satisfy the
+tools. All eight have a unique contribution under the original Boolean history.
+The normalized candidate must satisfy the
 unchanged production Boolean policy and preserve raw face participation exactly.
 Actual keep/consume, tracked source face/edge/vertex lineage, positive deletion
 evidence, cancellation, unaffected references and accepted raw-path parity are

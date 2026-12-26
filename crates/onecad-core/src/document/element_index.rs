@@ -198,9 +198,16 @@ impl ElementIndex {
     /// Marks the anchor of every anchored, non-reserved entry on a body `changed`
     /// selects stale (§10) and returns how many changed.
     pub fn mark_anchors_stale_where(&mut self, changed: impl Fn(BodyId) -> bool) -> usize {
+        self.mark_anchors_stale_if(|entry| changed(entry.body))
+    }
+
+    pub(crate) fn mark_anchors_stale_if(
+        &mut self,
+        changed: impl Fn(&ElementEntry) -> bool,
+    ) -> usize {
         self.map
             .values_mut()
-            .filter(|entry| changed(entry.body))
+            .filter(|entry| changed(entry))
             .map(ElementEntry::mark_anchor_stale)
             .filter(|marked| *marked)
             .count()

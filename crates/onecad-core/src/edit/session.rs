@@ -143,6 +143,38 @@ impl DocumentSession {
         &self.document
     }
 
+    /// Copy the promoted identities and freshness flags a save would retain.
+    /// The session's root index can still describe the file as originally opened.
+    /// Keep the synchronized index for redo, but restore it on rejected copies.
+    pub fn copy_root_with_evidence(
+        &mut self,
+        id: onecad_assembly::occurrence::ComponentDefId,
+        name: String,
+        elements: crate::document::element_index::ElementIndex,
+        marks: Vec<Option<Vec<usize>>>,
+    ) -> Result<(CommandOutcome, bool), DomainError> {
+        if marks.len() != self.document.timeline.len() {
+            return Err(DomainError::Validation(
+                "root input inventory changed".into(),
+            ));
+        }
+        let prior = std::mem::replace(&mut self.document.elements, elements);
+        let result = self.apply_with_change(EditCommand::Assembly {
+            edit: Box::new(super::AssemblyEdit::CopyRoot { id, name }),
+        });
+        if result.is_err() {
+            self.document.elements = prior;
+        } else {
+            // Only the embedded copy is a fresh session. The live root keeps
+            // its acceptance history in memory, outside the timeline.
+            let copy = self.document.definitions.get_mut(&id).expect("copied root");
+            for (step, mark) in marks.into_iter().enumerate() {
+                copy.timeline.replace_refused_inputs(step, mark);
+            }
+        }
+        result
+    }
+
     /// Adopts a fenced component replay's derived state; caller must validate
     /// that the runtime session and component inputs still match the replay.
     pub fn adopt_component_replay(

@@ -3,7 +3,7 @@ use super::*;
 use crate::worker::{ElementQuery, WorkerManager};
 #[path = "translation_lifecycle.rs"]
 mod lifecycle;
-use onecad_core::document::element_index::ElementEntry;
+use onecad_core::document::element_index::{ElementEntry, ElementIndex};
 use onecad_core::document::record::{KnownOperation, Operation};
 
 pub(super) fn digest(value: &impl serde::Serialize) -> Option<[u8; 32]> {
@@ -41,6 +41,10 @@ pub(super) fn replay_context(
 }
 
 pub(super) fn context(def: &ComponentDef) -> Option<[u8; 32]> {
+    context_with_elements(def, &def.elements)
+}
+
+fn context_with_elements(def: &ComponentDef, elements: &ElementIndex) -> Option<[u8; 32]> {
     digest(&(
         &def.id,
         &def.name,
@@ -49,11 +53,31 @@ pub(super) fn context(def: &ComponentDef) -> Option<[u8; 32]> {
         &def.sketch_visibility,
         &def.datum_planes,
         &def.bodies,
-        &def.elements,
+        elements,
         &def.repair,
         &def.named_selections,
         &def.extra,
     ))
+}
+
+/// A pending move dirties its targets before replay. Prove that those marks
+/// are the *only* difference in the non-timeline inputs, and that no moved
+/// anchor was stale on the independently verified predecessor.
+pub(super) fn matches_before_move(
+    prior: &ComponentDef,
+    current_context: [u8; 32],
+    offsets: &BTreeMap<BodyId, [f64; 3]>,
+) -> bool {
+    if prior
+        .elements
+        .iter()
+        .any(|(_, entry)| entry.anchor_stale && offsets.contains_key(&entry.body))
+    {
+        return false;
+    }
+    let mut expected = prior.elements.clone();
+    expected.mark_anchors_stale_where(|body| offsets.contains_key(&body));
+    context_with_elements(prior, &expected) == Some(current_context)
 }
 
 fn translations(def: &ComponentDef, from: usize) -> Option<BTreeMap<BodyId, [f64; 3]>> {
@@ -144,11 +168,12 @@ impl DocumentRuntime {
                     return false;
                 };
                 fingerprint(prior).is_ok_and(|hash| hash == cached.fingerprint)
-                    && context(prior) == Some(current_context)
                     && digest(&prior.timeline.records()).is_some_and(|hash| {
                         digest(&&def.timeline.records()[..prefix]) == Some(hash)
                     })
-                    && translations(def, prefix).is_some()
+                    && translations(def, prefix).is_some_and(|offsets| {
+                        matches_before_move(prior, current_context, &offsets)
+                    })
             })
             .map(|prior| TranslationBase {
                 prefix: prior.timeline.len(),
@@ -391,6 +416,15 @@ pub(super) async fn continue_translation(
     }
     let offsets = translations(&input.definition, base.prefix)
         .ok_or_else(|| invalid("unsupported component identity continuation"))?;
+    // Reconstruct the verified *pre-move* evidence on the isolated prefix.
+    // replay_bound_prefix checks the full mesh/ID signature before continuation.
+    for (id, entry) in input.definition.elements.iter() {
+        if entry.anchor_stale && offsets.contains_key(&entry.body) {
+            let mut original = entry.clone();
+            original.anchor_stale = false;
+            runtime.regen.elements.insert(id.clone(), original);
+        }
+    }
     let proven = replay_bound_prefix(runtime, base).await?;
     let retention = save_bound_checkpoint(input, runtime, worker).await?;
     runtime

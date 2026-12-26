@@ -12,9 +12,10 @@ mod input_repair;
 pub use component_execution::{
     apply_assembly_edit, apply_assembly_edit_at_generation, apply_assembly_edit_for_display,
     assembly_generation, component_element_info, component_joint_origin, component_mesh_for_path,
-    get_assembly_projection, get_assembly_projection_bounded, get_joint_bindings,
-    prepare_component_for_display, regenerate_component, regenerate_component_at_generation,
-    regenerate_component_bounded, JointOriginRequest, JointOriginResolution,
+    finish_component_display, get_assembly_projection, get_assembly_projection_bounded,
+    get_joint_bindings, prepare_component_for_display, regenerate_component,
+    regenerate_component_at_generation, regenerate_component_bounded, JointOriginRequest,
+    JointOriginResolution,
 };
 pub use document_items::{
     delete_document_item, plan_delete_document_item, DeleteTarget, DeletionItem, DeletionPlan,

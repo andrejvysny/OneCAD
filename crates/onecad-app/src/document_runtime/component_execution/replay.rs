@@ -226,6 +226,13 @@ impl ComponentReplayInput {
         let expected = result
             .counts
             .map_err(|()| ApiError::UnresolvedTopology("component rebind failed".into()))?;
+        // An unsupported edit context has no resolution row to quarantine.
+        // Never allow promotion to replace such an identity on the new head.
+        if !result.refused.unsupported.is_empty() {
+            return Err(ApiError::UnresolvedTopology(
+                "component worker cannot verify stale topology anchors".into(),
+            ));
+        }
         let rows = std::mem::take(&mut result.unresolved);
         if working.adopt_persisted_rebind(result) != expected {
             return Err(ApiError::StalePreview(
@@ -293,9 +300,6 @@ impl ComponentReplayInput {
             revision: self.revision_fence.clone(),
             epoch: AtomicU64::new(epoch.0),
         });
-        // ONECAD-537 open risk: a symmetric definition must keep replaying, so
-        // this lane neither marks nor honours `anchor_stale` (pre-537 behaviour).
-        runtime.rebind_context = super::super::anchor_staleness::RebindContext::ContextFree;
         runtime.regen.elements = def.elements.clone();
         for (sha, blob) in &self.imports {
             runtime
@@ -430,6 +434,15 @@ fn replayed_definition(source: &ComponentDef, working: &DocumentRuntime) -> Comp
     result.sketch_visibility = document.sketch_visibility.clone();
     result.datum_planes = document.datum_planes.clone();
     result.timeline = document.timeline.clone();
+    // Opening the isolated runtime consumed these marks. A successful replay
+    // may cover only a prefix, so it cannot certify every stored input.
+    for (step, record) in source.timeline.records().iter().enumerate() {
+        if let Some(mark) = &record.refused_inputs {
+            result
+                .timeline
+                .replace_refused_inputs(step, Some(mark.clone()));
+        }
+    }
     result.bodies = working.merged_bodies();
     result.elements = working.regen.elements.clone();
     result.repair = working.regen.repair.clone();

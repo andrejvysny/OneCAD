@@ -10,7 +10,11 @@ use std::{
 };
 
 pub async fn load_display(backend: &mut Backend) -> Result<Display, String> {
-    let result = load_display_inner(backend).await;
+    let mut replay = None;
+    let result = load_display_inner(backend, &mut replay).await;
+    if let Some((session, generation)) = replay {
+        api::finish_component_display(&backend.state, &session, generation, result.is_ok()).await;
+    }
     crate::document_state::refresh(backend).await;
     result
 }
@@ -41,7 +45,10 @@ fn checked_body(
     Ok(body)
 }
 
-async fn load_display_inner(backend: &mut Backend) -> Result<Display, String> {
+async fn load_display_inner(
+    backend: &mut Backend,
+    replay: &mut Option<(String, u64)>,
+) -> Result<Display, String> {
     let epoch = backend
         .shared
         .display_epoch
@@ -150,6 +157,7 @@ async fn load_display_inner(backend: &mut Backend) -> Result<Display, String> {
         &mut mesh_bytes,
         &mut geometry_budget,
         &mut source_pool,
+        replay,
     )
     .await?;
     let mut records = Vec::new();

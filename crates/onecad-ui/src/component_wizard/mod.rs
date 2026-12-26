@@ -113,6 +113,20 @@ pub(crate) fn picking(app: &App) -> bool {
         .is_some_and(|w| w.phase == Phase::Picking)
 }
 
+/// Display delivery can precede drawing by several frames. A pick must
+/// describe the scene on screen, even during a metadata-only refresh.
+pub(crate) fn pick_view_ready(app: &App) -> bool {
+    let (Some(display), Some(view)) = (&app.doc.display, app.doc.view) else {
+        return false;
+    };
+    app.doc.bridge.valid()
+        && app.viewport_ready()
+        && !app.doc.awaiting_scene
+        && app.texture.is_some()
+        && view.identity().scene == display.scene.identity()
+        && app.renderer.scene_identity() == Some(display.scene.identity())
+}
+
 pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
     let Some(mut wizard) = app.doc.wizard.take() else {
         return;
@@ -133,7 +147,7 @@ pub(crate) fn show(app: &mut App, ctx: &egui::Context) {
         .map(|d| d.projection.variables.clone())
         .unwrap_or_default();
     let outcome = if wizard.phase == Phase::Picking {
-        chrome::pick_banner(ctx, &mut wizard)
+        chrome::pick_banner(ctx, &mut wizard, pick_view_ready(app))
     } else {
         chrome::modal(ctx, &mut wizard, &variables)
     };

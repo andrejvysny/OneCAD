@@ -100,11 +100,11 @@ async fn pick_top_face(host: &mut Harness, rim: DVec3) {
     wizard_mut(&mut host.app).new_attachment = "top".into();
     wizard_mut(&mut host.app).begin_pick().unwrap();
     let face = DVec3::new(rim.x, rim.y + 42.0, rim.z);
-    let position = rim_position(host, face);
     until(host, "the pick banner", |app| {
-        component_wizard::picking(app)
+        component_wizard::picking(app) && component_wizard::pick_view_ready(app)
     })
     .await;
+    let position = rim_position(host, face);
     click(host, position, egui::Modifiers::NONE);
     until(host, "the attachment", |app| {
         app.doc

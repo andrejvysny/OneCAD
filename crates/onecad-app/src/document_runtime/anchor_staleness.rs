@@ -331,16 +331,6 @@ fn completed(timeline: &Timeline, snap: &ModelSnapshot) -> bool {
     snap.stopped_reason == StoppedReason::Completed && snap.step_index == last
 }
 
-/// How a rebind decides each ref's §7.5 edit context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RebindContext {
-    /// A stale anchor is resolved only under `editContext` (ONECAD-537).
-    PerEntry,
-    /// Component working runtimes keep their pre-537 context-free lane: a
-    /// symmetric definition must keep replaying (open risk, see the report).
-    ContextFree,
-}
-
 /// The validated answers of one rebind and the stale refs whose context the
 /// engine refused (no `resolveRefs.editContext`: they stay unresolved).
 pub(super) struct RebindAnswers {
@@ -351,12 +341,9 @@ pub(super) struct RebindAnswers {
 impl DocumentRuntime {
     /// `after_mutation` hook: an existing record changed ⇒ the entries on every body
     /// it already reaches, staged ones included, are stale, and so is anything
-    /// captured on them before the next publish. A component working runtime marks
-    /// nothing (context-free).
+    /// captured on them before the next publish.
     pub(super) fn note_anchor_lineage(&mut self) {
-        if self.rebind_context == RebindContext::ContextFree
-            || !self.anchor_lineage.observe(&self.regen.timeline)
-        {
+        if !self.anchor_lineage.observe(&self.regen.timeline) {
             return;
         }
         let behind = self.anchor_lineage.behind.clone();
@@ -366,9 +353,6 @@ impl DocumentRuntime {
     /// Fenced-publish hook: marks the entries on every body the new head does not
     /// prove unchanged. Runs under the lock before the rebind this publish re-arms.
     pub(super) fn settle_anchor_lineage(&mut self, snap: &ModelSnapshot, scope: ReplayScope) {
-        if self.rebind_context == RebindContext::ContextFree {
-            return;
-        }
         let stale =
             self.anchor_lineage
                 .settle(&self.regen.timeline, &self.regen.bodies, snap, scope);
@@ -407,8 +391,7 @@ impl DocumentRuntime {
     /// judge it by dies with the session; the file therefore keeps no fresh claim.
     pub(super) fn elements_for_persistence(&self) -> ElementIndex {
         let mut elements = self.regen.elements.clone();
-        if self.rebind_context == RebindContext::PerEntry && !self.anchor_lineage.head_is_current()
-        {
+        if !self.anchor_lineage.head_is_current() {
             elements.mark_anchors_stale_where(|_| true);
         }
         elements
@@ -423,17 +406,15 @@ impl DocumentRuntime {
         snapshot: SnapshotId,
         pending: &[(ElementId, ElementEntry)],
         by_entry: &HashMap<&str, &ElementEntry>,
-        context: RebindContext,
     ) -> Result<RebindAnswers, ()> {
-        let stale = |entry: &ElementEntry| context == RebindContext::PerEntry && entry.anchor_stale;
         let fresh: Vec<ResolveRef> = pending
             .iter()
-            .filter(|(_, entry)| !stale(entry))
+            .filter(|(_, entry)| !entry.anchor_stale)
             .map(|(id, entry)| rebind_ref(id, entry))
             .collect();
         let post_edit: Vec<ResolveRef> = pending
             .iter()
-            .filter(|(_, entry)| stale(entry))
+            .filter(|(_, entry)| entry.anchor_stale)
             .map(|(id, entry)| rebind_ref(id, entry))
             .collect();
         let mut answers = RebindAnswers {
@@ -570,9 +551,6 @@ impl DocumentRuntime {
     /// input's OWN stored anchor, so an index entry vouches for it only when it
     /// is persisted, on the same body, fresh, and holds that very anchor.
     fn ref_anchor_is_fresh(&self, r: &ResolveRef) -> bool {
-        if self.rebind_context == RebindContext::ContextFree {
-            return true;
-        }
         let Some((primary, anchor)) = r.element.primary.as_ref().zip(r.element.anchor.as_ref())
         else {
             return false;
